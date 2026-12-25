@@ -92,6 +92,24 @@ impl Trait {
     }
 }
 
+/// What the player would have a keeper work towards. It tips the scale as a trait does, and for
+/// more: whoever keeps the hall, people still have to be fed and warm first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Aim {
+    /// Houses before anything else, and more going up at once.
+    People,
+    /// The same, and tools, schooling and what is made out of other goods.
+    Goods,
+    /// A high tax, and houses for people who bring a purse. No builder is kept with nothing to build.
+    Money,
+    /// What people want before what they need less, and hardly any tax.
+    Happiness,
+}
+
+impl Aim {
+    pub const ALL: [Self; 4] = [Self::People, Self::Goods, Self::Money, Self::Happiness];
+}
+
 /// Of so many candidates in a thousand the first trait is that of their job.
 const TAKES_AFTER_JOB: Permille = Permille::new(700);
 
@@ -184,6 +202,8 @@ pub enum Why {
     Plenty(Good),
     /// It is how they are.
     Habit(Trait),
+    /// The player asked for it.
+    Asked(Aim),
     /// Newcomers would have nowhere to live.
     Room,
     /// There are peasants ready to become townsfolk.
@@ -254,6 +274,8 @@ pub struct Hall {
     let_be: Vec<(Matter, u64)>,
     /// Whether the keeper was mayor yesterday.
     was_mayor: bool,
+    /// The player's, so it stays when the keeper goes.
+    aim: Option<Aim>,
 }
 
 impl Hall {
@@ -268,7 +290,14 @@ impl Hall {
             rests: [0; Duty::ALL.len()],
             let_be: Vec::new(),
             was_mayor: false,
+            aim: None,
         }
+    }
+
+    /// What the player would have whoever keeps the hall work towards.
+    #[must_use]
+    pub const fn aim(&self) -> Option<Aim> {
+        self.aim
     }
 
     #[must_use]
@@ -430,6 +459,21 @@ impl Town {
         let h = self.hall_mut().ok_or(CommandError::NoHall)?;
         let plan = h.plan(duty).ok_or(CommandError::NothingPlanned)?;
         h.leave_alone(plan.order.about(), until);
+        Ok(())
+    }
+
+    /// The keeper thinks again about every page they have.
+    pub(super) fn guide(&mut self, aim: Option<Aim>) -> Result<(), CommandError> {
+        let tick = self.tick;
+        let h = self.hall_mut().ok_or(CommandError::NoHall)?;
+        if h.keeper.is_none() {
+            return Err(CommandError::NoKeeper);
+        }
+        if h.aim != aim {
+            h.aim = aim;
+            h.plans = [None; Duty::ALL.len()];
+            h.rests = [tick; Duty::ALL.len()];
+        }
         Ok(())
     }
 
@@ -619,6 +663,7 @@ impl StateHash for Plan {
             Why::Usual => (12, 0),
             Why::ShortThere(g) => (13, g as u8),
             Why::NoSchool => (14, 0),
+            Why::Asked(a) => (15, a as u8),
         };
         h.write_u8(tag);
         h.write_u8(what);
@@ -650,6 +695,7 @@ impl StateHash for Hall {
             h.write_u64(*until);
         }
         self.was_mayor.hash_into(h);
+        h.write_u8(self.aim.map_or(0, |a| a as u8 + 1));
     }
 }
 

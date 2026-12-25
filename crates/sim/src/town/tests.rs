@@ -16,6 +16,7 @@ fn village() -> Town {
             trees: Permille::ONE,
             by_water: i == 2,
             within: None,
+            spare_m2: 0,
         }
     });
     by_hand(Town::found(7, plots).with_resources(hunt()))
@@ -2488,6 +2489,7 @@ fn many_plots(village: u32) -> impl Iterator<Item = Plot> {
         trees: Permille::new(700),
         by_water: n % 5 == 2,
         within: None,
+        spare_m2: 0,
     })
 }
 
@@ -2516,10 +2518,10 @@ fn a_neighbour_is_no_village_of_the_players() {
     let k = c.add_neighbour(Town::settled(9, many_plots(30), everything()), 900);
     assert_eq!([0, 1, k].map(|k| c.is_players(k)), [true, true, false]);
     assert_eq!(c.can_found(k), Err(FoundError::NotYours));
-    for (from, to) in [(0, k), (k, 0)] {
-        let sent = c.send(from, to, Good::Meat, 1);
-        assert_eq!(sent, Err(SendError::NowhereToSend));
-    }
+    let unasked = Err(SendError::NotAskedFor { left: 0 });
+    assert_eq!(c.send(0, k, Good::Meat, 1), unasked);
+    let theirs = c.send(k, 0, Good::Meat, 1);
+    assert_eq!(theirs, Err(SendError::NowhereToSend));
     // Its merchant starts out with the player.
     assert_eq!(
         c.merchants().last().and_then(merchants::Merchant::is_in),
@@ -2740,6 +2742,7 @@ fn with_small_plots() -> Town {
             trees: Permille::ZERO,
             by_water: false,
             within: Some(PlotId(10)),
+            spare_m2: 0,
         };
         w.plots.insert(e, p);
     }
@@ -2808,4 +2811,125 @@ fn a_field_without_small_plots_cannot_be_urbanised() {
     let kind = BuildingKind::Urban;
     let why = CommandError::NoSmallPlots(plot);
     assert_eq!(w.apply(&Command::Build { plot, kind }), Err(why));
+}
+
+#[test]
+fn merchants_bring_what_a_village_asks_for_and_would_not_get() {
+    let run = |ask: u32| {
+        let mut c = two();
+        c.towns[0].add_stock(Good::Iron, 300);
+        assert!(c.ask(1, Good::Iron, ask));
+        let money = all_money(&c);
+        let mut paid = 0;
+        for _ in 0..60 {
+            for d in c.step().deals {
+                if d.village == 1 && !d.bought {
+                    paid += d.coins;
+                }
+            }
+        }
+        assert_eq!(all_money(&c), money);
+        assert_eq!(all_of(&c, Good::Iron), 300);
+        (c, paid)
+    };
+    let (c, _) = run(0);
+    assert_eq!(
+        has(&c.towns[1], Good::Iron),
+        0,
+        "nobody there has use for it"
+    );
+    let (c, paid) = run(70);
+    assert_eq!(has(&c.towns[1], Good::Iron), 70, "as much as it asked for");
+    assert!(paid >= 70 * (market::FIRST_PRICE + requests::EXTRA));
+    assert_eq!(c.requests(), [], "and then it asks no more");
+}
+
+#[test]
+fn a_village_can_change_its_mind_and_keeps_what_it_asks_for() {
+    let mut c = two();
+    c.towns[0].add_stock(Good::Iron, 300);
+    assert!(c.to_spare(0)[Good::Iron as usize] > 0);
+    assert!(c.ask(0, Good::Iron, 20) && c.ask(0, Good::Iron, 9_999));
+    assert_eq!(c.requests().len(), 1);
+    assert_eq!(c.requests()[0].amount, requests::MOST_ASKED);
+    assert_eq!(c.to_spare(0)[Good::Iron as usize], 0);
+    let hash = c.state_hash();
+    assert!(c.ask(0, Good::Iron, 0));
+    assert_eq!(c.requests(), []);
+    assert_ne!(c.state_hash(), hash);
+    let k = c.add_neighbour(Town::settled(9, many_plots(30), everything()), 900);
+    assert!(!c.ask(k, Good::Iron, 10) && !c.ask(99, Good::Iron, 10));
+}
+
+/// A village with a trading post, and a neighbour that has come to ask for something.
+fn asked_by_a_neighbour() -> (county::County, requests::Request) {
+    let mut c = two();
+    c.merchants.clear();
+    let k = c.add_neighbour(Town::settled(9, many_plots(30), Resources::default()), 900);
+    c.merchants.clear();
+    for _ in 0..60 {
+        if let Some(r) = c.step().asked.first() {
+            assert_eq!(r.village, k);
+            return (c, *r);
+        }
+    }
+    panic!("it asks for nothing");
+}
+
+#[test]
+fn a_neighbour_asks_for_what_it_is_short_of_and_pays_for_it() {
+    use county::SendError;
+    let (mut c, r) = asked_by_a_neighbour();
+    assert!(r.amount >= 10 && r.pays > c.towns[r.village].price(r.good));
+    c.towns[0].add_stock(r.good, 500);
+    let other = Good::ALL
+        .into_iter()
+        .find(|g| c.request(r.village, *g).is_none());
+    let other = other.expect("it does not ask for everything");
+    c.towns[0].add_stock(other, 1);
+    let no = |left| Err(SendError::NotAskedFor { left });
+    assert_eq!(c.send(0, r.village, other, 1), no(0));
+    assert_eq!(c.send(0, r.village, r.good, r.amount + 1), no(r.amount));
+
+    let theirs = c.towns[r.village].treasury();
+    assert_eq!(c.send(0, r.village, r.good, r.amount), Ok(()));
+    let due = r.amount * r.pays;
+    assert_eq!(c.towns[r.village].treasury(), theirs - due, "it is put by");
+    assert_eq!(c.send(0, r.village, r.good, 1), no(0), "it is on its way");
+    let there = loop {
+        let there = c.step().delivered;
+        if !there.is_empty() {
+            break there;
+        }
+    };
+    assert_eq!((there[0].pays, there[0].amount), (due, r.amount));
+    assert_eq!(c.towns[0].books().sold, due);
+    assert_eq!(c.towns[0].treasury(), c.towns[1].treasury());
+    assert!(c.request(r.village, r.good).is_none());
+}
+
+#[test]
+fn merchants_answer_a_neighbour_too() {
+    let (mut c, r) = asked_by_a_neighbour();
+    c.towns[0].add_stock(r.good, 2_000);
+    c.merchants.push(merchants::Merchant::new(r.village, 0, 5));
+    let mut brought = 0;
+    for _ in 0..25 {
+        for d in c.step().deals {
+            if d.village == r.village && !d.bought {
+                brought += d.goods.get(r.good);
+            }
+        }
+    }
+    assert!(brought >= r.amount, "{brought} of {}", r.amount);
+}
+
+#[test]
+fn a_neighbour_that_cannot_pay_gets_nothing() {
+    let (mut c, r) = asked_by_a_neighbour();
+    c.towns[0].add_stock(r.good, 500);
+    c.towns[r.village].set_treasury(0);
+    let sent = c.send(0, r.village, r.good, r.amount);
+    assert_eq!(sent, Err(county::SendError::CannotPay));
+    assert_eq!(c.shipments(), []);
 }

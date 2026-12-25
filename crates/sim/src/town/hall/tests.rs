@@ -15,6 +15,7 @@ fn plots() -> impl Iterator<Item = Plot> {
         trees: Permille::new(600),
         by_water: i == 2,
         within: None,
+        spare_m2: 0,
     })
 }
 
@@ -384,4 +385,66 @@ fn the_same_village_is_kept_the_same_way() {
         },
     );
     assert_ne!(w.state_hash(), other.state_hash());
+}
+
+/// How a village fares under an aim, over all pairs of traits.
+fn fares(aim: Option<Aim>) -> [u64; 4] {
+    let one = |a: Trait, b: Trait| {
+        let mut w = kept(1, [a, b], &Duty::ALL);
+        order(&mut w, Command::Guide { aim });
+        let events = days(&mut w, 400);
+        let left = events.iter().filter(|e| **e == Event::Left).count();
+        let people = w.population();
+        assert!(
+            left <= 3 && people >= 30,
+            "{aim:?} {a:?} {b:?}: {people} people, {left} left"
+        );
+        let worth = |g: Good| u64::from(w.flow(g).0);
+        let made = Good::ALL.into_iter().map(worth).sum();
+        let happy = u64::from(w.happiness().get());
+        [w.population().into(), made, w.treasury().into(), happy]
+    };
+    let mut all = [0; 4];
+    for a in Trait::ALL {
+        for b in Trait::ALL.into_iter().filter(|b| *b > a) {
+            for (sum, n) in all.iter_mut().zip(one(a, b)) {
+                *sum += n;
+            }
+        }
+    }
+    all
+}
+
+#[test]
+fn an_aim_takes_hold_at_once_and_outlives_the_keeper() {
+    let aim = Some(Aim::Money);
+    let mut w = with_hall(5);
+    assert_eq!(
+        w.apply(&Command::Guide { aim }),
+        Err(CommandError::NoKeeper)
+    );
+    w = kept(5, [Trait::OpenHanded, Trait::Woods], &[Duty::People]);
+    days(&mut w, 1);
+    let plan = |w: &Town| w.hall().and_then(|h| h.plan(Duty::People)).copied();
+    let before = plan(&w).expect("a plan");
+    order(&mut w, Command::Guide { aim });
+    days(&mut w, 1);
+    let after = plan(&w).expect("another plan");
+    assert_eq!(after.why, Why::Asked(Aim::Money));
+    assert_ne!(before.order, after.order);
+    order(&mut w, Command::Dismiss);
+    assert_eq!(w.hall().and_then(Hall::aim), aim);
+}
+
+#[test]
+fn a_keeper_works_towards_what_the_player_asks_for() {
+    let (plain, asked) = std::thread::scope(|s| {
+        let plain = s.spawn(|| fares(None));
+        let asked = Aim::ALL.map(|aim| s.spawn(move || fares(Some(aim))));
+        let asked = asked.map(|t| t.join().expect("fares"));
+        (plain.join().expect("fares"), asked)
+    });
+    for (k, aim) in Aim::ALL.into_iter().enumerate() {
+        assert!(asked[k][k] > plain[k], "{aim:?}: {:?} {plain:?}", asked[k]);
+    }
 }

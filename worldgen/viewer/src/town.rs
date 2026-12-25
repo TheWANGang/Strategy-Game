@@ -13,6 +13,8 @@ use sim::town::county::{County, FOUNDING_GOODS, FoundError, SendError, Shipment}
 use sim::town::hall::Hall;
 use sim::town::market::{Books, COIN, FAIR_DAYS, MOST_PAY, POCKET, expects};
 use sim::town::merchants::{CARRIES, MERCHANTS_PURSE, Merchant};
+use sim::town::requests::{MOST_ASKED, Request};
+use sim::town::yard::{LEAST_LAND, YARD_DAYS, Yard, YardKind};
 use sim::town::{
     ALEHOUSE_SEATS, BEDS, BEER_PER_GRAIN, Building, BuildingKind, CIDER_PER_FRUIT, CRAFTS_PER_LOT, Class, Command, CommandError, Education, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS, Kind,
     LEARNING_DAYS, LEAVES_AFTER, Mood, Need, PLEASURE, PUPILS, PlotId, Resource, Resources, SCARCE, SEATS, Stage, Stock, TOWNHOUSE_BEDS, Town,
@@ -21,11 +23,12 @@ use sim::town::{
 mod ambitions;
 mod desk;
 mod hall;
+mod hand;
 mod ledger;
 mod reasons;
 mod workplace;
 
-use crate::cdlod::settlement::{HALL_LEVEL, ParcelState, Purpose, Site};
+use crate::cdlod::settlement::{Behind, HALL_LEVEL, ParcelState, Purpose, Site};
 use crate::cdlod::{Caravan, Consignment, Folk, Freight, LEAST_FIELDS, LEAST_PLOTS, Lies, NoRoom, PlayedVillage, Trade, VillagePlace};
 use crate::climate::Climate;
 use crate::style::{Dress, Face, Pen, Tone};
@@ -619,7 +622,16 @@ impl TownPlay {
                 let text = format!("{did} {} for {}", list(&d.goods), coins(d.coins));
                 self.write(d.village, text, Tone::Trade);
             }
+            for r in news.asked {
+                let text = format!("They ask for {} {}, and pay {} for each", r.amount, good_name(r.good).to_lowercase(), coins(r.pays));
+                self.write(r.village, text, Tone::Trade);
+            }
             for d in news.delivered {
+                if !self.county.is_players(d.to) {
+                    let text = format!("{} got {} {}, and paid {}", self.villages[d.to].name, d.amount, good_name(d.good).to_lowercase(), coins(d.pays));
+                    self.write(d.from, text, Tone::Good);
+                    continue;
+                }
                 let what = format!("{} {} came from {}", d.amount, good_name(d.good).to_lowercase(), self.villages[d.from].name);
                 self.write(d.to, what, Tone::Good);
             }
@@ -640,8 +652,11 @@ impl TownPlay {
         for (v, town) in self.villages.iter_mut().zip(&self.county.towns) {
             for p in &mut v.plots {
                 let now = match town.building_on(p.id()) {
-                    Some((_, b)) => look(&b, town.is_ruin(&b), town.hall().map_or(Permille::ZERO, Hall::grown)),
-                    None => ParcelState { level: 0, ..p.shown },
+                    Some((_, b)) => {
+                        let yard = town.yard_on(p.id()).and_then(yard_look);
+                        ParcelState { yard, ..look(&b, town.is_ruin(&b), town.hall().map_or(Permille::ZERO, Hall::grown)) }
+                    }
+                    None => ParcelState { level: 0, yard: None, ..p.shown },
                 };
                 if now != p.shown {
                     p.shown = now;
@@ -851,6 +866,11 @@ impl TownPlay {
                 let makes = suits.of(kind.output());
                 label(painter, pen, to_screen(plot.site.middle), format!("{makes} {} a day here", good_name(good).to_lowercase()), Tone::Trade);
             }
+            if usable && hovered && self.tool == Some(Tool::Build(BuildingKind::House)) {
+                let land = self.town().spare_land(plot.id());
+                let (text, tone) = if land < LEAST_LAND { ("No room for a yard".into(), Tone::Plain) } else { (format!("{land} m² for a yard"), Tone::Trade) };
+                label(painter, pen, to_screen(plot.site.middle), text, tone);
+            }
             if let Some(b) = on.filter(|_| !far && (self.labels || hovered)) {
                 let ruin = self.town().is_ruin(&b);
                 let text = if b.kind == BuildingKind::Urban && b.is_finished() {
@@ -973,6 +993,7 @@ fn plots_of(v: &PlayedVillage, trees: impl Fn(DVec2) -> f64) -> Vec<sim::town::P
             trees: Permille::new((trees(s.middle).clamp(0.0, 1.0) * 1000.0).round() as u16),
             by_water: s.by_water,
             within: s.within.map(|f| PlotId(f as u32)),
+            spare_m2: s.spare_m2.round() as u32,
         }
     };
     v.sites.iter().map(plot).collect()
@@ -1092,6 +1113,16 @@ fn village_label(painter: &egui::Painter, pen: Pen, at: egui::Pos2, name: &str, 
     let below = all.top() + name.size().y;
     painter.galley(egui::pos2(left(name.size().x), all.top()), name, title);
     painter.galley(egui::pos2(left(under.size().x), below), under, colour);
+}
+
+/// What is seen of a yard, if there is one.
+fn yard_look(y: Yard) -> Option<(Behind, u8)> {
+    let what = match y.kind? {
+        YardKind::Garden => Behind::Garden,
+        YardKind::Pen => Behind::Pen,
+        YardKind::FruitTrees => Behind::FruitTrees,
+    };
+    Some((what, (y.progress().get() / 10).max(1) as u8))
 }
 
 /// How a building looks: what stands on its parcel, and how far it is built up.
@@ -1382,6 +1413,8 @@ fn refusal(why: CommandError, t: &Town) -> String {
         CommandError::NotEnoughStone { needs } => takes(needs, Good::Stone),
         CommandError::NotYet(_) => "That takes townsfolk: turn a house into a townhouse first".into(),
         CommandError::NoHouse(_) => "A townhouse is made out of a finished house".into(),
+        CommandError::NoHome(_) => "Only a finished house has a yard".into(),
+        CommandError::NoSpareLand(_) => format!("There is too little land behind this house: a yard takes {LEAST_LAND} m²"),
         CommandError::NobodyRises => "No peasant here is happy and can read, to live in it. Churches and schoolhouses teach".into(),
         CommandError::NotByWater => "That needs a plot by water: a river, a lake or the sea".into(),
         CommandError::NotUrban(_) => "That takes an urbanised field".into(),
@@ -1414,7 +1447,7 @@ mod tests {
             let is_field = parcel > 6;
             let c = DVec2::new(parcel as f64 * 20.0, if is_field { 100.0 } else { 0.0 });
             let corners = [(-8.0, -8.0), (8.0, -8.0), (8.0, 8.0), (-8.0, 8.0)];
-            Site { parcel, is_field, within: None, middle: c, by_water: false, outline: corners.map(|(x, y)| c + DVec2::new(x, y)).to_vec() }
+            Site { parcel, is_field, within: None, middle: c, by_water: false, outline: corners.map(|(x, y)| c + DVec2::new(x, y)).to_vec(), spare_m2: if parcel == 1 { 300.0 } else { 60.0 } }
         };
         let village = |settlement| PlayedVillage { settlement, hearth: DVec2::ZERO, parcel: None, sites: (1..10).map(site).collect() };
         (village(0), village(4))
@@ -1464,6 +1497,7 @@ mod tests {
     #[test]
     fn a_click_builds_and_the_picture_follows() {
         let mut p = play();
+        p.order(Command::SetYard { plot: PlotId(1), kind: None });
         // The two first houses, whole but not grown into town houses.
         let first = here(p.changes());
         assert_eq!(first.iter().map(|c| c.0).collect::<Vec<_>>(), [1, 2]);
@@ -1567,6 +1601,13 @@ mod tests {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, self.size);
             let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
             words(self.ctx.run_ui(input, |ui| draw(ui.ctx(), &self.style)))
+        }
+
+        /// Until the cards lie still.
+        fn settle(&mut self, p: &mut TownPlay) {
+            for _ in 0..80 {
+                self.frame(p, Vec::new());
+            }
         }
 
         /// Clicks on the text, or on what is `right` of it.
@@ -1718,6 +1759,60 @@ mod tests {
     }
 
     #[test]
+    fn a_village_asks_for_goods_from_the_page_of_the_merchants() {
+        let mut p = play_with_neighbour();
+        p.page = Page::Merchants;
+        let mut desk = Desk::new(890.0, 1_800.0);
+        assert!(read_ledger(&mut p).contains("Of goods you ask for"));
+        desk.click(&mut p, "+50", 0.0);
+        desk.click(&mut p, "+10", 0.0);
+        let asked: Vec<_> = p.county.requests().iter().map(|r| (r.village, r.good, r.amount)).collect();
+        assert_eq!(asked, [(0, Good::Grain, 60)]);
+        assert!(read_ledger(&mut p).contains("60 asked for"));
+        desk.click(&mut p, "×", 0.0);
+        assert_eq!(p.county.requests(), []);
+    }
+
+    /// The first village has a trading post and plenty, and its neighbour asks for something.
+    fn play_asked() -> TownPlay {
+        let mut p = play_with_neighbour();
+        p.page = Page::Merchants;
+        while p.county.requests().is_empty() {
+            assert!(p.county.towns[0].tick < 60, "it asks for nothing");
+            p.paused = false;
+            pass(&mut p, 1);
+        }
+        let stock = Good::ALL.into_iter().fold(Stock::default(), |s, g| s.with(g, 700));
+        p.county.towns[0] = Town::with(1, plots_of(&villages().0, |_| 1.0), 16, stock);
+        p.tool = Some(Tool::Build(BuildingKind::TradingPost));
+        p.point_at(Some(DVec2::new(60.0, 0.0)));
+        p.click();
+        assert_eq!(p.refusal, None);
+        p.put_tool_away();
+        p
+    }
+
+    #[test]
+    fn what_a_neighbour_asks_for_can_be_sent() {
+        let mut p = play_asked();
+        let r = p.county.requests()[0];
+        assert!(p.log.iter().any(|(_, text, _)| text.contains("They ask for")), "{:?}", p.log);
+        let mut desk = Desk::new(890.0, 1_800.0);
+        let button = format!("Send {}", r.amount);
+        desk.click(&mut p, &button, 0.0);
+        assert_eq!(p.county.shipments(), [], "not before the trading post is up");
+        for (_, b) in p.county.towns[0].buildings.iter_mut() {
+            b.work = b.kind.labour();
+        }
+        desk.click(&mut p, &button, 0.0);
+        let sent: Vec<_> = p.county.shipments().iter().map(|s| (s.to, s.good, s.amount, s.pays)).collect();
+        assert_eq!(sent, [(1, r.good, r.amount, r.amount * r.pays)]);
+        assert!(read_ledger(&mut p).contains("all of it is on the way"));
+        pass(&mut p, 9);
+        assert!(p.log.iter().any(|(_, text, _)| text.contains("and paid")), "{:?}", p.log);
+    }
+
+    #[test]
     fn a_click_makes_a_house_a_townhouse_and_opens_the_tier() {
         let mut p = play_hopeful(3);
         p.changes();
@@ -1803,7 +1898,7 @@ mod tests {
         p.changes();
 
         p.page = Page::Hall;
-        let mut desk = Desk::new(890.0, 900.0);
+        let mut desk = Desk::new(890.0, 1_500.0);
         desk.click(&mut p, "Choose", 0.0);
         let name = p.keepers_name(0);
         assert_ne!(name, "Nobody", "{:?}", p.refusal);
@@ -1815,6 +1910,15 @@ mod tests {
         for _ in 0..3 {
             desk.click(&mut p, "Hand over", 0.0);
         }
+        let aim = |p: &TownPlay| p.town().hall().and_then(Hall::aim);
+        desk.click(&mut p, "More people", 0.0);
+        assert_eq!(aim(&p), Some(sim::town::hall::Aim::People));
+        desk.click(&mut p, "More money", 0.0);
+        pass(&mut p, 1);
+        assert!(read_ledger(&mut p).contains("You asked for more money"));
+        p.page = Page::Hall;
+        desk.click(&mut p, "More money", 0.0);
+        assert_eq!(aim(&p), None);
         let all = read_ledger(&mut p);
         assert!(all.contains(&format!("Steward {name} looks after what is built")) && !all.contains("Hand over"), "{all}");
         for _ in 0..10 {
@@ -1955,9 +2059,10 @@ mod tests {
         all.iter().any(|t| t.0.contains(what))
     }
 
-    /// Picks the first two cards on the table, and keeps them.
+    /// Picks two of the cards, and keeps them.
     fn keep_two(desk: &mut Desk, p: &mut TownPlay) {
         for _ in 0..2 {
+            desk.settle(p);
             desk.click(p, "Keep this", 0.0);
         }
         desk.click(p, "Keep these two", 0.0);
@@ -2058,13 +2163,21 @@ mod tests {
                         });
                     };
                     let mut p = play_dealt(4);
-                    shoot(&mut p, "1-deal");
                     let mut desk = Desk::new(size[0] as f32, size[1] as f32);
+                    desk.settle(&mut p);
+                    shoot(&mut p, "1-deal");
                     for _ in 0..2 {
+                        desk.settle(&mut p);
                         desk.click(&mut p, "Keep this", 0.0);
                     }
+                    desk.settle(&mut p);
                     shoot(&mut p, "2-picked");
                     desk.click(&mut p, "Keep these two", 0.0);
+                    for _ in 0..16 {
+                        desk.frame(&mut p, Vec::new());
+                    }
+                    shoot(&mut p, "2-thrown");
+                    desk.settle(&mut p);
                     shoot(&mut p, "3-own");
                     p.put_ambitions_down();
                     try_it(&mut p, "Fulfil your first");
@@ -2390,6 +2503,28 @@ mod tests {
                 p.go_to(1);
                 shoot(&mut p, "pc-neighbour", usual, PC);
             });
+            s.spawn(move || {
+                let mut p = play_asked();
+                for (_, b) in p.county.towns[0].buildings.iter_mut() {
+                    b.work = b.kind.labour();
+                }
+                p.county.ask(0, Good::Meat, 60);
+                p.open_page(Page::Merchants);
+                shoot(&mut p, "pc-asking", usual, PC);
+                shoot(&mut p, "phone-asking", usual, PHONE);
+                p.go_to(1);
+                shoot(&mut p, "pc-neighbour-asks", usual, PC);
+                let mut p = play_with_hall();
+                let name = p.town().hall().expect("a hall").candidates()[0].name;
+                p.order(Command::Appoint { name });
+                p.order(Command::Guide { aim: Some(sim::town::hall::Aim::Money) });
+                p.open_page(Page::Hall);
+                shoot(&mut p, "pc-hall-kept", usual, PC);
+                let mut p = play_busy();
+                p.point_at(Some(DVec2::new(20.0, 0.0)));
+                p.click();
+                shoot(&mut p, "pc-yard", usual, PC);
+            });
             for (name, size, look) in [("small", [1024, 640], 100), ("large", [2560, 1440], 100), ("half", PC, 50), ("half-again", PC, 150)] {
                 s.spawn(move || {
                     let mut p = play_busy();
@@ -2461,6 +2596,24 @@ mod tests {
         p.order(Command::Demolish { plot: PlotId(7) });
         let left = desk.frame(&mut p, Vec::new());
         assert!(!left.iter().any(|t| t.0 == "In Ashby"), "{left:?}");
+    }
+
+    #[test]
+    fn a_house_with_land_to_spare_has_a_yard_and_the_card_changes_it() {
+        let mut p = play_hopeful(8);
+        let (large, small) = (DVec2::new(20.0, 0.0), DVec2::new(40.0, 0.0));
+        let card = read_card(&mut p, small);
+        assert!(card.contains("60 m² to spare") && !card.contains("Choose"), "{card}");
+        let card = read_card(&mut p, large);
+        assert!(card.contains("Vegetables\n1.5 a day\n") && card.contains("Animals\n0.6 a day\n"), "{card}");
+        assert!(!card.contains("Fruit trees"), "nothing for them here: {card}");
+        let mut desk = Desk::new(1_600.0, 900.0);
+        desk.click(&mut p, "Choose", 0.0);
+        let yard = |p: &TownPlay| p.town().yard_on(PlotId(1)).and_then(|y| y.kind);
+        assert_eq!(yard(&p), Some(YardKind::Garden));
+        assert!(here(p.changes()).iter().any(|c| c.0 == 1 && c.1.yard == Some((Behind::Garden, 1))));
+        p.order(Command::Demolish { plot: PlotId(1) });
+        assert!(here(p.changes()).iter().any(|c| c.0 == 1 && c.1.level == 0 && c.1.yard.is_none()));
     }
 
     #[test]

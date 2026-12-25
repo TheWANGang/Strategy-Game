@@ -87,6 +87,9 @@ On a narrow window, as on a phone, all this is in a ledger on the right instead,
 - **For a second kind of food,** plant an orchard where there is fruit, or get meat.
 - **For meat,** hunt where there is hunt, fish by the sea (on a plot by water), or keep animals. Hunting brings in the
   most, but the game can run out for good: take hunters off when the Chronicle warns of overhunting.
+- **Build houses on large plots.** With "House" in hand, pointing at a plot says how much land is left for a yard.
+  A household grows vegetables, keeps a few animals or plants fruit trees there, by what the village lacks. Click the house to
+  choose for it.
 - **An animal farm** turns 3 grain into 1 meat. Animals only get
   the grain that is left once 5 days' worth is put by for people, so they need a good surplus.
 - **To get townsfolk,** make peasants happy where a church teaches. Once one of them can read, the Chronicle
@@ -103,7 +106,11 @@ On a narrow window, as on a phone, all this is in a ledger on the right instead,
   sell it where it is dear, so let each village make what its land is good for.
 - **To send goods** yourself to another village, build a trading post, then use the buttons on the
   page Merchants. They leave at once and arrive some days later. Only the sender needs a trading post.
+- **To have goods brought,** ask for them on the page Merchants, whether your village has any or not. The next merchant who can
+  loads them first, and you pay a little more than they cost.
+- **Your neighbour asks for goods too.** Send them from a trading post, and you are paid when they arrive.
 - **To have somebody run things for you,** build a guild hall. Three people come forward: choose one, then hand them any page. They say what they mean to do some days before. Press "Not this" to strike it out, or take the page back.
+  Tell them what to work towards, if you like: more people, goods or money, or happier people.
 - Zoom out to see each village's name, with how many live there and how happy they are.
 - A town's banner has a red mark when life there is too hard.
 - Hover over things for their numbers.
@@ -119,6 +126,7 @@ On a narrow window, as on a phone, all this is in a ledger on the right instead,
 | Basic education, priests and teachers teaching themselves, work speed from literacy | Done |
 | Population as groups | Done |
 | Farms, orchards and animal farms built automatically, with a toggle | Done |
+| Yards behind houses with land to spare | Done, for food. Workshops there are not started |
 | Money: a market, savings tax by class, salaries by job, by hand or automatic | Done |
 | Prices that follow supply and demand | Done |
 | Food that goes bad | Done, but not on the road |
@@ -133,6 +141,7 @@ On a narrow window, as on a phone, all this is in a ledger on the right instead,
 | Founding villages in the parcels around | Done |
 | Sending goods between villages by road | Done, one load at a time |
 | Merchants who trade between villages | Done |
+| Villages asking for goods | Done, for your villages by hand and for the neighbour by itself. Keepers do not ask yet |
 | A neighbour that runs itself | Done, one, next to the first village |
 | Resources of parcels | Fish, hunt, fruit, stone and iron |
 | Standing trade routes | Not started |
@@ -317,6 +326,12 @@ its share.
 
 - **Woodcutter's hut:** trees aren't depleted in the simulation, but showing them being cut and
   replanted would be nice.
+- **House:** on a plot with 150 m² or more to spare behind it, the household has a **yard**: vegetables (counted as
+  grain), animals (meat, for 3 grain each) or fruit trees (where there is fruit). For each 100 m² it gives 0.5 grain, 0.2 meat or
+  0.4 fruit a day, up to 400 m², into the village's store. It takes 30 days to grow and nobody's job, but gives less
+  where there are fewer people than beds. Households choose by themselves, one every 5 days: vegetables while there is less than
+  10 days' grain, and otherwise whichever of fruit and meat there is least of. What the player chooses stays. So does the yard
+  when the house becomes a townhouse.
 - **Farm, orchard, animal farm:** placed automatically if more people are needed there.
 - **Church:** if a priest is requested and no pop with basic education is available, pops
   educate themselves to fill the role, one at a time.
@@ -372,6 +387,15 @@ What is decided, and why, is proposed in [ADR 0043](../adr/game-design/0043-the-
 - A room takes 90 days of looking after a page. With all four the hall is a town hall, and its keeper is mayor while they have every page.
 - What the player strikes out, sets or takes down on a page they look after is left alone for 60 days.
 - Letting the keeper go gives every page back, and others come forward.
+
+The player can give the keeper an aim, on top of what they are like:
+
+| Aim | What they do |
+|-----|--------------|
+| More people | Houses first, more beds kept free, three buildings at once, not two |
+| More goods | The same, and a quarry, a schoolhouse, and what makes drinks, crafts and tools |
+| More money | 30% more savings tax, houses, and one builder while nothing is going up |
+| Happier people | Company, varied food, drinks and crafts first, and 1% savings tax |
 
 | Trait | What they do |
 |-------|--------------|
@@ -439,7 +463,7 @@ traders are only for show: goods travel much faster than anybody walks. There ar
 #### The neighbour
 
 A village of 48 people that the player does not control, in a parcel next to the first one. It is there to trade with
-from day one. It has (NPC) after its name, and is grey on the map from far off. You can look at its people, stock and prices, but not give it orders, or send it goods yourself.
+from day one. It has (NPC) after its name, and is grey on the map from far off. You can look at its people, stock and prices, but not give it orders, and send it only [what it asks for](#asking-for-goods).
 
 - It follows the same rules as your villages, with its own treasury (1,500 coins at the start), its own salaries and
   its own prices. It never builds and has a bed for everybody and none to spare, so it stays as large as it is.
@@ -465,7 +489,24 @@ Merchants belong to no village. One comes with each village that is founded. The
   the money for the next 5 days of salaries; they then keep what they have and try elsewhere.
 - They come with 100 coins and keep no more than that. The rest they spend where they sell, which goes to the
   treasury. So trade takes no money from the player in the long run.
-- They do not bring building materials to a village that only wants to build with them. That takes a trading post.
+- They do not bring building materials to a village that only wants to build with them, unless it asks for them.
+
+#### Asking for goods
+
+A good that a village has none of is not missed there, so its price does not rise and merchants see no reason to bring any. So
+villages can ask.
+
+- Ask for up to 500 of each good on the page Merchants. It needs no trading post. The page tells who has some to spare.
+- What is asked for costs 0.50 coins more than the good costs in the village, or where it comes from if it is dearer there.
+  It is paid for on arrival, and the price can change until then.
+- Merchants load what is asked for before anything else, but still go where they earn the most. They take none of it out of a
+  village that asks for it itself, and leave every village what it needs as always.
+- A request stays until all of it has arrived, from merchants or from another village of yours, or until you take it back.
+- **The neighbour** thinks about it every 30 days, from day 10 on. It asks for up to 60 each of the two goods it is shortest
+  of, if it has less than a third of what it should, and only for what you could make by then. It pays as above, but offers no more than an
+  eighth of its treasury for each.
+- Merchants can bring that as well, or you can send it from a village with a trading post. The neighbour puts the money by when the
+  goods leave, and you get it when they arrive.
 
 ### Population
 
@@ -500,7 +541,7 @@ one for each person, dressed for their job and mostly at it. They stand still wh
 1. What are shenanigans, and how likely are they?
 2. Which decrees and laws are there?
 3. Where do refugees go?
-4. What else does a house do, besides housing a family?
+4. What else does a house do, besides housing a family? Food from its yard is a first answer. Should townhouses have workshops there?
 5. Is water a need of its own? Pops can't live without it, but no class lists it.
 6. Which animals are kept, do they give more than meat, and are sausages made from it? Is 3 grain
    for 1 meat too dear, now that fruit does as well?

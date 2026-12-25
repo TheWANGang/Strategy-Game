@@ -258,6 +258,11 @@ pub const THREAD: Color32 = rgb(0xfff3e0);
 pub const GOLD_LINE: Color32 = rgb(0xdba643);
 /// Under a frame's shadow.
 const DARKEST: Color32 = rgb(0x1c0f0a);
+/// The cards look the same in every look: paper, and lettering in ink and paler ink.
+pub const PAPER: Cloth = cloth(0xfffaf0, 0x2a2436);
+pub const PALE_INK: Color32 = rgb(0x5c5048);
+pub const GILT: Cloth = cloth(0xe0b54a, 0x2a2436);
+
 
 impl Palette {
     /// `head` is the cloth and its darker hem; `page` the paper, its marks and its rules; `shelf`
@@ -472,12 +477,12 @@ fn icon_sheet() -> (Vec<&'static str>, egui::ColorImage) {
 const HEM: usize = 5;
 /// The part of the sheet that each dress has: its paper, beside it the back of a shelf, and under
 /// them the trim. The papers and trims go on without a seam.
-const PAPER: [usize; 2] = [128, 64];
+const GROUND: [usize; 2] = [128, 64];
 const SHELF: [usize; 2] = [64, 64];
 /// As long as a whole number of all patterns.
 const TRIM: [usize; 2] = [112, HEM];
 /// With a row of pixels between one dress and the next.
-const DRESS: usize = PAPER[1] + HEM + 2;
+const DRESS: usize = GROUND[1] + HEM + 2;
 
 /// How many points a pixel of the papers, trims and frames is wide, at `k` of 1.
 const PIXEL: f32 = 2.0;
@@ -488,23 +493,23 @@ pub const FRAME: f32 = 3.0 * PIXEL;
 
 /// The papers, shelves and trims of every dress.
 fn dress_sheet() -> egui::ColorImage {
-    let mut image = egui::ColorImage::filled([PAPER[0] + SHELF[0], DRESS * Dress::ALL.len()], Color32::TRANSPARENT);
+    let mut image = egui::ColorImage::filled([GROUND[0] + SHELF[0], DRESS * Dress::ALL.len()], Color32::TRANSPARENT);
     for (n, dress) in Dress::ALL.into_iter().enumerate() {
         let (p, top) = (dress.palette(), n * DRESS);
         let (across, down, much) = dress.grain();
-        for y in 0..PAPER[1] {
-            for x in 0..PAPER[0] {
-                let marked = clouds([x, y], [across, down], PAPER, n as u32) < much;
+        for y in 0..GROUND[1] {
+            for x in 0..GROUND[0] {
+                let marked = clouds([x, y], [across, down], GROUND, n as u32) < much;
                 image[(x, top + y)] = if marked { p.shade } else { p.page };
             }
             for x in 0..SHELF[0] {
                 let lit = clouds([x, y], [16, 16], SHELF, 90) * 0.75 + clouds([x, y], [2, 2], SHELF, 91) * 0.25 < 0.5;
-                image[(PAPER[0] + x, top + y)] = p.shelf[usize::from(lit)];
+                image[(GROUND[0] + x, top + y)] = p.shelf[usize::from(lit)];
             }
         }
         for (y, row) in dress.trim().into_iter().enumerate() {
             for (x, pixel) in row.bytes().cycle().take(TRIM[0]).enumerate() {
-                image[(x, top + PAPER[1] + 1 + y)] = if pixel == b'#' { p.hem.text } else { p.hem.fill };
+                image[(x, top + GROUND[1] + 1 + y)] = if pixel == b'#' { p.hem.text } else { p.hem.fill };
             }
         }
     }
@@ -549,8 +554,21 @@ fn own_size(ctx: &egui::Context, look: Look) -> f32 {
     if ctx.content_rect().width() < NARROW { look.percent(ctx) as f32 / 100.0 } else { scale(ctx, look) * 0.9 }
 }
 
+/// How many pictures `tools/gen_ambitions.py` puts under each other: one per ambition, and a hand.
+const PICTURES: usize = sim::ambition::Ambition::ALL.len() + 1;
+
+fn pictures() -> egui::ColorImage {
+    let mut read = png::Decoder::new(std::io::Cursor::new(include_bytes!("../art/ui/ambitions.png")));
+    read.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut read = read.read_info().expect("ambitions.png");
+    let mut bytes = vec![0; read.output_buffer_size().expect("not too large")];
+    let info = read.next_frame(&mut bytes).expect("ambitions.png");
+    egui::ColorImage::from_rgba_unmultiplied([info.width as usize, info.height as usize], &bytes)
+}
+
 /// The interface's style, made ready for one egui context.
 pub struct Style {
+    pictures: egui::TextureHandle,
     icons: egui::TextureHandle,
     count: usize,
     dresses: egui::TextureHandle,
@@ -564,7 +582,9 @@ impl Style {
         // Whatever the system's theme is.
         ctx.set_theme(egui::Theme::Light);
         let (names, sheet) = icon_sheet();
+        let pictures = ctx.load_texture("ambitions", pictures(), egui::TextureOptions::NEAREST);
         let style = Self {
+            pictures,
             icons: ctx.load_texture("icons", sheet, egui::TextureOptions::NEAREST),
             count: names.len(),
             dresses: ctx.load_texture("dresses", dress_sheet(), egui::TextureOptions::NEAREST),
@@ -599,7 +619,7 @@ impl Style {
 
     pub fn pen(&self, scale: f32) -> Pen {
         let (dress, _, dense) = self.worn.get();
-        Pen { p: dress.palette(), k: scale, icons: self.icons.id(), count: self.count, dresses: self.dresses.id(), dress, dense }
+        Pen { p: dress.palette(), k: scale, icons: self.icons.id(), count: self.count, pictures: self.pictures.id(), dresses: self.dresses.id(), dress, dense }
     }
 }
 
@@ -611,6 +631,7 @@ pub struct Pen {
     pub k: f32,
     icons: egui::TextureId,
     count: usize,
+    pictures: egui::TextureId,
     dresses: egui::TextureId,
     dress: Dress,
     /// Screen pixels in a point.
@@ -622,6 +643,14 @@ pub struct Pen {
 pub enum Stuff {
     Paper,
     Shelf,
+}
+
+fn quad(painter: &egui::Painter, texture: egui::TextureId, corners: [Pos2; 4], uv: Rect) {
+    let mut mesh = egui::Mesh::with_texture(texture);
+    let from = [uv.left_top(), uv.right_top(), uv.right_bottom(), uv.left_bottom()];
+    mesh.vertices.extend(corners.into_iter().zip(from).map(|(pos, uv)| egui::epaint::Vertex { pos, uv, color: Color32::WHITE }));
+    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    painter.add(mesh);
 }
 
 /// The room beside what is on a page.
@@ -657,7 +686,7 @@ impl Pen {
     /// Lays tiles of the sheet over a surface, from its top left.
     fn tiles(&self, painter: &egui::Painter, on: Rect, from: [usize; 2], tile: [usize; 2]) {
         let on = Rect::from_min_max(self.snap(on.min), self.snap(on.max));
-        let whole = vec2((PAPER[0] + SHELF[0]) as f32, (DRESS * Dress::ALL.len()) as f32);
+        let whole = vec2((GROUND[0] + SHELF[0]) as f32, (DRESS * Dress::ALL.len()) as f32);
         let from = vec2(from[0] as f32, from[1] as f32 + (self.dress as usize * DRESS) as f32);
         let (size, pixel) = (vec2(tile[0] as f32, tile[1] as f32), self.pixel());
         let mut mesh = egui::Mesh::with_texture(self.dresses);
@@ -679,8 +708,8 @@ impl Pen {
 
     pub fn surface(&self, painter: &egui::Painter, on: Rect, stuff: Stuff) {
         match stuff {
-            Stuff::Paper => self.tiles(painter, on, [0, 0], PAPER),
-            Stuff::Shelf => self.tiles(painter, on, [PAPER[0], 0], SHELF),
+            Stuff::Paper => self.tiles(painter, on, [0, 0], GROUND),
+            Stuff::Shelf => self.tiles(painter, on, [GROUND[0], 0], SHELF),
         }
     }
 
@@ -691,7 +720,7 @@ impl Pen {
         let line = |y: f32| painter.rect_filled(Rect::from_min_max(pos2(across.min, y), pos2(across.max, y + px)), 0.0, GOLD_LINE);
         line(top);
         let trim = Rect::from_min_max(pos2(across.min, top + px), pos2(across.max, top + px * (HEM + 1) as f32));
-        self.tiles(painter, trim, [0, PAPER[1] + 1], TRIM);
+        self.tiles(painter, trim, [0, GROUND[1] + 1], TRIM);
         line(trim.bottom());
     }
 
@@ -767,6 +796,18 @@ impl Pen {
 
     pub fn icon(&self, painter: &egui::Painter, at: Rect, icon: Icon) {
         self.sharp_icon(painter, at, icon, Color32::WHITE);
+    }
+
+    /// An icon between four corners, clockwise from the top left.
+    pub fn icon_on(&self, painter: &egui::Painter, corners: [Pos2; 4], icon: Icon) {
+        let (n, of) = (icon as usize as f32, self.count as f32);
+        quad(painter, self.icons, corners, Rect::from_min_max(pos2(n / of, 0.0), pos2((n + 1.0) / of, 1.0)));
+    }
+
+    /// The picture of an ambition, or the hand if there is none.
+    pub fn picture_on(&self, painter: &egui::Painter, corners: [Pos2; 4], of: Option<sim::ambition::Ambition>) {
+        let (n, all) = (of.map_or(PICTURES - 1, |a| a as usize) as f32, PICTURES as f32);
+        quad(painter, self.pictures, corners, Rect::from_min_max(pos2(0.0, n / all), pos2(1.0, (n + 1.0) / all)));
     }
 
     /// A row of a page, `height` high, with a rule under it.
@@ -1176,6 +1217,8 @@ mod tests {
                 pairs.push((name.into(), c));
             }
             pairs.extend(Suit::ALL.map(|s| (format!("{s:?}"), suit(s))));
+            pairs.extend(Suit::ALL.map(|s| (format!("{s:?} on paper"), Cloth { fill: PAPER.fill, text: suit(s).fill })));
+            pairs.extend([("paper".into(), PAPER), ("gilt".into(), GILT), ("pale ink".into(), Cloth { fill: PAPER.fill, text: PALE_INK })]);
             for part in [Part::People, Part::Goods, Part::Work, Part::Building, Part::Merchants, Part::Hall, Part::Chronicle] {
                 pairs.push((format!("{part:?} tab"), p.dye(part).tab));
                 pairs.push((format!("{part:?} band"), p.dye(part).band));
@@ -1194,8 +1237,8 @@ mod tests {
             assert_eq!(dress as usize, n, "the sheet is in this order");
             let trim = dress.trim();
             assert!(trim.iter().all(|r| r.len() == trim[0].len() && TRIM[0] % r.len() == 0), "{dress:?}");
-            let marked = (0..PAPER[1]).flat_map(|y| (0..PAPER[0]).map(move |x| (x, y))).filter(|(x, y)| sheet[(*x, n * DRESS + *y)] == dress.palette().shade).count();
-            let share = marked as f32 / (PAPER[0] * PAPER[1]) as f32;
+            let marked = (0..GROUND[1]).flat_map(|y| (0..GROUND[0]).map(move |x| (x, y))).filter(|(x, y)| sheet[(*x, n * DRESS + *y)] == dress.palette().shade).count();
+            let share = marked as f32 / (GROUND[0] * GROUND[1]) as f32;
             assert!((0.05..0.6).contains(&share), "{dress:?} is {share} marks");
         }
     }

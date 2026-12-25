@@ -70,6 +70,7 @@ impl TownPlay {
         let what = what.split('\n').next().unwrap_or_default();
         let over = format!("In {}", self.villages[self.here].name.trim_end_matches(NEIGHBOUR));
         let mut close = false;
+        let mut order = None;
         let (corner, gap) = beside(ctx, 26.0);
         card(ctx, pen, "building", corner, gap, WIDE, |ui| {
             let corner = ui.max_rect().right_top();
@@ -83,6 +84,9 @@ impl TownPlay {
                 pen.words(ui, format!("All {} of this kind together", about.of_kind), Face::Italic, 17.0, p.dim);
             }
             facts(ui, pen, &about.shared);
+            if b.beds() > 0 {
+                order = self.behind_the_house(ui, pen, at);
+            }
             if !about.amiss.is_empty() {
                 pen.space(ui, 8.0);
             }
@@ -98,6 +102,56 @@ impl TownPlay {
         if close {
             self.picked = None;
         }
+        if let Some(c) = order {
+            self.order(c);
+        }
+    }
+
+    /// What the household does with the land it has to spare, and what it could do instead.
+    fn behind_the_house(&self, ui: &mut egui::Ui, pen: Pen, plot: PlotId) -> Option<Command> {
+        let p = pen.p;
+        let t = self.town();
+        let land = t.spare_land(plot);
+        pen.space(ui, 6.0);
+        pen.words(ui, "Behind the house", Face::Bold, 19.0, p.ink);
+        if land < LEAST_LAND {
+            pen.words(ui, format!("{land} m² to spare. A yard takes {LEAST_LAND} m², so choose a larger plot for one."), Face::Italic, 17.0, p.dim);
+            return None;
+        }
+        let yard = t.yard_on(plot);
+        let state = match yard {
+            None => "The household will soon find a use for it.".into(),
+            Some(Yard { kind: None, .. }) => "It is left alone.".into(),
+            Some(y) if y.is_grown() => "It goes into the village's store.".into(),
+            Some(y) => format!("It gives something in {}.", many(YARD_DAYS - y.days, "day", "days")),
+        };
+        pen.words(ui, format!("{land} m² to spare. {state}"), Face::Italic, 17.0, p.dim);
+        let mut order = None;
+        let could = YardKind::ALL.into_iter().filter(|k| t.can_have_yard(plot, *k).is_ok()).map(Some);
+        for kind in could.chain([None]) {
+            let chosen = yard.is_some_and(|y| y.kind == kind);
+            if !chosen && !self.is_ours() {
+                continue;
+            }
+            let mut row = pen.row(ui, 38.0);
+            let end = row.width();
+            row.icon(0.0, kind.map_or(Icon::Shelter, |k| good_icon(k.makes())));
+            let name = row.left(41.0, kind.map_or("Nothing", yard_name), if chosen { Face::Bold } else { Face::Text }, 19.0, p.ink);
+            if let Some(k) = kind {
+                let a_day = |n: u32| format!("{}.{}", n / 1000, n % 1000 / 100);
+                let made = k.output(land);
+                row.right(end - 84.0, format!("{} a day", a_day(made)), Face::Text, 18.0, p.ink);
+                let good = good_name(k.makes()).to_lowercase();
+                let eats = if k == YardKind::Pen { format!(", for {} grain", a_day(made * GRAIN_PER_MEAT)) } else { String::new() };
+                name.on_hover_text(format!("{} {good} a day{eats}, once it is grown and with everybody housed here", a_day(made)));
+            }
+            if chosen {
+                row.right(end, "Now", Face::Bold, 18.0, p.tone(Tone::Good));
+            } else if row.put(end - 72.0, vec2(72.0, 30.0), Button::new(pen.rich("Choose", Face::Text, 17.0))).clicked() {
+                order = Some(Command::SetYard { plot, kind });
+            }
+        }
+        order
     }
 
     fn account(&self, b: &Building, at: PlotId) -> Account {
@@ -207,6 +261,14 @@ impl TownPlay {
                 a.amiss.push(format!("Overhunting: the game is gone in {}", many(days, "day", "days")));
             }
         }
+    }
+}
+
+fn yard_name(k: YardKind) -> &'static str {
+    match k {
+        YardKind::Garden => "Vegetables",
+        YardKind::Pen => "Animals",
+        YardKind::FruitTrees => "Fruit trees",
     }
 }
 

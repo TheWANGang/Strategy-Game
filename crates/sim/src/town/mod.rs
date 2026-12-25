@@ -21,8 +21,10 @@ pub mod hall;
 mod keeper;
 pub mod market;
 pub mod merchants;
+pub mod requests;
 pub mod settled;
 pub mod systems;
+pub mod yard;
 
 pub use components::*;
 use market::{FIRST_TREASURY, MOST_PAY, Shopping, expects};
@@ -78,6 +80,7 @@ crate::define_world! {
         buildings: Building,
         groups: Group,
         halls: hall::Hall,
+        yards: yard::Yard,
     }
 }
 
@@ -89,6 +92,12 @@ pub enum Command {
     Build { plot: PlotId, kind: BuildingKind },
     /// Take down whatever is on a plot, finished or not.
     Demolish { plot: PlotId },
+    /// Have the household on a plot use its spare land for this from now on, or for nothing. Until
+    /// the player says so it chooses for itself ([`yard`]).
+    SetYard {
+        plot: PlotId,
+        kind: Option<yard::YardKind>,
+    },
     /// Pay for `count` people to do a job. Idle people take it at once if there are any who would
     /// do it for what it [pays](market::expects), and others later ([`market::hire`]).
     /// Farmers, tree keepers and herders beyond the places there are get farms started for them, if the village
@@ -113,6 +122,8 @@ pub enum Command {
     HandOver { duty: hall::Duty, on: bool },
     /// Tell the keeper not to do what they mean to do next on a page.
     Strike { duty: hall::Duty },
+    /// What the keeper should work towards on every page they have, or nothing in particular.
+    Guide { aim: Option<hall::Aim> },
 }
 
 /// Why a command was refused. A refused command changes nothing.
@@ -151,6 +162,10 @@ pub enum CommandError {
     NotYet(Stage),
     /// A townhouse can only be made out of a finished house.
     NoHouse(PlotId),
+    /// Nobody can live on that plot: only a finished house has a yard.
+    NoHome(PlotId),
+    /// The plot has too little land behind the house for a yard.
+    NoSpareLand(PlotId),
     /// There is no happy peasant here who can read, to live in a townhouse.
     NobodyRises,
     /// More farms are needed and there is no free field for them.
@@ -396,6 +411,7 @@ impl Town {
                     self.set_posts(job, self.posts(job).min(left));
                 }
             }
+            Command::SetYard { plot, kind } => self.set_yard(plot, kind)?,
             Command::SetPosts { job, count } => self.fund(job, count)?,
             Command::SetSalary { job, pay } => {
                 if let Some((_, v)) = self.village.iter_mut().next() {
@@ -431,6 +447,7 @@ impl Town {
             Command::Dismiss => self.dismiss()?,
             Command::HandOver { duty, on } => self.hand_over(duty, on)?,
             Command::Strike { duty } => self.strike(duty)?,
+            Command::Guide { aim } => self.guide(aim)?,
         }
         Ok(())
     }
@@ -1032,6 +1049,19 @@ impl Town {
         let makers = Job::ALL.map(|j| (j, j.workplace().and_then(|k| Some((k, k.makes()?)))));
         // What takes nothing comes first: the others may take it.
         for raw in [true, false] {
+            for kind in yard::YardKind::ALL {
+                if (kind == yard::YardKind::Pen) == raw {
+                    continue;
+                }
+                let mut made = self.yards_make(kind) / 1000;
+                if kind == yard::YardKind::Pen {
+                    made = made.min(self.spare(&day.stock, Good::Grain) / GRAIN_PER_MEAT);
+                    day.stock.take(Good::Grain, made * GRAIN_PER_MEAT);
+                    day.used.add(Good::Grain, made * GRAIN_PER_MEAT);
+                }
+                day.stock.add(kind.makes(), made);
+                day.gained.add(kind.makes(), made);
+            }
             for (job, (kind, good)) in makers.iter().filter_map(|(j, m)| Some((*j, (*m)?))) {
                 if kind.uses().is_empty() != raw {
                     continue;

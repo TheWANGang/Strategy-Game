@@ -864,7 +864,8 @@ pub(super) fn big_buffers(adapter: &wgpu::Adapter) -> wgpu::Limits {
 }
 
 /// `12:market:80`: parcel 12 of the first settlement (0 is its square, then its plots, then
-/// its fields) becomes a market, 80 percent built up.
+/// its fields) becomes a market, 80 percent built up. `3:residential:45:100:pen` is a sound cottage
+/// with a pen behind it.
 #[cfg(not(target_arch = "wasm32"))]
 fn parcel_change(text: &str) -> Option<(usize, settlement::ParcelState)> {
     use settlement::Purpose;
@@ -896,5 +897,12 @@ fn parcel_change(text: &str) -> Option<(usize, settlement::ParcelState)> {
     };
     let level = f.next()?.parse().ok()?;
     let condition = f.next().map_or(Some(100), |c| c.parse().ok())?;
-    Some((parcel, settlement::ParcelState { purpose, level, condition }))
+    let yard = match f.next() {
+        None => None,
+        Some("garden") => Some((settlement::Behind::Garden, 100)),
+        Some("pen") => Some((settlement::Behind::Pen, 100)),
+        Some("fruittrees") => Some((settlement::Behind::FruitTrees, 100)),
+        Some(_) => return None,
+    };
+    Some((parcel, settlement::ParcelState { purpose, level, condition, yard }))
 }

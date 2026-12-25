@@ -28,6 +28,9 @@ town grows, while the player can still see to things themselves.
 - **Traits are policies.** A keeper goes by what people lack, what is in store and what the land
   offers, as a careful player would. Their traits tip the scale: somebody devout builds a church
   sooner, somebody thrifty taxes more and puts more by. No trait is simply bad.
+- **The player can give them an aim:** more people, more goods, more money or happier people, or none. It counts on every page
+  they look after, on top of their traits, and can be changed at any time. It is the first and simplest kind of decree. Keeping
+  people warm and fed still comes first.
 - **They say what they mean to do, and why, four days before.** The player can strike it out.
 - **The player's hand wins.** What the player strikes out or sets by hand is left alone for 60 days.
 - **The hall grows with use.** Each page that has been kept for 90 days gives it a room. With all
@@ -46,6 +49,9 @@ same way on every machine.
 - **presentation:** names and the wording of reasons live there; the rules know people by number.
 - **Growth:** a village left to any pair of traits grows from 8 people to between 68 and 118 in 500
   days in our tests, on good land and on poor. Restless keepers grow the most.
+- **Hands are the bottleneck:** in the village demo, the best way to more goods or more money is more people, as each newcomer works
+  and brings a purse. So those aims build houses too, and differ in what else they do. Over 400 days and all pairs of traits, each aim
+  gave more of what it is for than none did: 37% more people, 61% more goods, 31% more money, and happiness of 84% and not 82%.
 - **The titles and numbers are first guesses,** to be settled by playing.
 
 ## Alternatives considered
@@ -54,6 +60,7 @@ same way on every machine.
 - **Handing over the whole village at once:** rejected. It is a jump from doing everything to doing nothing.
 - **Traits as bonuses, such as 10% more grain:** rejected. They would not change how a town looks or grows.
 - **A keeper who acts without a word:** rejected. Players could not tell their own doing from the keeper's.
+- **Handing over with sliders for each kind of building:** rejected. That is the work the player wants to be rid of.
 
 ## Open questions
 

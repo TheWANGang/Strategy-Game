@@ -391,7 +391,7 @@ impl Plot {
         // Beds and yards that nobody treads grass over, and strips fall fallow.
         let kept = |from: f32, to: f32| ((on.condition - from) / (to - from)).clamp(0.0, 1.0);
         let kept = match self.kind {
-            PlotKind::Garden => kept(0.65, 0.9),
+            PlotKind::Garden => kept(0.65, 0.9) * on.under.filter(|(r, _)| r.distance(self.pos) == 0.0).map_or(1.0, |u| 1.0 - (u.1 * 5.0).min(1.0)),
             PlotKind::Yard => kept(0.3, 0.6),
             PlotKind::Field => kept(0.4, 0.8),
             _ => 1.0,
@@ -477,6 +477,30 @@ pub struct Site {
     pub by_water: bool,
     /// The corners of its land, in turn.
     pub outline: Vec<DVec2>,
+    /// The land left over behind a house if one stands there, in square metres before
+    /// `HOUSE_SCALE`. None for a field.
+    pub spare_m2: f64,
+}
+
+/// What a household has behind its house.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Behind {
+    /// Beds of vegetables in a fence.
+    Garden,
+    /// A few sheep in a fence.
+    Pen,
+    FruitTrees,
+}
+
+impl Behind {
+    /// The farm that it is a small one of.
+    fn as_farm(self) -> (Purpose, Farm) {
+        match self {
+            Behind::Garden => (Purpose::Farmland, Farm::Garden),
+            Behind::Pen => (Purpose::Pasture, Farm::Pasture),
+            Behind::FruitTrees => (Purpose::Orchard, Farm::Orchard),
+        }
+    }
 }
 
 /// What the game holds for a parcel: all that ever needs saving or sending.
@@ -487,12 +511,14 @@ pub struct ParcelState {
     pub level: u8,
     /// How well it is kept, in percent: 100 is sound, 0 has gone to ruin.
     pub condition: u8,
+    /// Of a home: what is behind it, and how far that has come, in percent.
+    pub yard: Option<(Behind, u8)>,
 }
 
 impl ParcelState {
     /// A parcel in good repair.
     pub fn sound(purpose: Purpose, level: u8) -> Self {
-        Self { purpose, level, condition: 100 }
+        Self { purpose, level, condition: 100, yard: None }
     }
 
     /// The level it is drawn at, 0 to 1. A townhouse starts from a finished cottage.
@@ -505,6 +531,12 @@ impl ParcelState {
 /// The level at which a cottage and what goes with it are finished, and nothing has begun to
 /// take its place (`build_home`).
 const COTTAGE_AT: f32 = 0.45;
+
+/// The level at which the timber brought for a townhouse is used up.
+const TIMBER_UNTIL: f32 = 0.9;
+
+/// The least a yard behind a house measures either way (m).
+const LEAST_YARD_M: f64 = 8.0 * HOUSE_SCALE;
 
 /// Things that stand on the ground and marks upon it, drawn together.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -521,6 +553,8 @@ struct Standing<'a> {
     condition: f32,
     /// How far the works as a whole have come (a bridge as the street gets to it).
     built: f32,
+    /// The yard laid out over part of it, and how far that has come.
+    under: Option<(Rect, f32)>,
 }
 
 /// A parcel as it is drawn: on its way to its `ParcelState`.
@@ -579,6 +613,12 @@ pub struct Parcel {
     shown: Shown,
     /// All that the purpose shown ever puts on it, at every level.
     pieces: Pieces,
+    /// What is behind the house, or was and is not all cleared away: a small farm.
+    yard: Option<Box<Parcel>>,
+    /// It is such a yard itself.
+    is_yard: bool,
+    /// Of a yard: the buildings it lies among, where nothing grows.
+    walls: Vec<Rect>,
 }
 
 impl Parcel {
@@ -588,7 +628,7 @@ impl Parcel {
         let (street, hall, pieces) = (None, None, Pieces::default());
         // What is ploughed up among the houses is small.
         let farm = [Farm::Garden, Farm::Orchard, Farm::Strips, Farm::Pasture][(hash01(seed, 0, 95) * 4.0) as usize];
-        Self { rect, first: true, gable_on: false, street, hall, way_in: None, lane: None, dock: None, grass: None, seed, village: 0, farm, land: Vec::new(), against: Vec::new(), taken, cluster, state, shown, pieces }
+        Self { rect, first: true, gable_on: false, street, hall, way_in: None, lane: None, dock: None, grass: None, seed, village: 0, farm, land: Vec::new(), against: Vec::new(), taken, cluster, state, shown, pieces, yard: None, is_yard: false, walls: Vec::new() }
     }
 
     /// The sides of its land in its own frame: outward, distance from the middle.
@@ -677,6 +717,15 @@ impl Parcel {
         self.shown.level >= 1.0
     }
 
+    /// What is behind the house.
+    pub(super) fn yard(&self) -> Option<&Parcel> {
+        self.yard.as_deref()
+    }
+
+    fn spare_m2(&self) -> f64 {
+        self.spare_land().map_or(0.0, |(r, _)| r.half.element_product() * 4.0 / (HOUSE_SCALE * HOUSE_SCALE))
+    }
+
     /// What it is drawn as.
     pub(super) fn drawn_as(&self) -> Purpose {
         self.shown.purpose
@@ -690,6 +739,12 @@ impl Parcel {
     /// Moves what is drawn on towards its state, `dt` seconds' worth. True if it changed. For
     /// a new purpose the old pieces are cleared away first.
     fn ease(&mut self, dt: f32) -> bool {
+        let tended = self.yard.as_mut().is_some_and(|y| y.ease(dt));
+        self.yard.take_if(|y| !y.in_use() && !y.is_shown());
+        self.ease_own(dt) || tended
+    }
+
+    fn ease_own(&mut self, dt: f32) -> bool {
         let homes = self.shown.purpose.is_home() && self.state.purpose.is_home();
         let swapped = homes && self.shown.purpose != self.state.purpose && self.shown.level <= COTTAGE_AT + 0.01;
         if swapped {
@@ -707,13 +762,91 @@ impl Parcel {
             }
         } else {
             self.shown.condition = condition; // nothing stands to show it
-            if !same {
+            // What was behind the last house goes first.
+            if !same && self.yard.as_ref().is_none_or(|y| y.in_use()) {
                 self.shown.purpose = self.state.purpose;
                 self.build();
                 moved = true;
             }
         }
         moved
+    }
+
+    /// The land that whatever house stands here leaves free behind it: the largest rect clear of
+    /// everything a home ever has there, now or as a townhouse. Nothing if there is none.
+    fn spare_land(&self) -> Option<(Rect, Vec<Rect>)> {
+        let s = HOUSE_SCALE;
+        let h = self.rect.half;
+        let along = unit(self.rect.yaw);
+        // As the yard's own boundary sees it, which strays with the land.
+        let own = |p: DVec2| self.bent(DVec2::new((p - self.rect.c).dot(along), (p - self.rect.c).dot(along.perp())));
+        let mut taken: Vec<(DVec2, DVec2)> = Vec::new();
+        let mut walls = Vec::new();
+        let mut behind = -h.y;
+        for purpose in [Purpose::Residential, Purpose::Townhouse] {
+            let mut out = Pieces::default();
+            build_home(&mut out, &Self { shown: Shown { purpose, ..self.shown }, ..self.clone() });
+            for b in out.houses.iter().filter(|b| b.kind == Kind::Building) {
+                let r = Rect { c: b.pos, yaw: f64::from(b.yaw), half: DVec2::new(f64::from(b.length), f64::from(b.width)) * 0.5 };
+                let corners = r.corners().map(own);
+                let (lo, hi) = corners.iter().fold((DVec2::MAX, DVec2::MIN), |(lo, hi), q| (lo.min(*q), hi.max(*q)));
+                if b.door && b.chimney {
+                    behind = behind.max(hi.y + 2.0 * s);
+                }
+                walls.push(r);
+                // A townhouse's timber is only there while it is built.
+                if b.span.until != TIMBER_UNTIL {
+                    taken.push((lo - s, hi + s));
+                }
+            }
+        }
+        let (lo, hi) = (DVec2::new(-h.x + 1.6 * s, behind), h - 1.8 * s);
+        let edges = |of: fn(DVec2) -> f64| {
+            let within = taken.iter().flat_map(|(a, b)| [of(*a), of(*b)]).filter(|v| *v > of(lo) && *v < of(hi));
+            let mut all: Vec<f64> = within.chain([of(lo), of(hi)]).collect();
+            all.sort_by(f64::total_cmp);
+            all
+        };
+        let pairs = |all: Vec<f64>| -> Vec<(f64, f64)> {
+            all.iter().enumerate().flat_map(|(i, a)| all[i + 1..].iter().map(move |b| (*a, *b))).collect()
+        };
+        let (xs, ys) = (pairs(edges(|q| q.x)), pairs(edges(|q| q.y)));
+        let all = xs.iter().flat_map(|x| ys.iter().map(move |y| (DVec2::new(x.0, y.0), DVec2::new(x.1, y.1))));
+        let free = all.filter(|(a, b)| {
+            (*b - *a).min_element() > LEAST_YARD_M && taken.iter().all(|(c, d)| b.x <= c.x || d.x <= a.x || b.y <= c.y || d.y <= a.y)
+        });
+        let area = |(a, b): &(DVec2, DVec2)| (*b - *a).element_product();
+        let (a, b) = free.max_by(|a, b| area(a).total_cmp(&area(b)))?;
+        let c = (a + b) * 0.5;
+        Some((Rect { c: self.rect.at(c.x, c.y), yaw: self.rect.yaw, half: (b - a) * 0.5 }, walls))
+    }
+
+    /// Lays out what is behind the house as its state has it.
+    fn lay_yard(&mut self) {
+        let Some((what, level)) = self.state.yard.filter(|_| self.state.purpose.is_home()) else {
+            if let Some(y) = &mut self.yard {
+                y.state.level = 0;
+            }
+            return;
+        };
+        if self.yard.is_none() {
+            let Some((rect, walls)) = self.spare_land() else { return };
+            let h = rect.half;
+            // Its gate is towards the house.
+            let corners = [DVec2::new(-h.x, -h.y), DVec2::new(h.x, -h.y), h, DVec2::new(-h.x, h.y)];
+            let mut y = Self::new(rect, what.as_farm().0, 0.0, self.cluster, self.seed ^ 0x9A5D);
+            y.is_yard = true;
+            y.walls = walls;
+            y.land = corners.map(|q| (q, true)).to_vec();
+            y.farm = what.as_farm().1;
+            y.build();
+            self.yard = Some(Box::new(y));
+        }
+        if let Some(y) = &mut self.yard {
+            let (purpose, farm) = what.as_farm();
+            y.farm = farm;
+            y.state = ParcelState::sound(purpose, level.clamp(1, 100));
+        }
     }
 
     fn build(&mut self) {
@@ -727,7 +860,11 @@ impl Parcel {
                 let land = self.land.iter().map(|(at, _)| (*at, true)).collect();
                 build_farmland(&mut out, &Self { grass: self.stock(), farm: Farm::Pasture, land, ..self.clone() });
             }
-            Purpose::Orchard => build_farmland(&mut out, &Self { grass: None, farm: Farm::Orchard, ..self.clone() }),
+            Purpose::Orchard => {
+                // Behind a house the plot's own hedge does.
+                let land = self.land.iter().map(|(at, ours)| (*at, *ours && !self.is_yard)).collect();
+                build_farmland(&mut out, &Self { grass: None, farm: Farm::Orchard, land, ..self.clone() });
+            }
             Purpose::Church => build_nave(&mut out, &self.rect, self.seed, 0.05),
             Purpose::Woodcutter => build_woodcutter(&mut out, self),
             Purpose::Huntsman => build_huntsman(&mut out, self),
@@ -751,6 +888,8 @@ impl Parcel {
                 }
             }
         }
+        let ground = |h: &House| Rect { c: h.pos, yaw: f64::from(h.yaw), half: DVec2::new(f64::from(h.length), f64::from(h.width)) * 0.5 };
+        out.houses.retain(|h| !self.walls.iter().any(|w| w.overlaps(&ground(h), 0.0)));
         self.pieces = out;
     }
 }
@@ -838,6 +977,7 @@ impl Settlement {
     pub fn set_parcel(&mut self, parcel: usize, state: ParcelState) {
         let Some(p) = self.parcels.get_mut(parcel) else { return };
         p.state = ParcelState { level: state.level.min(100), condition: state.condition.min(100), ..state };
+        p.lay_yard();
         self.join_up();
     }
 
@@ -874,7 +1014,7 @@ impl Settlement {
             } else {
                 p.land.iter().map(|(q, _)| p.rect.at(q.x, q.y)).collect()
             };
-            Site { parcel, is_field: parcel > rows, within: None, middle: p.rect.c, by_water: false, outline }
+            Site { parcel, is_field: parcel > rows, within: None, middle: p.rect.c, by_water: false, outline, spare_m2: if parcel > rows { 0.0 } else { p.spare_m2() } }
         };
         order.into_iter().map(site).collect()
     }
@@ -1010,11 +1150,11 @@ impl Settlement {
         let parcel = |p: &'_ Parcel| p.shown.level > 0.0;
         let clusters = self.parcels.chunk_by(|a, b| a.cluster == b.cluster);
         let parcels = clusters.map(move |c| {
-            let used = c.iter().filter(|p| parcel(p));
-            used.map(|p| Standing { pieces: &p.pieces, level: p.shown.level, condition: p.shown.condition, built: 1.0 })
+            let used = c.iter().flat_map(|p| std::iter::once(p).chain(p.yard.as_deref())).filter(|p| parcel(p));
+            used.map(|p| Standing { pieces: &p.pieces, level: p.shown.level, condition: p.shown.condition, built: 1.0, under: p.yard().map(|y| (y.rect, y.shown.level)) })
                 .collect()
         });
-        let shared = |pieces, built| vec![Standing { pieces, level: self.shown_size, condition: 1.0, built }];
+        let shared = |pieces, built| vec![Standing { pieces, level: self.shown_size, condition: 1.0, built, under: None }];
         let crossings = self.crossings.iter().filter(|c| c.built > 0.0).map(move |c| shared(&c.pieces, c.built));
         let promenades = self.promenades.iter().map(move |p| shared(p, 1.0));
         parcels.chain(crossings).chain(promenades)
@@ -1205,7 +1345,7 @@ impl Settlement {
                 p.street = points.iter().rposition(|q| rect.distance(*q) < 8.0 * HOUSE_SCALE).map(|j| (lane, j));
                 p.build();
                 let outline = rect.corners().to_vec();
-                sites.push(Site { parcel: self.parcels.len(), is_field: false, within: Some(of), middle: rect.c, by_water: false, outline });
+                sites.push(Site { parcel: self.parcels.len(), is_field: false, within: Some(of), middle: rect.c, by_water: false, outline, spare_m2: p.spare_m2() });
                 self.parcels.push(p);
             }
         }
@@ -1239,7 +1379,7 @@ impl Settlement {
         let mut key = DefaultHasher::new();
         (self.hearth.x.to_bits(), self.hearth.y.to_bits()).hash(&mut key);
         self.streets.iter().for_each(|s| s.walked().hash(&mut key));
-        self.parcels.iter().for_each(|p| (p.is_shown(), p.has_flock()).hash(&mut key));
+        self.parcels.iter().for_each(|p| (p.is_shown(), p.has_flock(), p.yard().is_some_and(Parcel::has_flock)).hash(&mut key));
         self.folk.hash(&mut key);
         for h in self.houses() {
             (h.pos.x.to_bits(), h.pos.y.to_bits(), h.kind as u32, h.is_up(), h.is_sound()).hash(&mut key);
@@ -2711,7 +2851,7 @@ fn build_home(out: &mut Pieces, t: &Parcel) {
         // Its timber is brought first.
         for k in 0..2u32 {
             let stack = Volume { x: -flip * h.x * 0.4, y: back + (1.6 + 2.0 * f64::from(k)) * s, turn: 0.0, length: 4.6 * s, width: 1.3 * s, wall: s, pitch: 0.3 };
-            let span = Span { from: 0.47 + 0.05 * k as f32, until: 0.9 };
+            let span = Span { from: 0.47 + 0.05 * k as f32, until: TIMBER_UNTIL };
             push_volume(out, on, &stack, House { wall: Wall::Boards, age: 0.1, seed: seed ^ (k + 2), span, ..PLAIN });
         }
     }
@@ -3539,8 +3679,20 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
     let small = t.street.is_some();
     let byte = (r(20) * 256.0) as u32;
     let reaped = 3 + (r(21) * 10.0) as u32;
-    push_ground(out, on, PlotKind::Field, DVec2::ZERO, h, 0.0);
-    if let Some(p) = out.plots.last_mut() {
+    if t.is_yard {
+        // It goes with the land, as its fence does.
+        let ground = match t.farm {
+            Farm::Garden => Some(PlotKind::Garden),
+            Farm::Pasture => Some(PlotKind::Green),
+            _ => None,
+        };
+        if let Some(kind) = ground {
+            push_ground(out, on, kind, t.unbent(DVec2::ZERO), h - 2.5, 0.0);
+        }
+    } else {
+        push_ground(out, on, PlotKind::Field, DVec2::ZERO, h, 0.0);
+    }
+    if let Some(p) = out.plots.last_mut().filter(|p| p.kind == PlotKind::Field) {
         p.look = t.farm as u32 | byte << 4 | reaped << 12;
         p.sides = t.sides().iter().map(|(n, d)| [angle(*n) as f32, *d as f32 - if small { 4.0 } else { 0.0 }]).collect();
         if small {
@@ -3568,7 +3720,7 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
         (ricks.0 + x, ricks.1 + y + (r(k + 5) - 0.5) * s)
     };
     // A flock has its pasture to itself, but for the barn of the game's animal farms.
-    let has_barn = (t.grass.is_none() || t.shown.purpose == Purpose::Pasture) && !matches!(t.farm, Farm::Garden | Farm::Dye | Farm::Meadow);
+    let has_barn = !t.is_yard && (t.grass.is_none() || t.shown.purpose == Purpose::Pasture) && !matches!(t.farm, Farm::Garden | Farm::Dye | Farm::Meadow);
     let has_ricks = t.grass.is_none()
         && matches!(t.farm, Farm::Strips | Farm::Closes | Farm::Pasture)
         && DVec2::from(ricks).distance(barn_at.into()) > 13.0 * s;
@@ -3576,7 +3728,7 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
         let off = |(a, b): (f64, f64), m: f64| (x - a).abs().max((y - b).abs()) > m * s + room;
         // In true rows on land whose edges stray.
         let q = DVec2::new(x, y);
-        t.inside(t.bent(q)) > 5.0 && t.is_free(q, room + 2.0) && (!has_barn || off(barn_at, 5.5)) && (!has_ricks || (0..3).all(|k| off(rick_at(k), 2.2)))
+        t.inside(t.bent(q)) > if t.is_yard { 3.0 } else { 5.0 } && t.is_free(q, room + 2.0) && (!has_barn || off(barn_at, 5.5)) && (!has_ricks || (0..3).all(|k| off(rick_at(k), 2.2)))
     };
 
     // What is planted and put up.
@@ -3630,13 +3782,15 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
             }
         }
         Farm::Orchard => {
-            for (i, j, x, y) in planted(h, ORCHARD_M) {
+            // Behind a house they stand closer, and nearer to the edge.
+            let (within, gap) = if t.is_yard { (h + 3.0, [8.0, 8.5]) } else { (h, ORCHARD_M) };
+            for (i, j, x, y) in planted(within, gap) {
                 if hash01(i, j, 330 + byte) > 0.07 && clear(x, y, 3.0) {
-                    let w = 6.6 + 1.9 * hash01(i, j, 98);
+                    let w = if t.is_yard { 5.0 } else { 6.6 } + 1.9 * hash01(i, j, 98);
                     put(x, y, 0.0, [w, w, 2.4, w * 0.86], Grown::Fruit, 0.02);
                 }
             }
-            for k in 0..(r(28) * 5.0) as u32 {
+            for k in 0..if t.is_yard { 0 } else { (r(28) * 5.0) as u32 } {
                 let (x, y) = fit((0.0, -h.y), 5.0);
                 put(x + f64::from(k) * 3.4 - 6.0, y, std::f64::consts::PI, [2.0, 2.0, 0.9, 1.7], Grown::Hive, 0.1);
             }
@@ -3675,7 +3829,7 @@ fn build_farmland(out: &mut Pieces, t: &Parcel) {
                     }
                 }
             }
-            for k in 0..(r(28) * 4.0) as u32 {
+            for k in 0..if t.is_yard { 0 } else { (r(28) * 4.0) as u32 } {
                 let (x, y) = fit((0.0, h.y), 5.0);
                 put(x + f64::from(k) * 3.4 - 5.0, y, 0.0, [2.0, 2.0, 0.9, 1.7], Grown::Hive, 0.1);
             }
@@ -4318,7 +4472,7 @@ pub(super) mod tests {
                 for h in p.pieces.houses.iter().filter(|h| h.kind != Kind::Hedge) {
                     assert!(p.rect.distance(h.pos) == 0.0, "{purpose:?}: {:?} off its plot", h.kind);
                 }
-                let up = |h: &&House| h.kind == Kind::Building && h.at(&Standing { pieces: &p.pieces, level: 1.0, condition: 1.0, built: 1.0 }).is_up();
+                let up = |h: &&House| h.kind == Kind::Building && h.at(&Standing { pieces: &p.pieces, level: 1.0, condition: 1.0, built: 1.0, under: None }).is_up();
                 assert!(p.pieces.houses.iter().filter(up).count() >= 2, "{purpose:?} is finished");
             }
         }
@@ -4329,7 +4483,7 @@ pub(super) mod tests {
         a.set_parcel(parcel, state);
         a.settle();
         let p = &a.parcels[parcel];
-        let on = Standing { pieces: &p.pieces, level: p.shown.level, condition: p.shown.condition, built: 1.0 };
+        let on = Standing { pieces: &p.pieces, level: p.shown.level, condition: p.shown.condition, built: 1.0, under: None };
         let there = p.pieces.houses.iter().filter(|h| p.shown.level > 0.0 && h.span.holds(on.level)).map(|h| h.at(&on));
         there.filter(|h| h.kind != Kind::Hedge && !(h.kind == Kind::Grown && h.grown == Grown::Fence)).collect()
     }
@@ -4370,7 +4524,7 @@ pub(super) mod tests {
                         check(false, &format!("{:?} {:.0}x{:.0} runs into {:?} {:.0}x{:.0}", h.kind, h.length, h.width, o.kind, o.length, o.width));
                     }
                 }
-                let ruin = stands(&mut a, s.parcel, ParcelState { purpose, level: 100, condition: 25 });
+                let ruin = stands(&mut a, s.parcel, ParcelState { condition: 25, ..ParcelState::sound(purpose, 100) });
                 check(ruin.len() == done.len(), "a ruin is all still there");
                 check(ruin.iter().all(|h| h.ruin > 0.45 && !h.is_sound()), "sound as a ruin");
                 stands(&mut a, s.parcel, ParcelState::sound(purpose, 0));
@@ -4394,6 +4548,49 @@ pub(super) mod tests {
     }
 
     /// A cottage stays until the townhouse is begun, and then makes way for two storeys.
+    /// Behind homes, wherever there is the room: clear of all a home has there, now or later, inside
+    /// its hedges, and gone with the house.
+    #[test]
+    fn yards_lie_behind_homes_and_go_with_them() {
+        let mut a = sample();
+        let sites = a.clear_for_game();
+        let ground = |h: &House| Rect { c: h.pos, yaw: f64::from(h.yaw), half: DVec2::new(f64::from(h.length), f64::from(h.width)) * 0.5 };
+        let mut land: Vec<f64> = sites.iter().filter(|s| !s.is_field).map(|s| s.spare_m2).collect();
+        land.sort_by(f64::total_cmp);
+        println!("{:?} m² to spare", land.iter().map(|l| l.round()).collect::<Vec<_>>());
+        let least = f64::from(sim::town::yard::LEAST_LAND);
+        let large = land.iter().filter(|l| **l >= least).count();
+        assert!(large * 4 > land.len() && large < land.len(), "{large} of {} have room", land.len());
+        assert!(sites.iter().filter(|s| s.is_field).all(|s| s.spare_m2 == 0.0));
+        for s in sites.iter().filter(|s| s.spare_m2 >= least) {
+            for (what, level) in [(Purpose::Residential, 45), (Purpose::Townhouse, 100)] {
+                for behind in [Behind::Garden, Behind::Pen, Behind::FruitTrees] {
+                    let state = ParcelState { yard: Some((behind, 100)), ..ParcelState::sound(what, level) };
+                    a.set_parcel(s.parcel, state);
+                    a.settle();
+                    let p = &a.parcels[s.parcel];
+                    let y = p.yard().expect("a yard");
+                    let things: Vec<&House> = y.pieces.houses.iter().filter(|h| h.grown != Grown::Fence).collect();
+                    assert!(behind != Behind::FruitTrees || things.len() >= 2, "{} trees on {:.0} m²", things.len(), s.spare_m2);
+                    assert_eq!(y.has_flock(), behind == Behind::Pen);
+                    for h in &y.pieces.houses {
+                        assert!(p.rect.holds(h.pos, 1.0), "{:?} {:?} off its plot", h.kind, h.grown);
+                        assert!(p.pieces.houses.iter().filter(|o| o.kind == Kind::Building).all(|o| !ground(o).overlaps(&ground(h), 0.3)), "{:?} in a house on {}", h.grown, s.parcel);
+                    }
+                }
+            }
+            a.set_parcel(s.parcel, ParcelState::sound(Purpose::Church, 100));
+            a.settle();
+            assert!(a.parcels[s.parcel].yard().is_none());
+            assert_eq!(a.parcels[s.parcel].drawn_as(), Purpose::Church);
+            a.set_parcel(s.parcel, ParcelState { yard: Some((Behind::Pen, 100)), ..ParcelState::sound(Purpose::Residential, 45) });
+            a.settle();
+            assert_eq!(a.parcels[s.parcel].drawn_as(), Purpose::Residential);
+            a.set_parcel(s.parcel, ParcelState::sound(Purpose::Residential, 0));
+            a.settle();
+        }
+    }
+
     #[test]
     fn a_townhouse_takes_the_place_of_a_cottage() {
         let mut a = sample();
@@ -4556,7 +4753,7 @@ pub(super) mod tests {
                 let purpose = a.parcels[j].state.purpose;
                 a.set_parcel(j, ParcelState::sound(purpose, 0));
             }
-            a.set_parcel(i, ParcelState { purpose: Purpose::Residential, level, condition });
+            a.set_parcel(i, ParcelState { condition, ..ParcelState::sound(Purpose::Residential, level) });
             a.settle();
             a.houses().find(|h| h.door && h.chimney).unwrap()
         };
@@ -4617,7 +4814,7 @@ pub(super) mod tests {
         a.grow(1.0);
         assert!(run(&mut a) > 60);
         let i = (1..=a.rows).find(|i| a.parcels[*i].state.purpose == Purpose::Residential).unwrap();
-        a.set_parcel(i, ParcelState { purpose: Purpose::Market, level: 80, condition: 40 });
+        a.set_parcel(i, ParcelState { condition: 40, ..ParcelState::sound(Purpose::Market, 80) });
         assert!(run(&mut a) > 60);
         a.grow(0.0);
         run(&mut a);

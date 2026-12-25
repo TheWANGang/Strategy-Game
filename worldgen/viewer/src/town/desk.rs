@@ -780,7 +780,7 @@ impl TownPlay {
         let refused = usize::from(self.refusal.is_some());
         let said = if self.tool.is_some() { refused } else { 0 };
         let worst: Vec<&Note> = notes.iter().enumerate().skip(said).filter(|(n, note)| note.tone == Tone::Poor || *n < refused).map(|n| n.1).take(2).collect();
-        if worst.is_empty() || self.shows_ambitions() {
+        if worst.is_empty() {
             return;
         }
         let mut open = false;

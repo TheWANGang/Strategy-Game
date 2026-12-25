@@ -123,10 +123,10 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
 - It starts paused. Space: pause. 1 / 2 / 3: speed. Pick a building, then click a marked plot;
   right-click, Esc or a tap on the seal puts the tool away. A building that cannot go up anywhere yet
   says why on its button, and in full with what would help when it is picked (`src/town/reasons.rs`).
-- It opens with a deal: four secret ambitions, of which you keep two, and nothing goes on until you have.
+- It opens with a deal: four secret ambitions in your hand, of which you keep two and throw the others away. Nothing goes on until you have.
   The cards by the clock, or C, show yours again. A bell rings when anybody fulfils one, and the first to
   fulfil both ends the game: all cards are turned over, and you can carry on in the same world. The rules
-  are `sim::ambition`, the cards `src/town/ambitions.rs`. Most cards wait for rules that do not exist yet
+  are `sim::ambition`, the cards `src/town/ambitions.rs` and `src/town/hand.rs`, their pictures `tools/gen_ambitions.py`. Most cards wait for rules that do not exist yet
   and say so (`Ambition::waits_for`); "Try the ambitions" in the World panel (Tab) fulfils them by hand.
   `cargo test --profile fast draws_the_ambitions -- --ignored` draws them to `target/ledger`.
 - The signpost by the clock, or N, hides the names over the world: buildings, villages, merchants and goods on the

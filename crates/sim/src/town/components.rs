@@ -30,6 +30,8 @@ pub struct Plot {
     /// The field it is a small part of. It can only be built on once that is
     /// [urbanised](BuildingKind::Urban).
     pub within: Option<PlotId>,
+    /// The land left over behind a house if one stands there, in square metres ([`super::yard`]).
+    pub spare_m2: u32,
 }
 
 impl Plot {
@@ -951,8 +953,9 @@ pub struct Village {
     pub learning: [u32; Lessons::COUNT],
     /// Thousandths of a day's work left over from yesterday, of farmers building their farm, of
     /// builders and of herders building theirs: work goes into a building by whole days, whatever
-    /// people's speed. Then of meat still on the hoof, and of tree keepers planting theirs.
-    pub spare_work: [u32; 5],
+    /// people's speed. Then of meat still on the hoof, of tree keepers planting theirs, and of meat
+    /// in the pens behind houses.
+    pub spare_work: [u32; 6],
     /// The same of each good, or as much as does not make a whole [`BuildingKind::lot`].
     pub spare_goods: [u32; Good::ALL.len()],
     /// The player's money. All villages share it ([`County`](super::county::County)).
@@ -986,6 +989,7 @@ impl StateHash for Plot {
         self.trees.hash_into(h);
         self.by_water.hash_into(h);
         h.write_u32(self.within.map_or(u32::MAX, |f| f.0));
+        h.write_u32(self.spare_m2);
     }
 }
 
