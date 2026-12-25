@@ -630,8 +630,13 @@ impl Wishes<'_> {
             let (much, why) = (110, Why::Short(Good::Wood));
             self.out.push(Wish(B::WoodcuttersHut, much, why));
         } else if let Some(why) = cold {
-            let habits = [(Trait::Woods, -80)];
-            self.wish(B::WoodcuttersHut, 85, why, &habits);
+            // What is decreed goes before habit.
+            let spares = if matches!(why, Why::Decreed(_)) {
+                0
+            } else {
+                -80
+            };
+            self.wish(B::WoodcuttersHut, 85, why, &[(Trait::Woods, spares)]);
         }
         // Whoever has the work starts farms by asking for farmers.
         let has_work = self.t.hall().is_some_and(|h| h.keeps(Duty::Work));

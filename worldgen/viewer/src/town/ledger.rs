@@ -1470,7 +1470,7 @@ pub(super) fn many(n: u32, one: &str, more: &str) -> String {
 }
 
 /// Things after each other, as one says them.
-fn in_a_row(all: &[String]) -> String {
+pub(super) fn in_a_row(all: &[String]) -> String {
     match all {
         [] => String::new(),
         [one] => one.clone(),
@@ -1503,7 +1503,7 @@ pub(super) fn good_icon(g: Good) -> Icon {
     }
 }
 
-fn need_icon(n: Need) -> Icon {
+pub(super) fn need_icon(n: Need) -> Icon {
     match n {
         Need::Food => Icon::Food,
         Need::Warmth => Icon::Warmth,

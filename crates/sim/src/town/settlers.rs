@@ -1,4 +1,4 @@
-//! Villages that found villages. When a town has no plot left, its mayor looks for a place next
+//! Villages that found villages. When a town has no plot left or is [`CROWDED`], its mayor looks for a place next
 //! door and says some days before that settlers will go there ([`Party`]). The player can refuse,
 //! which is respected for a while, or send them off at once.
 //!
@@ -181,7 +181,7 @@ impl Town {
 }
 
 impl County {
-    /// Mayors of full towns think of sending settlers, and those who are mayor no longer do not.
+    /// Mayors of full or crowded towns think of sending settlers, and those who are mayor no longer do not.
     pub(super) fn think_of_settlers(&mut self) {
         for k in self.share_with(self.seat()) {
             let t = &self.towns[k];
@@ -194,7 +194,7 @@ impl County {
                 None if goes
                     && t.tick >= rests
                     && t.population() >= LEAST_PEOPLE
-                    && t.is_full() =>
+                    && (t.is_full() || t.population() >= CROWDED) =>
                 {
                     Some(Party { goes: None })
                 }
@@ -328,4 +328,4 @@ impl StateHash for Settlers {
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::town) mod tests;
