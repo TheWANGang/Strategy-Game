@@ -195,6 +195,10 @@ The clerics' buildings will be described later.
 - **A road carries only so much a day:** a track 30 goods, a cart road 120. The rest waits in the village that sends it
   and goes on the next days, the first sent first. Goods take the quickest way. A cart road also makes a town
   less far away, which counts for its loyalty.
+- **A standing route keeps a town stocked** with so many days of a good from another. What is lacking there leaves
+  every morning, as far as the sender can spare it and the road has room. The player says what should be so, and nobody
+  has to send loads one by one. Keepers with the page of the merchants set routes up too, and end them when a town can
+  do without. A decree about what is in store raises what theirs keep.
 - **Independent merchants** trade by themselves: they buy where a good is cheap and sell where it is dear, and leave
   each village what it needs to live and build. Each village founded brings one.
 - **Villages can ask for goods,** also those they have none of, and pay a little over the price for them. Merchants load what is

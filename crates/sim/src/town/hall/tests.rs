@@ -354,14 +354,14 @@ fn a_keeper_feeds_the_other_village() {
     for _ in 0..20 {
         for (k, e) in c.step().events {
             if let Event::Kept {
-                order: Order::Send { to, amount, .. },
+                order: Order::Keep { to, .. },
                 ..
             } = e
             {
                 assert_eq!((k, to), (0, 1));
-                sent += amount;
             }
         }
+        sent = sent.max(c.shipments().iter().map(|s| s.amount).sum());
     }
     assert!(sent > 0);
 }

@@ -20,6 +20,7 @@ use super::loyalty::{Change, Tie};
 use super::merchants::{Deal, Merchant};
 use super::requests::Request;
 use super::roads::Road;
+use super::routes::Route;
 use super::transport::Load;
 use super::{BuildingKind, FIRST_PEOPLE, Good, Plot, Resources, Stock, Town};
 use crate::ecs::{Fnv, StateHash};
@@ -103,6 +104,7 @@ pub struct County {
     pub(super) shipments: Vec<Shipment>,
     /// What waits for room on the road, the longest first.
     pub(super) waiting: Vec<Load>,
+    pub(super) routes: Vec<Route>,
     /// One to each village but the first, so there is just one way from any to any other.
     pub(super) roads: Vec<Road>,
     pub(super) merchants: Vec<Merchant>,
@@ -128,6 +130,7 @@ impl County {
             towns: vec![first],
             shipments: Vec::new(),
             waiting: Vec::new(),
+            routes: Vec::new(),
             roads: Vec::new(),
             merchants: Vec::new(),
             requests: Vec::new(),
@@ -158,6 +161,7 @@ impl County {
         self.call_all_off(town);
         self.neighbours.retain(|k| *k != town);
         if on {
+            self.stop_routes(town);
             self.neighbours.push(town);
         }
     }
@@ -389,6 +393,7 @@ impl County {
         }
         self.new_day_on_roads();
         events.extend(self.keepers_send());
+        self.run_routes();
         let asked = self.review_requests();
         self.think_of_settlers();
         events.extend(self.govern());
@@ -423,6 +428,7 @@ impl County {
         for l in &self.waiting {
             l.hash_into(&mut h);
         }
+        self.routes.hash_into(&mut h);
         for s in &self.shipments {
             h.write_u64(s.from as u64);
             h.write_u64(s.to as u64);

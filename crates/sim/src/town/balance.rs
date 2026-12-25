@@ -330,8 +330,8 @@ pub mod keeper {
     /// The least and the most a keeper asks for of a good, and how many goods they ask for at once.
     pub(in crate::town) const ASKS_FOR: (u32, u32) = (10, 120);
     pub(in crate::town) const ASKED_AT_ONCE: usize = 3;
-    /// The least and the most a keeper sends at a time.
-    pub(in crate::town) const LOAD: (u32, u32) = (10, 50);
+    /// The least a village can spare for its keeper to set up a route.
+    pub(in crate::town) const LEAST_LOAD: u32 = 10;
 }
 
 /// Decrees.
@@ -358,6 +358,15 @@ pub mod governor {
 }
 
 /// What towns think of the player. Loyalty and all that counts for or against it is in thousandths.
+pub mod routes {
+    /// How many days' worth a route keeps in a town: the least, the usual and the most.
+    pub const LEAST_DAYS: u32 = 10;
+    pub const USUAL_DAYS: u32 = 30;
+    pub const MOST_DAYS: u32 = 120;
+    /// Less than this is not worth a load, unless little is needed at all.
+    pub(in crate::town) const LEAST_SENT: u32 = 10;
+}
+
 pub mod loyalty {
     use super::super::hall::Trait;
     use super::*;

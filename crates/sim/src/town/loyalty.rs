@@ -19,8 +19,7 @@ use super::county::County;
 use super::crown::Border;
 use super::decrees::{Decree, Word};
 use super::hall::{Duty, Hall};
-use super::market::FAIR_DAYS;
-use super::{BEDS, Class, Good, Need, Town};
+use super::{Class, Good, Need, Town};
 use crate::ecs::{Fnv, Permille, StateHash};
 
 /// What the player's towns are together.
@@ -364,22 +363,12 @@ impl County {
         self.decrees().iter().map(|s| of(s.decree)).sum()
     }
 
-    /// How much of a good a town has use for, or asks for. Food and firewood count for as many as
-    /// live there, whether or not they could pay for it.
+    /// How much of a good a town has use for and does not have, or asks for.
     pub(super) fn lacks(&self, town: usize, good: Good) -> u32 {
         let t = &self.towns[town];
-        let short = t.fair_stock()[good as usize].saturating_sub(t.stock().get(good));
-        let has = |goods: &[Good]| goods.iter().map(|g| t.stock().get(*g)).sum::<u32>();
-        let people = t.population();
-        let to_live = match good {
-            Good::Wood => (people.div_ceil(BEDS) * FAIR_DAYS).saturating_sub(has(&[good])),
-            _ if Good::FOOD.contains(&good) => {
-                (people * FAIR_DAYS).saturating_sub(has(&Good::FOOD))
-            }
-            _ => 0,
-        };
+        let short = t.uses(good).saturating_sub(t.stock().get(good));
         let asked = self.request(town, good).map_or(0, |r| r.amount);
-        short.max(to_live).max(asked)
+        short.max(asked)
     }
 
     /// Goods from one of the player's towns have come that it was short of.

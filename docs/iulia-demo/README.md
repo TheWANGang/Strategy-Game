@@ -119,6 +119,8 @@ on one page, once you have two.
 - **To send goods** yourself to another village, build a trading post, then use the buttons on the
   page Merchants. They leave at once and arrive some days later. Only the sender needs a trading post. A road carries
   only so much a day: the rest waits, and you can keep it after all.
+- **To keep a village stocked,** press Keep beside a good. What is lacking there then leaves every morning, as far as
+  you can spare it. Press + or - to keep more or fewer days' worth. Whoever keeps your page Merchants sets up such routes too.
 - **To have goods brought,** ask for them on the page Merchants, whether your village has any or not. The next merchant who can
   loads them first, and you pay a little more than they cost.
 - **Your neighbour asks for goods too.** Send them from a trading post, and you are paid when they arrive.
@@ -560,6 +562,12 @@ costs nothing. A track carries 30 goods a day, both ways together. What is more 
 sends it, and goes on the next days, the first sent first. The Merchants page lists what waits and lets you keep it.
 Merchants carry their own goods, which do not count. Labels show how far goods have come, and traders walk the road behind them. The
 traders are only for show: goods travel much faster than anybody walks.
+
+A **standing route** keeps a village stocked with 10 to 120 days of a good, 30 to begin with. It counts what is there and
+on its way, and allows for the days the way takes. It never sends what the sender's own people use in 30 days, what
+its settlers will take, or what another route is to keep there. Nothing waits for the road: what cannot go today stays
+in stock. When a village leaves, its routes stop until you start them again. The rules are in
+[`routes.rs`](../../crates/sim/src/town/routes.rs).
 
 A new road is a **track**. The Merchants page can make it a **cart road**, for 2 wood and 3 stone per
 100 m. It is built 100 m a day from one end, and stays open meanwhile. Once it is done, goods go twice

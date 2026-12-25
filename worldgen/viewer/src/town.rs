@@ -18,6 +18,7 @@ use sim::town::market::{Books, COIN, FAIR_DAYS, MOST_PAY, POCKET, expects};
 use sim::town::merchants::{CARRIES, MERCHANTS_PURSE, Merchant};
 use sim::town::requests::{MOST_ASKED, Request};
 use sim::town::roads::{CART_ROAD_CARRIES, CARTS_GO_FURTHER, ImproveError, RoadKind, TRACK_CARRIES};
+use sim::town::routes::{Going, LEAST_DAYS, MOST_DAYS as MOST_KEPT, Route, RouteError, USUAL_DAYS};
 use sim::town::yard::{LEAST_LAND, WORKSHOP_COST, WORKSHOP_PLACES, YARD_DAYS, Yard, YardKind};
 use sim::town::{
     ALEHOUSE_SEATS, BEDS, BEER_PER_GRAIN, BREAD_PER_GRAIN, Building, BuildingKind, CIDER_PER_FRUIT, CRAFTS_PER_LOT, Class, Command, CommandError, Education, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS, Kind,
@@ -2190,6 +2191,21 @@ pub(crate) mod tests {
         assert_eq!(p.refusal, None);
         p.put_tool_away();
         p
+    }
+
+    #[test]
+    fn a_town_is_kept_stocked_from_the_page_of_the_merchants() {
+        let mut p = play_trading();
+        let mut desk = Desk::new(890.0, 1_800.0);
+        desk.click(&mut p, "Keep", 0.0);
+        let r = p.county.routes()[0];
+        assert_eq!((r.from, r.to, r.good, r.days, r.by_keeper), (0, 1, Good::Grain, USUAL_DAYS, false));
+        let text = read_ledger(&mut p);
+        assert!(text.contains("Of standing routes") && text.contains("Millbrook: 30 days of grain"), "{text}");
+        desk.click(&mut p, "+", 0.0);
+        assert_eq!((p.refusal.clone(), p.county.routes()[0].days), (None, 40));
+        p.county.end_route(0);
+        assert!(!read_ledger(&mut p).contains("Of standing routes"));
     }
 
     #[test]
