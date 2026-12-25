@@ -16,6 +16,7 @@
 //! nothing is carried about inside it, woods never run out, and there are no seasons. All the numbers are first guesses.
 
 pub mod balance;
+pub mod band;
 pub mod components;
 pub mod council;
 pub mod county;
@@ -1019,7 +1020,10 @@ impl Town {
         let kept = match g {
             Good::Grain => food,
             // Only as far as there is not enough else to eat.
-            Good::Fruit => food.saturating_sub(stock.get(Good::Grain) + stock.get(Good::Meat)),
+            Good::Fruit => {
+                let others = Good::FOOD.into_iter().filter(|f| *f != g);
+                food.saturating_sub(others.map(|f| stock.get(f)).sum())
+            }
             Good::Wood => self.hearths() * KEPT_DAYS,
             _ => 0,
         };
