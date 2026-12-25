@@ -1287,13 +1287,14 @@ mod tests {
         for max_points in [STORE_MAX_POINTS, (128 << 20) / 64 * 9 / 10] {
             for [w, h] in [[960.0f32, 600.0], [1390.0, 1606.0], [2816.0, 1762.0], [3840.0, 2160.0]] {
                 let mut last: Option<(f32, f32)> = None;
-                for i in 0..400 {
-                    let half = 70.0 * (i as f32 / 48.0).exp2();
+                for i in 0..480 {
+                    let half = crate::view::MIN_HALF_W_M * (i as f32 / 48.0).exp2();
+                    let dab = super::super::dab_px(half, w as u32) as f32;
                     let level = half * h / w / 0.588 + 12.0;
                     let mut r = reach([0.0, 20.0, 45.0][i % 3 * usize::from(i % 7 == 0)], [-level, level * 1.1]);
                     r.half_across = half;
                     r.margin = 0.25 * half + 24.0;
-                    let (k, grow, win) = Window::lattice(&r, half * 6.0 / w, max_points);
+                    let (k, grow, win) = Window::lattice(&r, half * 2.0 * dab / w, max_points);
                     let [first, end, across] = [win.strip[4], win.strip[5], win.strip[6]];
                     assert!(first <= -level && end >= level * 1.1 && across >= half, "{w}x{h}, {half} m: {:?}", win.strip);
                     assert!(win.points() <= max_points && (0.0..=1.0).contains(&grow));

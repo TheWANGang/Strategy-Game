@@ -10,7 +10,8 @@
 // from the soles, z to its left, one unit tall. It is about six heads tall, broad at the
 // shoulder and narrow at the waist, shallower than it is wide, with real hands and boots, so
 // it reads as a person by its outline. From afar the head grows a little and the small parts
-// go: at the closest zoom somebody is 35 dabs tall or more, in a normal view of a village 10.
+// go: in a normal view of a village somebody is 10 dabs tall, at the closest zoom up to 75. From
+// about 42 on (`FINE_DAB`) they have a face, and their clothes seams, buttons and patches.
 //
 // The engine (citizen_fields.wgsl) places the figure, draws its box and hits these solids.
 
@@ -233,6 +234,11 @@ const BONE_SKIRT: u32 = 3u;
 const BONE_SHIN: u32 = 4u;
 const BONE_NECK: u32 = 5u;
 const BONE_CLOAK: u32 = 6u;
+const BONE_FOREARM: u32 = 7u;
+const BONE_BRIM: u32 = 8u;
+const BONE_CROWN: u32 = 9u;
+const BONE_SCARF: u32 = 10u;
+const BONE_LOAD: u32 = 11u;
 
 const CITIZEN_BONES: u32 = 25u;
 const LEG: f32 = 0.225; // thigh, and shin: a double step is 0.86 of the height (STRIDE in citizens.rs)
@@ -481,8 +487,9 @@ fn citizen_figure(id: u32, act: u32, load: u32, dress: u32, stride: f32, pace: f
             case HAT_STRAW: {
                 // The brim dips a little in front.
                 b[14] = blob(crown, hr * 1.95, hr * 0.2, k.hat_mat, 0.3);
+                b[14].what = BONE_BRIM;
                 b[15] = bell(crown, crown + up * 0.3, hr * 1.0, hr * 0.95, 1.0, k.hat_mat, 0.1);
-                b[15].what = BONE_PLAIN;
+                b[15].what = BONE_CROWN;
             }
             case HAT_BONNET: {
                 // A frill round the face, and the gathered crown behind it.
@@ -496,6 +503,7 @@ fn citizen_figure(id: u32, act: u32, load: u32, dress: u32, stride: f32, pace: f
             }
             case HAT_SCARF: {
                 b[14] = taper(head - face * hr * 0.16 + up * 0.2, head - face * hr * 0.7 - up * 0.35, hr * 1.02, hr * 0.62, 1.0, k.hat_mat, 0.0);
+                b[14].what = BONE_SCARF;
             }
             case HAT_CAP: {
                 // Soft, and pulled to one side.
@@ -571,6 +579,7 @@ fn citizen_figure(id: u32, act: u32, load: u32, dress: u32, stride: f32, pace: f
             if near {
                 b[i] = taper(at, elbow, 0.04, 0.032, 1.0, k.sleeve, cloth * 0.5 + 0.1);
                 b[i + 1u] = taper(elbow, hand, select(0.032, 0.027, k.rolled), 0.021, 1.0, select(k.sleeve, k.skin, k.rolled), select(cloth * 0.5, 0.1, k.rolled));
+                b[i + 1u].what = BONE_FOREARM;
                 let reach = normalize(hand - elbow);
                 b[i + 2u] = taper(hand, hand + reach * 0.026, 0.024, 0.02, 1.0, k.skin, 0.25);
             } else {
@@ -579,6 +588,7 @@ fn citizen_figure(id: u32, act: u32, load: u32, dress: u32, stride: f32, pace: f
             if s == 0u {
                 let carried = select(load, LOAD_HOE, act == ACT_HOE);
                 b[22] = citizen_load(carried, act, hand, neck, swing);
+                b[22].what = BONE_LOAD;
                 if near {
                     b[23] = citizen_load_more(carried, act, hand, neck, swing);
                 }
@@ -660,6 +670,119 @@ fn citizen_facing(n: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(to_sun.x * sin(turned), cos(turned), to_sun.y * sin(turned));
 }
 
+// Dabs under this (heights) show what only a close look does.
+const FINE_DAB: f32 = 0.024;
+
+// A face from close by. `across` and `up` are from its middle, in head radii.
+fn citizen_face(k: CitizenLook, across: f32, up: f32, id: u32, dress: u32, dab: f32, shaded: f32) -> Paint {
+    let px = dab / (HEAD_R * 0.92); // a dab
+    let a = abs(across);
+    // They blink, each in their own time.
+    let blink = fract(u.focus.w * (0.16 + 0.1 * citizen_rnd(id, 30u)) + citizen_rnd(id, 31u)) < 0.03;
+    if abs(up - 0.2) < max(0.13, px * 0.6) && abs(a - 0.4) < 0.22 {
+        if blink {
+            return Paint(k.skin, -1.0, shaded);
+        }
+        // The white shows on the outside of each eye.
+        if a > 0.46 {
+            return Paint(MAT_LINEN, 0.6, shaded);
+        }
+        return Paint(MAT_IRON, -1.5, 0.0);
+    }
+    if abs(up - 0.52) < px * 0.5 && abs(a - 0.42) < 0.24 {
+        return Paint(k.hair, -0.4, shaded);
+    }
+    let man = !k.skirt && dress != DRESS_CHILD;
+    if man && citizen_rnd(id, 32u) < 0.35 && abs(up + 0.27) < px * 0.55 && a < 0.42 {
+        return Paint(k.hair, 0.0, shaded);
+    }
+    if abs(up + 0.5) < px * 0.5 && a < 0.24 {
+        return Paint(select(MAT_MADDER, k.skin, man), select(-0.6, -1.3, man), shaded);
+    }
+    // Colour in the cheeks.
+    let ruddy = k.skin == MAT_FAIR && abs(up + 0.12) < 0.16 && abs(a - 0.58) < 0.14;
+    return Paint(k.skin, select(0.2, -0.45, ruddy), shaded);
+}
+
+// Seams, cuffs, buttons, weave and patches. `o` is the hit as it is painted from further off.
+fn citizen_stitching(o: Paint, bone: Bone, q: vec3<f32>, n: vec3<f32>, k: CitizenLook, id: u32, dress: u32, dab: f32) -> Paint {
+    var p = o;
+    let d = q - bone.c;
+    let along = dot(d, bone.axis) / bone.ry; // -1 to 1
+    let round = atan2(n.z, n.x);
+    switch bone.what {
+        case BONE_FOREARM: {
+            if k.rolled && along < -0.62 {
+                return Paint(k.sleeve, 0.3 - select(0.0, 0.55, k.sleeve == MAT_LINEN), o.ao);
+            }
+            p.tone += select(0.0, 0.6, !k.rolled && along > 0.7);
+        }
+        case BONE_BRIM: {
+            // Plaited round and round.
+            p.tone += select(-0.25, 0.3, fract(length(d.xz) / max(0.03, dab * 2.0)) < 0.5);
+        }
+        case BONE_CROWN: {
+            if along < 0.1 {
+                var bands = array<u32, 4>(MAT_MADDER, MAT_WOAD, MAT_BARK, MAT_LINEN);
+                return Paint(bands[u32(citizen_rnd(id, 33u) * 3.999)], -0.2, o.ao);
+            }
+        }
+        case BONE_SCARF: {
+            // Spotted, or with a border.
+            let spot = fract(vec2<f32>(round * 1.6, d.y / 0.045)) - 0.5;
+            if citizen_rnd(id, 34u) < 0.6 && max(abs(spot.x), abs(spot.y)) < 0.22 {
+                return Paint(select(MAT_LINEN, MAT_MADDER, k.hat_mat == MAT_LINEN), 0.0, o.ao);
+            }
+        }
+        case BONE_LOAD: {
+            if bone.mat == MAT_WELD {
+                // Wicker.
+                let over = fract(d.y / 0.04) < 0.5;
+                p.tone += select(-0.5, 0.3, (fract(round * 2.2) < 0.5) == over);
+            }
+        }
+        case BONE_SHIN: {
+            // The turned-down top of a boot.
+            let top = select(0.05, 0.62, bone.ry > 0.15);
+            p.tone += select(0.0, 0.8, !k.skirt && along > top && along < top + 0.14);
+        }
+        case BONE_SKIRT: {
+            let y = 0.565 + q.y - (bone.c.y + bone.ry * bone.axis.y);
+            if o.mat == k.apron && k.apron != 0u {
+                p.tone += select(0.0, -0.7, abs(q.z) < 0.045 && abs(y - 0.43) < dab * 0.5); // its pocket
+                return p;
+            }
+            if k.skirt && citizen_rnd(id, 35u) < 0.55 && along < -0.78 && along > -0.88 {
+                return Paint(select(MAT_WELD, MAT_LINEN, citizen_rnd(id, 36u) < 0.5), -0.5, o.ao);
+            }
+            // Mended, once, with whatever there was.
+            let at = vec2<f32>(citizen_rnd(id, 37u) * 2.4 - 1.2, 0.5 - 0.7 * citizen_rnd(id, 38u));
+            if dress != DRESS_TRAVEL && dress != DRESS_RAILWAY && citizen_rnd(id, 39u) < 0.5 && abs(round - at.x) < 0.27 && abs(along - at.y) * bone.ry < 0.026 {
+                return Paint(select(MAT_RUSSET, MAT_LITTER, o.mat == MAT_RUSSET), 0.3, o.ao);
+            }
+        }
+        case BONE_BODY: {
+            if n.x < 0.4 || o.mat != k.top || abs(bone.axis.z) > 0.7 {
+                return p;
+            }
+            if dress == DRESS_VILLAGE && !k.skirt && citizen_rnd(id, 40u) < 0.4 {
+                p.tone += select(0.0, -1.0, abs(abs(q.z) - 0.042) < max(0.008, dab * 0.5)); // braces
+            } else if abs(q.z) < dab * 0.5 {
+                // Buttoned, or laced.
+                if fract(along * bone.ry / max(0.036, dab * 2.0)) < 0.5 {
+                    return Paint(select(MAT_BARK, MAT_LINEN, k.skirt), 0.2, o.ao);
+                }
+            }
+        }
+        default: {}
+    }
+    return p;
+}
+
+fn citizen_buckle(q: vec3<f32>, n: vec3<f32>, dab: f32) -> bool {
+    return n.x > 0.5 && abs(q.z) < max(0.013, dab);
+}
+
 // The skin of a hit: `n` in the figure's frame, `dab` the height of a dab in figure heights.
 fn citizen_paint(bone: Bone, q: vec3<f32>, n: vec3<f32>, id: u32, dress: u32, dab: f32) -> Paint {
     if dress >= DRESS_WOLF {
@@ -674,8 +797,16 @@ fn citizen_paint(bone: Bone, q: vec3<f32>, n: vec3<f32>, id: u32, dress: u32, da
     if dress >= DRESS_CAT {
         return cat_paint(bone, q, n, id, dress, dab);
     }
-    var o = Paint(bone.mat, bone.tone, 0.0);
     let k = citizen_look(id, dress);
+    let o = citizen_cloth(bone, q, n, k, id, dress, dab);
+    if dab < FINE_DAB {
+        return citizen_stitching(o, bone, q, n, k, id, dress, dab);
+    }
+    return o;
+}
+
+fn citizen_cloth(bone: Bone, q: vec3<f32>, n: vec3<f32>, k: CitizenLook, id: u32, dress: u32, dab: f32) -> Paint {
+    var o = Paint(bone.mat, bone.tone, 0.0);
     if bone.what == BONE_HEAD {
         // The bone runs from the back of the skull to the chin, so ahead is where it leans.
         let face = normalize(vec3<f32>(bone.axis.x, 0.0, bone.axis.z));
@@ -686,12 +817,15 @@ fn citizen_paint(bone: Bone, q: vec3<f32>, n: vec3<f32>, id: u32, dress: u32, da
         if up > 0.72 || ahead < 0.05 - 0.45 * up || (abs(across) > 0.8 && up > -0.15) {
             return Paint(k.hair, 0.15 + 0.35 * f32(up > 1.0), 0.0);
         }
-        if dab < 0.034 && ahead > 0.35 && abs(abs(across) - 0.42) < 0.18 && abs(up - 0.24) < max(0.14, dab * 6.0) {
+        if dab < 0.034 && dab >= FINE_DAB && ahead > 0.35 && abs(abs(across) - 0.42) < 0.18 && abs(up - 0.24) < max(0.14, dab * 6.0) {
             return Paint(MAT_BARK, -0.9, 0.0);
         }
         // A brim shades the brow.
         let brim = k.hat == HAT_STRAW || k.hat == HAT_TALL || k.hat == HAT_PEAK || k.hat == HAT_HOOD;
         o.ao = select(0.0, 0.3, brim && up > 0.05);
+        if dab < FINE_DAB && ahead > 0.1 {
+            return citizen_face(k, across, up, id, dress, dab, o.ao);
+        }
         return o;
     }
     if bone.what == BONE_NECK {
@@ -733,6 +867,9 @@ fn citizen_paint(bone: Bone, q: vec3<f32>, n: vec3<f32>, id: u32, dress: u32, da
             return Paint(MAT_LINEN, 0.3, 0.0); // a shirt front
         }
         if dab < 0.07 && !k.cloak && abs(y - 0.565) < max(0.014, dab * 0.5) && dress != DRESS_TRAVEL {
+            if dab < FINE_DAB && !k.skirt && citizen_buckle(q, n, dab) {
+                return Paint(MAT_WELD, 0.6, 0.0);
+            }
             return Paint(select(MAT_BARK, MAT_RUSSET, k.top == MAT_BARK), select(-0.2, 0.3, k.skirt), 0.0); // a belt or a sash
         }
         if bone.what == BONE_SKIRT {

@@ -11,7 +11,7 @@
 use super::gpu::*;
 
 /// Dabs wider than this many pixels are traced pixel by pixel: a pixel looks through the square
-/// of it many tiles. Play never gets so close (view.rs `MIN_HALF_W_M`).
+/// of it many tiles. Play never gets so close on screens up to 5K (view.rs `MIN_HALF_W_M`).
 const MOST_DAB_PX: u32 = 4;
 
 /// Dabs along a side of a block (things.wgsl `BLOCK`).
@@ -636,6 +636,19 @@ fn lit_texture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The closest zoom still traces once per dab, of a size the ground's lattice has at 1/16 m.
+    #[test]
+    fn the_closest_zoom_keeps_to_whole_dabs() {
+        for w in 320..=5120u32 {
+            for k in 0..200 {
+                let half = crate::view::MIN_HALF_W_M * (k as f32 / 40.0).exp2();
+                let n = super::super::dab_px(half, w);
+                assert!(n <= MOST_DAB_PX, "{w} px, {half} m: dabs of {n}");
+                assert!(n as f32 * 2.0 * half / w as f32 > 1.0 / 32.0, "{w} px, {half} m");
+            }
+        }
+    }
 
     /// Every pixel finds the dab over it inside its tile, however the grid lies.
     #[test]

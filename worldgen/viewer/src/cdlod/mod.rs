@@ -124,9 +124,9 @@ const PROP_SIDE: u32 = 288;
 pub const ART_SCALE: u32 = 3;
 /// The smallest dab (m). Closer in, dabs grow on screen instead of showing finer detail, so the
 /// ground, walls, people and fire all flatten out at one resolution. A person is 3.5 m tall.
-/// Keep in step with GROUND_PX_MIN_M in frame.wgsl. Down to just over 1/16 m the ground's lattice
-/// has the points it has at 1/8 m; at 1/16 m it takes four times as many.
-const DAB_MIN_M: f32 = 0.0833;
+/// Keep in step with GROUND_PX_MIN_M in frame.wgsl. Whole pixels never make a dab of 1/32 m or less
+/// of it, where the ground's lattice takes four times as many points.
+const DAB_MIN_M: f32 = 0.0365;
 
 /// Screen pixels per art pixel in this view: whole pixels, so every dab is the same square.
 fn dab_px(half_width_m: f32, out_w: u32) -> u32 {
