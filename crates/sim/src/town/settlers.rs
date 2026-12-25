@@ -9,6 +9,7 @@
 //! The rules do not know the land. The presentation finds a place for a party that is
 //! [looking](County::looking) for one, and lays it out when they [set off](County::sets_off).
 
+pub use super::balance::settlers::*;
 use super::county::{County, FOUNDING_GOODS, FoundError};
 use super::decrees::Decree;
 use super::hall::{Aim, Person, Title};
@@ -17,19 +18,6 @@ use super::{
     Resources, Town,
 };
 use crate::ecs::{Fnv, StateHash};
-
-/// Days between saying that settlers will go and their going.
-pub const SETTLERS_NOTICE_DAYS: u64 = 10;
-/// For how long a mayor does not ask again when the player has refused.
-pub const REFUSED_DAYS: u64 = 120;
-/// The same when there was no place to go, which may change as others are founded.
-pub const NO_PLACE_DAYS: u64 = 200;
-/// The same after some have gone, so that a full town does not send one party after another.
-pub const SENT_DAYS: u64 = 90;
-/// No town smaller than this sends anybody away.
-pub const LEAST_PEOPLE: u32 = 4 * FIRST_PEOPLE;
-/// What the settlers' guild hall takes, besides [`FOUNDING_GOODS`].
-const FOR_THE_HALL: u32 = BuildingKind::GuildHall.wood();
 
 /// Who goes when too few are idle: those whose work can best be done without first.
 const GO_FIRST: [Job; 16] = [

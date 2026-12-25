@@ -15,6 +15,7 @@
 //! Kept simple on purpose, to find out what is fun first: the village shares one stock,
 //! nothing is carried about inside it, woods never run out, and there are no seasons. All the numbers are first guesses.
 
+pub mod balance;
 pub mod components;
 pub mod county;
 pub mod decrees;
@@ -29,54 +30,11 @@ pub mod settlers;
 pub mod systems;
 pub mod yard;
 
+pub use balance::town::*;
 pub use components::*;
 use market::{FIRST_TREASURY, MOST_PAY, Shopping, expects};
 
 use crate::ecs::{Entity, Permille};
-
-/// How many people a house has beds for.
-pub const BEDS: u32 = 4;
-/// How many people a townhouse has beds for.
-pub const TOWNHOUSE_BEDS: u32 = 8;
-/// How many people an alehouse serves with all its bartenders.
-pub const ALEHOUSE_SEATS: u32 = 70;
-/// The meat there is to hunt in a parcel that nobody has hunted in, and the most there can be.
-pub const HUNT_FULL: u32 = 1500;
-/// What hunted woods win back in a day, as a share of what is left, when hardly any is. It falls
-/// evenly to nothing in full woods, so they win back most when half full: 15 meat a day.
-const HUNT_GROWS: Permille = Permille::new(40);
-/// How many people a church serves with all its priests.
-pub const SEATS: u32 = 50;
-/// How many of those a church serves can have a basic education.
-pub const SCHOOLED: Permille = Permille::new(100);
-/// Days' worth of grain and firewood for everybody that is kept from animals and workshops.
-pub const KEPT_DAYS: u32 = 5;
-/// How many people a schoolhouse serves with all its teachers.
-pub const PUPILS: u32 = 50;
-/// How many of those a schoolhouse serves can have a basic education.
-pub const SCHOOLED_AT_SCHOOL: Permille = Permille::new(500);
-/// A year has four seasons.
-pub const SEASON_DAYS: u64 = 12;
-pub const YEAR_DAYS: u64 = 4 * SEASON_DAYS;
-/// Days it takes to learn to read and write, or alone to get any level of education.
-pub const LEARNING_DAYS: u32 = 20;
-/// Buildings this near a huntsman's cabin, in metres, drive off game.
-pub const GAME_RANGE_M: u32 = 150;
-/// How much of the game each of them drives off.
-pub const GAME_LOST: Permille = Permille::new(100);
-/// Days of misery in a row before somebody leaves.
-pub const LEAVES_AFTER: u32 = 16;
-/// Life is too hard when fewer than this share of a group have had something they cannot live
-/// without of late: food, warmth or a home.
-pub const SCARCE: Permille = Permille::new(350);
-/// Days between newcomers while the village is welcoming.
-pub const NEWCOMER_EVERY: u32 = 4;
-/// Who is there on the first day.
-pub const FIRST_PEOPLE: u32 = 8;
-/// How many builders are paid for from the first day.
-pub const FIRST_BUILDERS: u32 = 2;
-/// What there is on the first day: food for the first weeks, and wood to build with.
-pub const FIRST_STOCK: Stock = Stock::new(320, 240, 160);
 
 crate::define_world! {
     /// The village demo's state.

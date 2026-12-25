@@ -5,13 +5,11 @@
 //! It follows from what is kept, as every title does: a governor who is no longer mayor of their
 //! own town has no say in the others until there is a mayor there again.
 
+pub use super::balance::governor::*;
 use super::county::County;
 use super::hall::{Duty, Hall, Title, Trait};
 use super::{Event, Town};
 use crate::ecs::Permille;
-
-/// Days of looking after other towns for the hall to have grown a wing for it.
-pub const WING_DAYS: u32 = 90;
 
 /// Why a town was not given to a governor. Nothing has changed then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

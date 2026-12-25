@@ -8,22 +8,10 @@
 //! by it. Of what they earn they keep only what they trade with, and spend the rest where they
 //! are, so that trade between villages takes no money from the player for good.
 
+pub use super::balance::merchants::*;
 use super::county::{County, FOUNDING_GOODS};
-use super::market::{COIN, FAIR_DAYS};
+use super::market::FAIR_DAYS;
 use super::{Good, Stock, Town};
-
-/// How many goods a merchant can carry.
-pub const CARRIES: u32 = 120;
-/// What a merchant comes with, and the most they keep.
-pub const MERCHANTS_PURSE: u32 = 100 * COIN;
-/// How many days they stay in a village.
-pub const STAYS: u32 = 3;
-/// A good has to be this much dearer elsewhere for them to take it there.
-const WORTH_TAKING: u32 = COIN / 4;
-/// The stone that a village keeps to build with.
-const STONE_KEPT: u32 = 40;
-/// The treasury buys nothing with the money for so many days of salaries.
-const KEPT_FOR_PAY: u32 = 5;
 
 /// Somebody who goes from village to village with goods of their own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
