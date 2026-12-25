@@ -113,13 +113,13 @@ VIEWER_PROFILE=1 cargo run --release
 pictures differ:
 
 ```bash
-python3 tools/perf.py run out/mine <old viewer> <new viewer> --rounds 2 --regions --spread 8,8,2 --sites start,wood --zooms 70,300,5848 --moves still,pan,zoom,zoom-in --frames 14 --fps 20 --size 2816x1762 --no-hash
+python3 tools/perf.py run out/mine <old viewer> <new viewer> --rounds 2 --regions --spread 8,8,2 --sites start,wood --zooms 22,70,300,5848 --moves still,pan,zoom,zoom-in --frames 14 --fps 20 --size 2816x1762 --no-hash
 ```
 
 - **Leave out `--no-hash` and pass `--spread 1,1,1`** to check pictures. A pure speed-up should
   differ in no frame at all. With the spread on, frames may differ a little while moving.
 - **Measure at the size people play.** The missing ground above never showed at 960x600. Check
-  the closest zoom (70 m), a middle one and the furthest, at 2816x1762.
+  the closest zoom (22 m), 70 m, a middle one and the furthest, at 2816x1762.
 - **Look at zooming and turning, and at the worst frame**, not only at the mean of a still view.
 - **Only a real GPU counts.** Software renderers are good for comparing pictures and poor for
   timing: one change that saved 60% there saved 3% on the Neo.
