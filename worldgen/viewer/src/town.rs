@@ -22,6 +22,7 @@ use sim::town::{
 };
 
 mod ambitions;
+mod crown;
 mod decrees;
 mod desk;
 mod hall;
@@ -349,6 +350,7 @@ pub struct TownPlay {
     table: Option<ambitions::Table>,
     turns: Turns,
     heard: loyalty::Heard,
+    court: crown::Court,
     /// What the player's towns are together, as last told.
     rank: Rank,
 }
@@ -386,6 +388,7 @@ impl TownPlay {
             table: None,
             turns: Turns::default(),
             heard: loyalty::Heard::default(),
+            court: crown::Court::default(),
             rank: Rank::default(),
         }
     }
@@ -705,6 +708,9 @@ impl TownPlay {
             }
             for (village, change) in news.changed {
                 self.heard(village, change);
+            }
+            for heard in news.heard {
+                self.council_heard(heard);
             }
             self.note_rank();
             self.judge_ambitions();
@@ -1544,7 +1550,7 @@ fn refusal(why: CommandError, t: &Town) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 
     use crate::cdlod::settlement::Plan;
     use super::*;
@@ -3082,6 +3088,88 @@ mod tests {
         assert!(p.log.iter().any(|l| l.text == "You are left with one town"));
     }
 
+    /// Five towns, each with a hall, and mayors who speak for them in a council.
+    pub(super) fn play_five() -> TownPlay {
+        let mut p = play_towns();
+        for n in p.villages.len()..6 {
+            p.county.towns.push(Town::with(n as u64, plots_of(&villages().0, |_| 1.0), 12, Stock::new(900, 900, 0)));
+            let new = PlayedVillage { settlement: 7 + n, ..villages().0 };
+            p.villages.push(Village::new(n, new, None));
+        }
+        let tick = p.today();
+        for t in &mut p.county.towns {
+            t.tick = tick;
+        }
+        put_up_halls(&mut p);
+        p.scout = None;
+        for k in p.our_numbers().into_iter().skip(1) {
+            p.county.give(k, 0).expect("a mayor");
+        }
+        p.go_to(0);
+        p.open = false;
+        p
+    }
+
+    fn told(desk: &mut Desk, p: &mut TownPlay) -> String {
+        desk.frame(p, Vec::new());
+        desk.frame(p, Vec::new()).into_iter().map(|t| t.0 + "\n").collect()
+    }
+
+    #[test]
+    fn five_towns_can_raise_a_crown_and_fewer_hear_nothing_of_it() {
+        let mut desk = Desk::new(1_600.0, 900.0);
+        let mut few = play_loyalty(false);
+        few.look_at(over(500.0, 250.0, 2_000.0));
+        few.open_page(Page::Hall);
+        let page = told(&mut desk, &mut few);
+        assert!(page.contains("What you decree") && !page.contains("crown") && !page.contains("council"), "{page}");
+
+        let mut desk = Desk::new(1_600.0, 900.0);
+        let mut p = play_five();
+        assert!(told(&mut desk, &mut p).contains("Raise a crown"));
+        let mut later = play_five();
+        desk.click(&mut later, "Not now", 0.0);
+        assert!(!told(&mut desk, &mut later).contains("Raise a crown"));
+
+        desk.click(&mut p, "Raise the crown", 0.0);
+        assert_eq!(p.county.rank(), Rank::Kingdom);
+        assert_eq!(p.realm_name(), p.villages[0].name);
+        assert!(p.log.iter().any(|l| l.text.starts_with("Your confederation is a kingdom now")));
+        p.look_at(over(500.0, 250.0, 2_000.0));
+        p.open_page(Page::Hall);
+        assert!(told(&mut desk, &mut p).contains("The border of the kingdom"));
+        desk.click(&mut p, "Tolled", 0.0);
+        assert_eq!(p.county.border(), sim::town::crown::Border::Toll);
+    }
+
+    /// The same five as a kingdom, with something before its council.
+    fn play_kingdom() -> TownPlay {
+        let mut p = play_five();
+        p.county.raise_crown("Westmark", 1, 0).expect("towns enough");
+        for _ in 0..60 {
+            if !p.county.matters().is_empty() {
+                break;
+            }
+            pass(&mut p, 1);
+        }
+        assert!(!p.county.matters().is_empty());
+        p
+    }
+
+    #[test]
+    fn the_council_waits_for_an_answer() {
+        let mut desk = Desk::new(1_600.0, 900.0);
+        let mut p = play_kingdom();
+        let waits = p.county.matters().len();
+        assert!(p.needs().iter().any(|(_, n)| n.text.contains("The council waits for you")));
+        let card = told(&mut desk, &mut p);
+        assert!(card.contains("before the council"), "{card}");
+        let refuses = ["Refuse", "The crown mends it"].into_iter().find(|t| card.contains(t)).expect("an answer");
+        desk.click(&mut p, refuses, 0.0);
+        assert_eq!(p.county.matters().len(), waits - 1);
+        assert!(p.log.iter().any(|l| l.text.contains("You chose")));
+    }
+
     /// Pictures of the interface, for judging it without a GPU:
     /// `cargo test --profile fast draws_the_interface -- --ignored`, then see `target/ledger`.
     /// `LEDGER_BACK` names a png to lay behind it.
@@ -3092,6 +3180,7 @@ mod tests {
         std::fs::create_dir_all(dir).expect("a place for them");
         const PC: [usize; 2] = [1600, 900];
         const PHONE: [usize; 2] = [390, 844];
+        const MOST_VIEWS: usize = 5;
         let shoot = |p: &mut TownPlay, name: &str, look: Look, size: [usize; 2]| {
             let mut look = look;
             crate::style::shot::shoot(&dir.join(format!("{name}.png")), size, look, |ctx, style| {
@@ -3233,6 +3322,24 @@ mod tests {
                     p.heard.away_with(3);
                     shoot(&mut p, &format!("pc-{name}-page"), usual, PC);
                 }
+                let mut p = play_five();
+                shoot(&mut p, "pc-crown", usual, PC);
+                shoot(&mut p, "phone-crown", usual, PHONE);
+                let mut p = play_kingdom();
+                shoot(&mut p, "pc-council", usual, PC);
+                shoot(&mut p, "phone-council", usual, PHONE);
+                p.turn_to_all();
+                (p.page, p.open) = (Page::Hall, true);
+                shoot(&mut p, "phone-kingdom", usual, PHONE);
+                p.look_at(over(500.0, 250.0, 2_000.0));
+                p.open_page(Page::Hall);
+                shoot(&mut p, "pc-kingdom", usual, PC);
+                for _ in 0..MOST_VIEWS {
+                    p.next_view();
+                }
+                shoot(&mut p, "pc-borders", usual, PC);
+                (p.open, p.desk.far) = (false, Vec::new());
+                shoot(&mut p, "phone-borders", usual, PHONE);
                 let mut governed = play_towns();
                 put_up_halls(&mut governed);
                 for k in governed.our_numbers().into_iter().skip(1) {

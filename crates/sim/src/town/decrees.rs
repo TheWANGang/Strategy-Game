@@ -228,7 +228,7 @@ impl County {
         }
         let new = Standing {
             decree,
-            since: self.towns.first().map_or(0, |t| t.tick),
+            since: self.today(),
             built: 0,
         };
         let same = |s: &&mut Standing| s.decree.is_about(decree);
@@ -258,7 +258,7 @@ impl County {
         if let Decree::Houses(n) = s.decree {
             return Some((s.built, n));
         }
-        let own = self.share_with(0);
+        let own = self.share_with(self.seat());
         let all = own.iter().map(|k| self.towns[*k].does(s.decree));
         let all: Option<Vec<bool>> = all.collect();
         all.map(|all| {
@@ -273,7 +273,7 @@ impl County {
             Decree::Houses(n) => Some(n.saturating_sub(s.built)),
             _ => None,
         });
-        let coming = self.share_with(0).into_iter().map(|k| {
+        let coming = self.share_with(self.seat()).into_iter().map(|k| {
             let t = &self.towns[k];
             let house = BuildingKind::House;
             let sites = t.buildings.iter().map(|(_, b)| b);
@@ -287,10 +287,10 @@ impl County {
     /// Tells every town what holds there today.
     pub(super) fn pass_word(&mut self) {
         let decrees: Vec<Decree> = self.decrees.iter().map(|s| s.decree).collect();
-        let own = self.share_with(0);
+        let own = self.share_with(self.seat());
         let mut left = self.houses_left();
         // Each town is the first to be asked in turn, as one may have the room and not the wood.
-        let day = self.towns.first().map_or(0, |t| t.tick);
+        let day = self.today();
         let n = own.len().max(1);
         let first = usize::try_from(day % n as u64).unwrap_or(0);
         let mut house = vec![false; self.towns.len()];

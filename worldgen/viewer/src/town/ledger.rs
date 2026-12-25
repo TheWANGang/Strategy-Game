@@ -116,6 +116,7 @@ impl TownPlay {
         let asks = if self.settings { self.settings_card(ctx, pen, look) } else { Asks::default() };
         self.order_card(ctx, pen);
         self.building_card(ctx, pen);
+        self.court_card(ctx, pen);
         self.loyalty_card(ctx, pen);
         self.settlers_card(ctx, pen);
         self.report_card(ctx, pen);
@@ -375,7 +376,7 @@ impl TownPlay {
         let top = rect.top() + CLOCK * k;
         let left = rect.left() + LEFT * k;
         let all = self.is_at_all();
-        let ours = format!("Your {}", rank_name(self.county.rank()));
+        let ours = self.realm_name();
         let name = if all { &ours } else { self.villages[self.here].name.trim_end_matches(NEIGHBOUR) };
         pen.text(painter, pos2(left, top + 30.0 * k), Align2::LEFT_CENTER, name, Face::Title, 38.0, p.banner.text);
         let sum = |of: fn(&Town) -> u32| if all { self.ours().map(of).sum() } else { of(self.town()) };
