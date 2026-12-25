@@ -2,9 +2,9 @@
 //! mean to do next. The rules are in `sim::town::hall`; here are the names and the words.
 
 use eframe::egui::{Button, Rect, Ui, vec2};
-use sim::town::hall::{Duty, LET_BE_DAYS, NAMES as PEOPLE, Order, Person, ROOM_DAYS, Title, Trait, Why};
+use sim::town::hall::{Aim, Duty, LET_BE_DAYS, NAMES as PEOPLE, Order, Person, ROOM_DAYS, Title, Trait, Why};
 
-use super::ledger::many;
+use super::ledger::{many, plaque};
 use super::*;
 use crate::style::{Icon, Part};
 
@@ -51,6 +51,25 @@ fn trait_hint(t: Trait) -> &'static str {
     }
 }
 
+/// What an aim is called, and in a few words what it comes to.
+fn aim_looks(a: Aim) -> (Icon, &'static str, &'static str) {
+    match a {
+        Aim::People => (Icon::Shelter, "More people", "houses before all else"),
+        Aim::Goods => (Icon::Crafts, "More goods", "more hands, tools and crafts"),
+        Aim::Money => (Icon::Coin, "More money", "a high tax, and newcomers"),
+        Aim::Happiness => (Icon::Beer, "Happier people", "what they want, and little tax"),
+    }
+}
+
+fn aim_hint(a: Aim) -> &'static str {
+    match a {
+        Aim::People => "They keep more beds free for newcomers, and build more at once",
+        Aim::Goods => "They ask more people in to work, and want a quarry, a schoolhouse, and whatever makes drinks, crafts and tools",
+        Aim::Money => "They tax savings at 30% more, build houses, as everybody who moves in brings a purse, and keep few builders. People will have less to spend",
+        Aim::Happiness => "They see to company, varied food, drinks and crafts first, and tax savings at 1%. The village grows no faster for it, and there is less in the treasury",
+    }
+}
+
 /// Why they do something that only somebody like them would.
 fn habit(t: Trait) -> &'static str {
     match t {
@@ -91,6 +110,7 @@ fn because(why: Why) -> String {
         Why::Short(g) => format!("There may soon be too little {}", good(g)),
         Why::Plenty(g) => format!("There is far more {} than anybody needs", good(g)),
         Why::Habit(t) => habit(t).into(),
+        Why::Asked(a) => format!("You asked for {}", aim_looks(a).1.to_lowercase()),
         Why::Room => "Newcomers would have nowhere to live".into(),
         Why::Rising => "There are peasants ready to become townsfolk".into(),
         Why::Places(j) => format!("There is room for more {}", job(j)),
@@ -231,6 +251,24 @@ impl TownPlay {
         if person(ui, pen, who, &format!("{title} {}", called(who)), "Let them go") {
             did = Some(Did::Order(Command::Dismiss));
         }
+        pen.band(ui, "What they should work towards", Part::People)
+            .on_hover_text("It counts on every page they look after, along with what they are like. People are kept warm and fed first");
+        pen.space(ui, 4.0);
+        for pair in Aim::ALL.chunks(2) {
+            let mut row = pen.bare_row(ui, 56.0);
+            let half = (row.width() - 10.0) / 2.0;
+            for (n, aim) in pair.iter().enumerate() {
+                let (icon, name, under) = aim_looks(*aim);
+                let on = h.aim() == Some(*aim);
+                let button = |ui: &mut Ui| plaque(ui, pen, icon, name, under, None, on);
+                if row.put(n as f32 * (half + 10.0), vec2(half, 50.0), button).on_hover_text(aim_hint(*aim)).clicked() {
+                    did = Some(Did::Order(Command::Guide { aim: (!on).then_some(*aim) }));
+                }
+            }
+        }
+        let text = if h.aim().is_some() { "Click it again to leave it to them." } else { "They go by what people lack, and by what they are like." };
+        pen.words(ui, text, Face::Italic, 17.0, p.dim);
+        pen.space(ui, 6.0);
         pen.band(ui, "What they look after", Part::People)
             .on_hover_text(format!("What you change yourself on a page they look after is left alone for {LET_BE_DAYS} days"));
         for duty in Duty::ALL {

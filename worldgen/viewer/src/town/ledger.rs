@@ -1115,7 +1115,7 @@ pub(super) fn heading(ui: &mut Ui, pen: Pen, over: &str, title: &str, colour: eg
 }
 
 /// Something to pick, with a line under its name: `under`, or what is in the way of it.
-fn plaque(ui: &mut Ui, pen: Pen, icon: Icon, name: &str, under: &str, why_not: Option<&Reason>, on: bool) -> Response {
+pub(super) fn plaque(ui: &mut Ui, pen: Pen, icon: Icon, name: &str, under: &str, why_not: Option<&Reason>, on: bool) -> Response {
     let (k, p) = (pen.k, pen.p);
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click());
     let (fill, ink, dim) = if on {

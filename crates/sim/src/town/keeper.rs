@@ -5,7 +5,7 @@
 //! things are, with the reason for it.
 
 use super::county::County;
-use super::hall::{Duty, Order, Person, Trait, Why};
+use super::hall::{Aim, Duty, Hall, Order, Person, Trait, Why};
 use super::market::{FIRST_PRICE, FIRST_TAX};
 use super::{
     BEDS, BuildingKind, Class, Event, Good, Ground, HUNT_FULL, Job, KEPT_DAYS, Mood, Need, PlotId,
@@ -23,6 +23,8 @@ const FILLS_IN_DAYS: u32 = 30;
 const GAME_DAYS: u32 = 120;
 /// A need that is met for fewer than this is worth building for.
 const LACKING: Permille = Permille::new(700);
+/// The same, if the player wants people to be happy.
+const CONTENT_WITH: Permille = Permille::new(950);
 /// What is not wanted more than this is not built.
 const LEAST_WANTED: u32 = 20;
 /// How many people there should be for each animal farm.
@@ -31,6 +33,8 @@ const PEOPLE_PER_HERD: u32 = 12;
 const UNFILLED: u32 = 3;
 /// A treasury with less than so many days of salaries is running low.
 const LOW_DAYS: u32 = 5;
+/// How much more a building is wanted if the player has asked for what it is good for.
+const ASKED: u32 = 35;
 /// The stone a keeper wants in store, and how much is far too much.
 const STONE: (u32, u32) = (80, 400);
 /// The wood a village needs for more than its fires.
@@ -50,6 +54,42 @@ const CAN_WAIT: [Job; 8] = [
     Job::Herder,
 ];
 
+impl Aim {
+    fn is_for(self, kind: BuildingKind) -> bool {
+        use BuildingKind as B;
+        match self {
+            Self::People => matches!(kind, B::House | B::Townhouse),
+            // More hands, tools and schooling for them, and what is made out of other goods.
+            Self::Goods => {
+                let better = [
+                    B::House,
+                    B::Townhouse,
+                    B::Quarry,
+                    B::IronMine,
+                    B::Schoolhouse,
+                ];
+                better.contains(&kind) || !kind.uses().is_empty() && kind != B::AnimalFarm
+            }
+            // Everybody who moves in brings a purse, which ends up in the treasury.
+            Self::Money => matches!(kind, B::House | B::Townhouse),
+            Self::Happiness => {
+                let wanted = [
+                    B::Church,
+                    B::TradingPost,
+                    B::Orchard,
+                    B::AnimalFarm,
+                    B::Fishery,
+                    B::CiderPress,
+                    B::Alehouse,
+                    B::Brewery,
+                    B::Workshop,
+                ];
+                wanted.contains(&kind)
+            }
+        }
+    }
+}
+
 type Next = Option<(Order, Why)>;
 
 /// Something that could go up: how much it is wanted, and why.
@@ -65,6 +105,10 @@ impl Town {
             Duty::Building => self.next_building(who),
             Duty::Merchants => None,
         }
+    }
+
+    fn aims_at(&self, aim: Aim) -> bool {
+        self.hall().is_some_and(|h| h.aim() == Some(aim))
     }
 
     /// Whether the player leaves it to the keeper, and the rules allow it now.
@@ -116,6 +160,12 @@ impl Town {
         }
         if who.is(Trait::OpenHanded) {
             (rate, why) = (rate - 40, Why::Habit(Trait::OpenHanded));
+        }
+        if self.aims_at(Aim::Money) {
+            (rate, why) = (rate + 300, Why::Asked(Aim::Money));
+        }
+        if self.aims_at(Aim::Happiness) {
+            (rate, why) = (10, Why::Asked(Aim::Happiness));
         }
         if low {
             (rate, why) = (rate + 100, Why::Money);
@@ -199,7 +249,7 @@ impl Town {
             all.extend(less);
         }
         let sites = self.buildings.iter().any(|(_, b)| self.is_going_up(b));
-        let builders = 2 + self.population() / 25 + u32::from(who.is(Trait::Restless));
+        let builders = 2 + self.population() / 25 + u32::from(self.is_eager(who));
         if sites && self.posts(Job::Builder) < builders {
             all.push((posts(Job::Builder, 1), Why::Sites));
         }
@@ -208,6 +258,9 @@ impl Town {
             if !sites {
                 all.push((posts(Job::Builder, -1), Why::Money));
             }
+        }
+        if self.aims_at(Aim::Money) && !sites && self.posts(Job::Builder) > 1 {
+            all.push((posts(Job::Builder, -1), Why::Asked(Aim::Money)));
         }
         if self.places(Job::Digger) > Some(0) {
             let stone = self.stock().get(Good::Stone);
@@ -240,9 +293,14 @@ impl Town {
         self.first_open(all.into_iter().filter_map(|(o, why)| Some((o?, why))))
     }
 
+    /// Whether they build more at once.
+    fn is_eager(&self, who: Person) -> bool {
+        who.is(Trait::Restless) || self.aims_at(Aim::People) || self.aims_at(Aim::Goods)
+    }
+
     /// What goes up next, and where: what is wanted most of all that can be paid for.
     fn next_building(&self, who: Person) -> Next {
-        let at_once = 2 + usize::from(who.is(Trait::Restless));
+        let at_once = 2 + usize::from(self.is_eager(who));
         let sites = self.buildings.iter().filter(|(_, b)| self.is_going_up(b));
         if sites.count() >= at_once {
             return None;
@@ -401,6 +459,10 @@ impl Wishes<'_> {
                 because = Why::Habit(*t);
             }
         }
+        let asked = self.t.hall().and_then(Hall::aim);
+        if let Some(aim) = asked.filter(|a| a.is_for(kind)) {
+            (much, because) = (much + ASKED, Why::Asked(aim));
+        }
         self.out.push(Wish(kind, much, because));
     }
 
@@ -418,7 +480,12 @@ impl Wishes<'_> {
     fn lack(&self, n: Need) -> u32 {
         let met = self.t.need(n);
         let asked = self.t.groups.iter().any(|(_, g)| g.asks(n));
-        if asked && met < LACKING {
+        let enough = if self.t.aims_at(Aim::Happiness) {
+            CONTENT_WITH
+        } else {
+            LACKING
+        };
+        if asked && met < enough {
             u32::from(1000 - met.get()) / 10
         } else {
             0
@@ -430,8 +497,12 @@ impl Wishes<'_> {
         let coming = coming.filter(|b| self.t.is_going_up(b));
         let beds = self.t.beds() + coming.map(|_| BEDS).sum::<u32>();
         let content = Mood::at(self.t.happiness()) >= Mood::Content;
-        let eager = self.who.is(Trait::Restless);
-        let spare = if eager { 8 } else { 3 };
+        let eager = self.t.is_eager(self.who);
+        let spare = match self.t.hall().and_then(Hall::aim) {
+            _ if eager => 8,
+            Some(Aim::Money) => 6,
+            _ => 3,
+        };
         // Newcomers are more hands too, so what is in store need not be all they would like.
         let fed = !self.t.is_short(&Good::FOOD, FED_DAYS, 0);
         if beds < self.people {
