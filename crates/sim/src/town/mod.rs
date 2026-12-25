@@ -15,6 +15,8 @@
 //! Kept simple on purpose, to find out what is fun first: the village shares one stock,
 //! nothing is carried about inside it, woods never run out, and there are no seasons. All the numbers are first guesses.
 
+use serde::{Deserialize, Serialize};
+
 pub mod balance;
 pub mod band;
 pub mod charter;
@@ -32,6 +34,7 @@ pub mod merchants;
 pub mod palace;
 pub mod region;
 pub mod requests;
+mod saved;
 pub mod settled;
 pub mod settlers;
 pub mod systems;
@@ -45,6 +48,8 @@ use crate::ecs::{Entity, Permille};
 
 crate::define_world! {
     /// The village demo's state.
+    #[derive(Serialize, Deserialize)]
+    #[serde(default = "Town::empty")]
     pub struct Town {
         village: Village,
         plots: Plot,
@@ -217,6 +222,11 @@ pub enum Event {
 }
 
 impl Town {
+    /// Where a save takes what it does not have from.
+    fn empty() -> Self {
+        Self::new(0)
+    }
+
     /// A village on its first day: `plots` to build on, the best placed first, of which the first
     /// `FIRST_PEOPLE / BEDS` with village ground already have a house.
     #[must_use]

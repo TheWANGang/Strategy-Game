@@ -18,7 +18,7 @@ const MOST_SAID: usize = 3;
 #[derive(Default)]
 pub(super) struct Heard {
     /// The towns whose card was put away. It comes back when they change their mind.
-    away: Vec<usize>,
+    pub(super) away: Vec<usize>,
 }
 
 impl Heard {

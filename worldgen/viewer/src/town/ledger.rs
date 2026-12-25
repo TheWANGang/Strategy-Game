@@ -7,6 +7,7 @@ use eframe::egui::{self, Align2, Button, Pos2, Rect, Response, Sense, Stroke, Ui
 use super::reasons::Reason;
 use super::*;
 use super::desk::{is_phone, under_clock};
+use crate::saves::{Kept, SHORT};
 use crate::style::{self, Dress, Face, Icon, LEFT, Look, NARROW, Part, Pen, RIGHT, Row, Stuff, Style, Tone};
 
 /// The size the ledger is drawn for (`Pen::k`).
@@ -74,6 +75,10 @@ pub(super) struct Note {
 pub struct Asks {
     pub end: bool,
     pub tools: bool,
+    /// Another game, from the start.
+    pub anew: bool,
+    /// The game before this one.
+    pub back: bool,
 }
 
 fn scale(ctx: &egui::Context, look: Look) -> f32 {
@@ -98,7 +103,7 @@ impl TownPlay {
         }
         let pen = style.pen(scale(ctx, *look));
         self.wide = WIDE * pen.k;
-        let notes = self.notes();
+        let notes = self.notes_and_saving();
         let screen = ctx.content_rect();
         if self.open {
             let size = vec2(self.wide, screen.height());
@@ -312,16 +317,69 @@ impl TownPlay {
                 pen.words(ui, format!("{next}."), Face::Italic, 17.0, pen.p.dim);
             }
             pen.space(ui, 6.0);
+            self.saving(ui, pen, &mut asks);
             let mut row = pen.bare_row(ui, 38.0);
             let half = (row.width() - 10.0) / 2.0;
             let button = |text: &str| Button::new(pen.rich(text, Face::Text, 18.0));
             asks.tools = row.put(0.0, vec2(half, 36.0), button("World tools")).on_hover_text("The world, its view and its seeds (Tab)").clicked();
-            asks.end = row.put(half + 10.0, vec2(half, 36.0), button("End the demo")).on_hover_text("The village is not saved").clicked();
+            asks.end = row.put(half + 10.0, vec2(half, 36.0), button("End the demo")).on_hover_text("The game is kept, and you can go on with it later").clicked();
             pen.space(ui, 6.0);
             pen.words(ui, format!("Version {}", super::realm::VERSION), Face::Italic, 15.0, pen.p.dim);
             ui.add_space(16.0 * k);
         });
         asks
+    }
+
+    /// How the game is kept, and the way to another.
+    fn saving(&mut self, ui: &mut Ui, pen: Pen, asks: &mut Asks) {
+        let p = pen.p;
+        let button = |text: &str| Button::new(pen.rich(text, Face::Text, 18.0));
+        if self.leaving {
+            let kept = match &self.before {
+                Some(before) if self.today() < SHORT => format!("This game has hardly begun, so it is not kept. The one before it is: {before}."),
+                Some(before) => format!("This game is kept, in place of the one before it ({before})."),
+                None => "This game is kept, and you can come back to it here.".into(),
+            };
+            pen.words(ui, format!("Start a new game? {kept}"), Face::Text, 17.0, p.ink);
+            pen.space(ui, 4.0);
+            let mut row = pen.bare_row(ui, 38.0);
+            let half = (row.width() - 10.0) / 2.0;
+            // A second tap in the same place changes nothing.
+            let stay = row.put(0.0, vec2(half, 36.0), button("Stay")).clicked();
+            asks.anew = row.put(half + 10.0, vec2(half, 36.0), button("Start")).clicked();
+            self.leaving = !asks.anew && !stay;
+            return pen.space(ui, 10.0);
+        }
+        let _ = match self.saving_fails() {
+            Some(why) => pen.words(ui, why, Face::Text, 17.0, p.tone(Tone::Poor)),
+            None => pen.words(ui, "The game saves itself. Open this page again to go on.", Face::Italic, 17.0, p.dim),
+        };
+        pen.space(ui, 4.0);
+        let mut row = pen.bare_row(ui, 42.0);
+        let half = (row.width() - 10.0) / 2.0;
+        self.leaving = row.put(0.0, vec2(half, 36.0), button("New game")).clicked();
+        if let Some(before) = &self.before {
+            let hint = format!("Go back to {before}. This game is kept in its place");
+            let at = row.put_if(self.before_opens, half + 10.0, vec2(half, 36.0), button("Game before"));
+            asks.back = at.on_hover_text(hint).on_disabled_hover_text("It is kept, but this version cannot open it").clicked();
+        }
+    }
+
+    fn saving_fails(&self) -> Option<&'static str> {
+        match self.kept {
+            Kept::Yes => None,
+            Kept::Elsewhere => Some("This game is open in another window, which saves it. What you do here is not saved. Reload this page to go on here."),
+            Kept::No => Some("This browser does not let the game be saved: it may be a private window, or out of room."),
+        }
+    }
+
+    /// What is amiss, and with it whether the game is not being saved.
+    pub(super) fn notes_and_saving(&self) -> Vec<Note> {
+        let mut out = self.notes();
+        if let Some(why) = self.saving_fails() {
+            out.insert(0, Note { tone: Tone::Poor, icon: Icon::Read, text: "This game is not being saved".into(), hint: why.into() });
+        }
+        out
     }
 
     /// The ledger lies open at a page: its title, the money, the page, and what is amiss.
@@ -542,7 +600,7 @@ impl TownPlay {
         }
         let t = self.town();
         if self.ours().all(|t| t.population() == 0) {
-            note(Tone::Poor, Icon::Shelter, "Everybody has left. End the demo, under Settings, to start again.".into(), "");
+            note(Tone::Poor, Icon::Shelter, "Everybody has left. Start a new game, under Settings.".into(), "");
         } else if t.population() == 0 {
             note(Tone::Poor, Icon::Shelter, "Everybody has left this village.".into(), "");
         }

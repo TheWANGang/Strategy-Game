@@ -13,6 +13,8 @@
 //! Whatever else can change who holds a town, such as a battle, does so through
 //! [`County::let_go`] and [`County::take`], and changes what a town thinks with [`County::stir`].
 
+use serde::{Deserialize, Serialize};
+
 pub use super::balance::loyalty::*;
 use super::council::{HELD_DAYS, Matter};
 use super::county::County;
@@ -23,7 +25,7 @@ use super::{Class, Need, Town};
 use crate::ecs::{Fnv, Permille, StateHash};
 
 /// What the player's towns are together.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Rank {
     #[default]
     Town,
@@ -34,7 +36,7 @@ pub enum Rank {
 }
 
 /// How a town stands to the player, the worst first.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Faith {
     /// It will leave unless something changes.
     Leaving,
@@ -97,7 +99,7 @@ pub enum Change {
 
 /// What a town and the player are to each other. The seat has none, nor does a neighbour who was
 /// never the player's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Tie {
     town: usize,
     loyalty: Permille,

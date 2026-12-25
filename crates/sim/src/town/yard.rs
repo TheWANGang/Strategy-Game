@@ -8,12 +8,14 @@
 //! Behind a townhouse the player can have a workshop put up instead. It is one more place to do a
 //! job that is otherwise done in a building of its own, filled and paid like any other.
 
+use serde::{Deserialize, Serialize};
+
 pub use super::balance::yard::*;
 use super::components::{Building, BuildingKind, GRAIN_PER_MEAT, Good, Job, PlotId, Resource};
 use super::{CommandError, Event, Town};
 use crate::ecs::{Entity, Fnv, Permille, StateHash};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum YardKind {
     /// Beds of vegetables, that count as grain.
     Garden,
@@ -100,7 +102,7 @@ impl YardKind {
 
 /// What has been decided about the land behind a house. Its entity is the house's, so it stays when
 /// that is made into a townhouse, and goes with it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Yard {
     /// Nothing, if the player wants the land left alone.
     pub kind: Option<YardKind>,

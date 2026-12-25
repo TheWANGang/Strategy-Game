@@ -8,13 +8,15 @@
 //! by it. Of what they earn they keep only what they trade with, and spend the rest where they
 //! are, so that trade between villages takes no money from the player for good.
 
+use serde::{Deserialize, Serialize};
+
 pub use super::balance::merchants::*;
 use super::county::{County, FOUNDING_GOODS};
 use super::market::FAIR_DAYS;
 use super::{Good, Stock, Town};
 
 /// Somebody who goes from village to village with goods of their own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Merchant {
     /// The numbers of the villages they last left and are going to, or are in if `left` is 0.
     pub from: usize,

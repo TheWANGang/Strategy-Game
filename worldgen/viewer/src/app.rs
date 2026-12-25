@@ -17,7 +17,9 @@ use crate::profile;
 use crate::rail::RailPlay;
 use crate::regions;
 use crate::resources;
+use crate::saves::Saves;
 use crate::style::{Dress, Look, Style};
+use crate::town::save::Save;
 use crate::town::{Chosen, FAR_M, Land, Map, Spot, Survey, TownPlay};
 use crate::view::{self, Camera};
 use crate::walk;
@@ -30,6 +32,14 @@ struct GenRequest {
     size: usize,
     players: u32,
     shape: world::Shape,
+}
+
+impl GenRequest {
+    /// None if this build does not know such worlds.
+    fn of(spec: &WorldSpec) -> Option<Self> {
+        let preset = world::PRESETS.iter().position(|p| *p == spec.preset)?;
+        Some(Self { preset, seed: spec.seed, size: spec.size, players: spec.players, shape: spec.shape.clone() })
+    }
 }
 
 pub struct ViewerApp {
@@ -73,6 +83,18 @@ pub struct ViewerApp {
     band: Option<BandPlay>,
     /// Start as a band once the world is drawn.
     start_band: bool,
+    /// Where games are kept from one visit to the next.
+    saves: Saves,
+    /// The player has asked to go on with the stored game.
+    go_on: bool,
+    /// The game to go on with once its world is drawn.
+    resume: Option<Box<Save>>,
+    /// Why the saved game could not be opened, till the player says what to do.
+    unread: Option<String>,
+    /// The game played, or the last one, began with a band.
+    wild: bool,
+    /// Villages are put up at once and not built up before the player's eyes.
+    at_once: bool,
     /// The railway builder, while it is open (rail.rs).
     rail: Option<RailPlay>,
     /// Start the railway builder once the world is drawn.
@@ -130,6 +152,21 @@ fn query_param(name: &str) -> Option<String> {
     }
 }
 
+fn asked(name: &str) -> bool {
+    query_param(name).is_some_and(|v| v != "0")
+}
+
+/// The folder this build is served from; none natively.
+fn folder() -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let path = web_sys::window().and_then(|w| w.location().pathname().ok()).unwrap_or_default();
+        path.rsplit_once('/').map_or(String::new(), |(folder, _)| folder.to_string())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    String::new()
+}
+
 fn random_seed() -> u64 {
     web_time::SystemTime::now()
         .duration_since(web_time::UNIX_EPOCH)
@@ -165,12 +202,35 @@ impl ViewerApp {
             players: 4,
             shape: world::Shape::default(),
         };
+        let named = initial.is_some();
         if let Some((preset, seed, size)) = initial {
             if let Some(i) = world::PRESETS.iter().position(|p| *p == preset) {
                 request.preset = i;
             }
             request.seed = seed;
             request.size = size.min(world::ROOMS.len() - 1);
+        }
+        let (mut start_town, mut start_band) = (asked("town"), asked("band"));
+        let saves = Saves::new(folder(), random_seed().to_string(), cc.storage);
+        let mut resume = None;
+        let mut unread = None;
+        if (start_town || start_band) && query_param("room").is_none() {
+            // A link to another world than the game's asks for a new one there.
+            let any = ["preset", "seed", "size"].iter().all(|p| query_param(p).is_none()) && (cfg!(target_arch = "wasm32") || !named);
+            match saves.stored(cc.storage) {
+                Some(Ok(save)) => match GenRequest::of(&save.world) {
+                    Some(world) if any || world == request => {
+                        request = world;
+                        resume = Some(Box::new(save));
+                    }
+                    _ => {}
+                },
+                Some(Err(why)) => unread = Some(why),
+                None => {}
+            }
+        }
+        if resume.is_some() || unread.is_some() {
+            (start_town, start_band) = (false, false);
         }
         let look = Look::load(cc.storage);
         let style = Style::new(&cc.egui_ctx, look);
@@ -219,11 +279,17 @@ impl ViewerApp {
             look,
             town: None,
             people_before: false,
-            start_town: query_param("town").is_some_and(|v| v != "0"),
+            start_town,
             band: None,
-            start_band: query_param("band").is_some_and(|v| v != "0"),
+            start_band,
+            saves,
+            go_on: false,
+            resume,
+            unread,
+            wild: asked("band"),
+            at_once: false,
             rail: None,
-            start_rail: query_param("rail").is_some_and(|v| v != "0"),
+            start_rail: asked("rail"),
             spec: None,
             client: Client::new(driver::random_peer_id()),
             net: None,
@@ -261,14 +327,8 @@ impl ViewerApp {
         if !keep_camera || self.cam.is_none() {
             self.cam = Some(home_camera(w));
         }
-        if let Some(spec) = &self.spec {
-            if let Some(i) = world::PRESETS.iter().position(|p| *p == spec.preset) {
-                self.request.preset = i;
-            }
-            self.request.seed = spec.seed;
-            self.request.size = spec.size;
-            self.request.players = spec.players;
-            self.request.shape = spec.shape.clone();
+        if let Some(request) = self.spec.as_ref().and_then(GenRequest::of) {
+            self.request = request;
         }
     }
 
@@ -293,6 +353,7 @@ impl ViewerApp {
         let mut town = TownPlay::new(self.request.seed, first, has, trees);
         town.set_climate(climate);
         self.people_before = std::mem::replace(&mut self.citizens, true);
+        self.wild = false;
         self.play_town(ctx, town);
         self.go_home();
     }
@@ -314,6 +375,115 @@ impl ViewerApp {
             town.add_neighbour(self.request.seed, village, road, has, trees);
             town.set_climate(climate);
         }
+        // Another hand each time, also in the same world.
+        town.deal_ambitions(random_seed());
+        self.saves.begin();
+        self.open_town(ctx, town);
+    }
+
+    /// Goes on with a saved game.
+    fn resume_town(&mut self, ctx: &egui::Context, storage: &mut dyn eframe::Storage) {
+        let Some(save) = self.resume.take() else { return };
+        self.wild = save.wild;
+        let Some(town) = self.lay_out(*save) else {
+            self.unread = Some("There is no room for its villages in the world as this version makes it".into());
+            // As it was before.
+            self.cdlod.reset();
+            self.cdlod_loaded = false;
+            return;
+        };
+        self.saves.take_up(storage);
+        let at = town.home();
+        self.people_before = std::mem::replace(&mut self.citizens, true);
+        self.at_once = true;
+        self.open_town(ctx, town);
+        self.cam = Some(looking_at(at, view::HOME_HALF_W_M));
+    }
+
+    /// Lays out the villages of a saved game, or none if one of them has no room.
+    fn lay_out(&mut self, save: Save) -> Option<TownPlay> {
+        let world = self.world.as_ref()?;
+        if save.wild {
+            self.cdlod.clear_land();
+        }
+        let mut laid: Vec<(cdlod::PlayedVillage, Vec<glam::DVec2>, Climate)> = Vec::new();
+        for v in save.villages() {
+            let from = v.from.as_ref().map(|(k, road)| (laid[*k].0.settlement, road));
+            let (village, road) = self.cdlod.village_again(world, v.hearth, from)?;
+            let climate = village.parcel.map_or_else(Climate::default, |p| Climate::of_parcel(world, p));
+            laid.push((village, road, climate));
+        }
+        let cell_m = ScaleConfig::default().cell_m;
+        Some(TownPlay::go_on_with(save, laid, |at| crate::town::trees_round(&world.terrain, cell_m, at)))
+    }
+
+    /// Writes the game being played to where it is kept.
+    fn keep(&mut self, storage: &mut dyn eframe::Storage) {
+        let (Some(town), Some(spec)) = (&mut self.town, &self.spec) else { return };
+        let save = town.save(spec.clone(), self.wild, |settlement| self.cdlod.road_plan(settlement));
+        self.saves.keep(storage, &save);
+        self.tell_of_saves();
+    }
+
+    fn tell_of_saves(&mut self) {
+        let Some(town) = &mut self.town else { return };
+        town.kept = self.saves.kept;
+        town.before.clone_from(&self.saves.before);
+        town.before_opens = self.saves.before_opens;
+    }
+
+    /// Goes on with the game that is stored, in its own world.
+    fn open_stored(&mut self, storage: &mut dyn eframe::Storage) {
+        let read = self.saves.stored(Some(storage));
+        let known = read.map(|r| r.and_then(|save| GenRequest::of(&save.world).map(|world| (save, world)).ok_or_else(|| "This version does not make such worlds".to_string())));
+        match known {
+            Some(Ok((save, world))) => {
+                self.resume = Some(Box::new(save));
+                if world != self.request || self.spec.as_ref().and_then(GenRequest::of).as_ref() != Some(&world) {
+                    self.request = world.clone();
+                    self.pending = Some((world, 2));
+                }
+            }
+            Some(Err(why)) => self.unread = Some(why),
+            None => {}
+        }
+    }
+
+    /// Says that the saved game cannot be opened, and asks what to do.
+    fn unread_card(&mut self, ctx: &egui::Context, storage: Option<&mut (dyn eframe::Storage + 'static)>) {
+        let Some(why) = &self.unread else { return };
+        let (mut anew, mut back) = (false, false);
+        egui::Window::new("Your game did not open")
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .collapsible(false)
+            .resizable(false)
+            .default_width(320.0)
+            .show(ctx, |ui| {
+                ui.label(format!("{why}."));
+                ui.label("It is still kept, and a later version may open it. If you start a new game, find it under Settings as the game before.");
+                ui.add_space(8.0);
+                anew = ui.button("Start a new game").clicked();
+                if let Some(before) = self.saves.before.as_ref().filter(|_| self.saves.before_opens) {
+                    back = ui.button(format!("Go back to {before}")).clicked();
+                }
+            });
+        if back && let Some(storage) = storage {
+            self.unread = None;
+            self.saves.swap(storage);
+            self.open_stored(storage);
+        }
+        if anew {
+            self.unread = None;
+            self.start_anew();
+        }
+    }
+
+    fn start_anew(&mut self) {
+        (self.start_town, self.start_band) = (!self.wild, self.wild);
+    }
+
+    fn open_town(&mut self, ctx: &egui::Context, mut town: TownPlay) {
+        let Some(world) = &self.world else { return };
         let (width, height) = self.cdlod.world_size_m();
         town.set_map(Map {
             picture: ctx.load_texture(
@@ -323,9 +493,8 @@ impl ViewerApp {
             ),
             size_m: glam::DVec2::new(width, height),
         });
-        // Another hand each time, also in the same world.
-        town.deal_ambitions(random_seed());
         self.town = Some(town);
+        self.tell_of_saves();
         self.show_panel = false;
     }
 
@@ -399,6 +568,7 @@ impl ViewerApp {
         let climate = first.parcel.map_or_else(Climate::default, |p| Climate::of_parcel(world, p));
         let mut town = TownPlay::settled_by(band.band(), self.request.seed, first, has, trees);
         town.set_climate(climate);
+        self.wild = true;
         let at = town.home();
         self.play_town(ctx, town);
         self.cam = Some(looking_at(at, view::HOME_HALF_W_M));
@@ -761,6 +931,9 @@ impl ViewerApp {
         let building = self.rail.is_some();
         // The demo is not shared with other players yet.
         let can_play = !playing && !building && self.net.is_none() && self.pending.is_none();
+        if can_play && self.resume.is_none() && self.unread.is_none() && self.saves.has_game {
+            self.go_on = ui.button("Go on with your game").on_hover_text("From where it was last saved").clicked();
+        }
         let play = ui.add_enabled(can_play, egui::Button::new("Play the village demo"));
         if play
             .on_hover_text("Give people jobs and build up the first village (ADR 0032)")
@@ -1098,6 +1271,9 @@ impl ViewerApp {
             town.advance(ui.input(|i| i.unstable_dt));
             for (settlement, parcel, state) in town.changes() {
                 self.cdlod.set_parcel(settlement, parcel, state);
+            }
+            if std::mem::take(&mut self.at_once) {
+                self.cdlod.settle_villages();
             }
             for (settlement, folk) in town.new_folk() {
                 self.cdlod.set_folk(settlement, folk);
@@ -1619,6 +1795,15 @@ impl eframe::App for ViewerApp {
         false
     }
 
+    /// Also called when the page is left or covered.
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.keep(storage);
+    }
+
+    fn auto_save_interval(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(5)
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let Some(rs) = frame.wgpu_render_state().cloned() else {
             return;
@@ -1700,9 +1885,22 @@ impl eframe::App for ViewerApp {
         if asks.tools {
             self.show_panel = !self.show_panel;
         }
-        if asks.end {
+        if asks.end || asks.anew || asks.back {
+            if let Some(storage) = frame.storage_mut() {
+                self.keep(storage);
+                if asks.back {
+                    self.saves.swap(storage);
+                }
+            }
             self.end_town();
         }
+        if asks.anew {
+            self.start_anew();
+        }
+        if (asks.back || std::mem::take(&mut self.go_on)) && let Some(storage) = frame.storage_mut() {
+            self.open_stored(storage);
+        }
+        self.unread_card(&ctx, frame.storage_mut());
         if self.rail.as_mut().is_some_and(RailPlay::wants_leave) {
             self.end_rail();
         }
@@ -1735,6 +1933,10 @@ impl eframe::App for ViewerApp {
                         }
                     });
                 });
+        }
+        let ready = self.resume.is_some() && self.cdlod_loaded && self.pending.is_none() && self.net.is_none();
+        if ready && let Some(storage) = frame.storage_mut() {
+            self.resume_town(&ctx, storage);
         }
         egui::CentralPanel::no_frame().show(ui, |ui| self.view(ui, &rs, began));
         #[cfg(not(target_arch = "wasm32"))]

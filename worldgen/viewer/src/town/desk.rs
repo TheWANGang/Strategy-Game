@@ -210,7 +210,7 @@ impl TownPlay {
 
     pub(super) fn show_desk(&mut self, ctx: &Context, pen: Pen, look: &mut Look) -> ledger::Asks {
         self.all = self.desk.away;
-        let notes = self.notes();
+        let notes = self.notes_and_saving();
         let right = self.desk_clock(ctx, pen);
         self.panel(ctx, pen);
         self.banners(ctx, pen, right);

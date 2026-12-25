@@ -79,17 +79,18 @@ impl Tempo {
 
 #[derive(Default)]
 pub(super) struct Turns {
-    tempo: Tempo,
+    pub(super) tempo: Tempo,
     /// The turn that is under way. Without one the player is planning the next.
-    playing: Option<Playing>,
+    pub(super) playing: Option<Playing>,
     /// How many have ended.
-    ended: u32,
+    pub(super) ended: u32,
     report: Option<Report>,
     /// The report is on the screen.
     open: bool,
 }
 
-struct Playing {
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct Playing {
     from: u64,
     to: u64,
     /// How things stood when it began.
@@ -99,6 +100,7 @@ struct Playing {
 }
 
 /// The player's towns and treasury at one time.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Standing {
     /// By number: how many live there, and how happy they are in percent.
     towns: Vec<(usize, u32, u16)>,
