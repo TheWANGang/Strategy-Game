@@ -2,6 +2,7 @@
 //! high contrast version), with its typefaces and its icons. `Pen` draws with them.
 
 use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use sim::ambition::Suit;
 use sim::town::Job;
 
 /// What the player chose under Settings.
@@ -121,6 +122,15 @@ const fn rgb(hex: u32) -> Color32 {
 
 const fn cloth(fill: u32, text: u32) -> Cloth {
     Cloth { fill: rgb(fill), text: rgb(text) }
+}
+
+/// The head of a card, the same in every look.
+pub const fn suit(s: Suit) -> Cloth {
+    match s {
+        Suit::Hearth => cloth(0x9c2a25, 0xffffff),
+        Suit::Town => cloth(0x235480, 0xffffff),
+        Suit::Realm => cloth(0x365f2b, 0xffffff),
+    }
 }
 
 /// A pale tint under lettering of the same dye.
@@ -394,6 +404,8 @@ pub enum Icon {
     Pick,
     Sign,
     Cog,
+    Cards,
+    Bell,
 }
 
 /// Pixels along the side of an icon.
@@ -908,6 +920,7 @@ mod tests {
             for (name, c) in [("banner", p.banner), ("chosen", p.chosen), ("note", p.note), ("urgent", p.urgent)] {
                 pairs.push((name.into(), c));
             }
+            pairs.extend(Suit::ALL.map(|s| (format!("{s:?}"), suit(s))));
             for part in [Part::People, Part::Goods, Part::Work, Part::Building, Part::Merchants, Part::Chronicle] {
                 pairs.push((format!("{part:?} tab"), p.dye(part).tab));
                 pairs.push((format!("{part:?} band"), p.dye(part).band));
@@ -931,8 +944,8 @@ mod tests {
     fn every_icon_is_drawn() {
         let (names, sheet) = icon_sheet();
         // The last there is, so that a new one cannot be forgotten.
-        assert_eq!(names.len(), Icon::Cog as usize + 1);
-        for icon in Job::ALL.map(|j| arms(j).1).into_iter().chain([Icon::Grain, Icon::Coin, Icon::Beer, Icon::Sign, Icon::Cog]) {
+        assert_eq!(names.len(), Icon::Bell as usize + 1);
+        for icon in Job::ALL.map(|j| arms(j).1).into_iter().chain([Icon::Grain, Icon::Coin, Icon::Beer, Icon::Sign, Icon::Cog, Icon::Cards, Icon::Bell]) {
             assert_eq!(names[icon as usize], format!("{icon:?}").to_lowercase());
         }
         assert_eq!(sheet.resolution(), [names.len() * SIDE, SIDE]);
