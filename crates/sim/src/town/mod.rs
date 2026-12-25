@@ -43,6 +43,7 @@ pub mod settled;
 pub mod settlers;
 pub mod systems;
 pub mod transport;
+pub mod works;
 pub mod yard;
 
 pub use balance::town::*;
@@ -950,7 +951,13 @@ impl Town {
         let able = self.people(|k| k.job == Some(Job::Priest) && k.is_educated());
         let each = SEATS / BuildingKind::Church.places().map_or(1, |(_, n)| n);
         let priests = able.min(self.places(Job::Priest).unwrap_or(0));
-        priests.saturating_mul(each)
+        let church = priests.saturating_mul(each);
+        let is_great = self.village.iter().any(|(_, v)| v.cathedral);
+        if is_great && church > 0 {
+            church + works::CATHEDRAL_SEATS
+        } else {
+            church
+        }
     }
 
     /// The teachers who can teach: those with a high education and a place in a schoolhouse.
@@ -1019,7 +1026,8 @@ impl Town {
     /// What those doing a job get done together, in thousandths of a day's work.
     fn hands(&self, job: Job) -> u32 {
         let doing = self.groups.iter().filter(|(_, g)| g.kind.job == Some(job));
-        doing.map(|(_, g)| g.amount.saturating_mul(g.speed())).sum()
+        let all = doing.map(|(_, g)| g.amount.saturating_mul(g.speed())).sum();
+        all - self.away().of(all)
     }
 
     fn average(&self, whose: impl Fn(&Group) -> bool, of: impl Fn(&Group) -> Permille) -> Permille {
