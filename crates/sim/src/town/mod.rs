@@ -16,6 +16,7 @@
 //! nothing is carried about inside it, woods never run out, and there are no seasons. All the numbers are first guesses.
 
 pub mod balance;
+pub mod charter;
 pub mod components;
 pub mod council;
 pub mod county;

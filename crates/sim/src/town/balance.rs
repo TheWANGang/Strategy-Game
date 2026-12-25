@@ -478,6 +478,18 @@ pub mod crown {
     pub const TOLL: Permille = Permille::new(200);
 }
 
+/// What a confederation can agree on. Loyalty is in thousandths here, as in [`loyalty`].
+pub mod charter {
+
+    /// Percent of the usual tax that light and heavy dues bring.
+    pub const LIGHT_DUES: u32 = 75;
+    pub const HEAVY_DUES: u32 = 130;
+    pub(in crate::town) const FOR_LIGHT_DUES: i32 = 40;
+    pub(in crate::town) const FOR_HEAVY_DUES: i32 = 80;
+    /// How much common stores count, for a town that could need them and against one with plenty.
+    pub(in crate::town) const FOR_STORES: i32 = 30;
+}
+
 /// Loyalty is in thousandths here, as in [`loyalty`].
 pub mod council {
     use super::*;
@@ -520,4 +532,6 @@ pub mod council {
     pub(in crate::town) const HUNGRY_DAYS: u32 = 8;
     pub(in crate::town) const PLENTY_DAYS: u32 = 40;
     pub(in crate::town) const ASKS_DAYS: u32 = 15;
+    /// A council that settles small matters spends one part in so many of the treasury on one.
+    pub(in crate::town) const SPENDS: u32 = 10;
 }

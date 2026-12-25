@@ -64,6 +64,10 @@ pub enum Reason {
     OthersLives,
     /// What the council decided.
     Council,
+    /// What the player's towns pay into their treasury.
+    Dues,
+    /// Food that goes from towns with plenty to those that are short of it.
+    Stores,
     /// A border that keeps the merchants of a village that has left out, or tolls them.
     Border,
 }
@@ -266,7 +270,10 @@ impl County {
             } else {
                 -tax * PER_TAX_BELOW
             };
+            let (dues, stores) = self.for_charter(town);
             vec![
+                (Reason::Dues, dues),
+                (Reason::Stores, stores),
                 (Reason::Needs, needs),
                 (
                     Reason::Happiness,

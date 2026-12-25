@@ -29,6 +29,7 @@ mod hall;
 mod hand;
 mod ledger;
 mod loyalty;
+mod realm;
 mod reasons;
 mod towns;
 mod turns;
@@ -896,6 +897,12 @@ impl TownPlay {
     }
 
     pub fn keys(&mut self, i: &egui::InputState) {
+        if self.has_moment() && !self.ambitions_wait() {
+            if i.key_pressed(egui::Key::Escape) {
+                self.end_moment();
+            }
+            return;
+        }
         if self.cards_wait() {
             if i.key_pressed(egui::Key::C) || i.key_pressed(egui::Key::Escape) {
                 self.put_ambitions_down();
@@ -2107,7 +2114,10 @@ pub(crate) mod tests {
     }
 
     fn pass(p: &mut TownPlay, days: u32) {
-        (0..days).for_each(|_| p.advance(DAY_S));
+        for _ in 0..days {
+            p.advance(DAY_S);
+            p.end_moment();
+        }
     }
 
     #[test]
@@ -2338,6 +2348,11 @@ pub(crate) mod tests {
         let aim = |p: &TownPlay| p.county.towns[0].hall().and_then(Hall::aim);
         // The books lie over it, until their tab puts them away.
         desk.click(&mut p, "Balance sheet", 0.0);
+        // The aims are below what is there of the realm and the decrees.
+        let page = desk.frame(&mut p, Vec::new()).into_iter().find(|t| t.0 == "What you decree").expect("the page of the halls").1;
+        let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -400.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: egui::Modifiers::default() };
+        desk.frame(&mut p, vec![egui::Event::PointerMoved(page), wheel]);
+        desk.settle(&mut p);
         desk.click(&mut p, "Goods", 0.0);
         assert_eq!(aim(&p), Some(sim::town::hall::Aim::Goods));
 
@@ -3110,9 +3125,87 @@ pub(crate) mod tests {
         p
     }
 
+    /// The same, on the day that they hear of the crown.
+    fn play_offered() -> TownPlay {
+        let mut p = play_five();
+        p.paused = false;
+        p.court.crown_told = false;
+        p.advance(DAY_S);
+        p
+    }
+
     fn told(desk: &mut Desk, p: &mut TownPlay) -> String {
         desk.frame(p, Vec::new());
         desk.frame(p, Vec::new()).into_iter().map(|t| t.0 + "\n").collect()
+    }
+
+    /// The window of a phone and of a computer.
+    const WINDOWS: [(f32, f32); 2] = [(390.0, 844.0), (1_600.0, 900.0)];
+
+    #[test]
+    fn a_new_rank_fills_the_window_and_the_game_waits() {
+        for (width, height) in WINDOWS {
+            let mut p = play_towns();
+            // As it is by default: on a phone the ledger lies over most cards.
+            (p.open, p.paused, p.rank) = (true, false, Rank::Town);
+            p.advance(DAY_S);
+            let day = p.today();
+            p.advance(DAY_S);
+            assert_eq!(p.today(), day, "no day passes behind it");
+            let mut desk = Desk::new(width, height);
+            let screen = told(&mut desk, &mut p);
+            for what in ["You lead a confederation", "Kingdom", "Dues", "Food in store", "A kingdom takes"] {
+                assert!(screen.contains(what), "{what} in {screen}");
+            }
+            assert!(!screen.contains("Small matters"), "there is no council");
+            desk.click(&mut p, "Heavy", 0.0);
+            desk.click(&mut p, "Shared", 0.0);
+            let agreed = p.county.charter();
+            assert_eq!((agreed.dues, agreed.stores), (sim::town::charter::Dues::Heavy, sim::town::charter::Stores::Shared));
+            desk.click(&mut p, "Carry on", 0.0);
+            assert!(!told(&mut desk, &mut p).contains("You lead a confederation"));
+            p.advance(DAY_S);
+            assert!(p.today() > day && !p.has_moment(), "it is shown once");
+        }
+    }
+
+    #[test]
+    fn a_crown_is_offered_over_an_open_ledger() {
+        for (width, height) in WINDOWS {
+            let mut p = play_five();
+            (p.open, p.paused, p.court.crown_told) = (true, false, false);
+            p.advance(DAY_S);
+            let mut desk = Desk::new(width, height);
+            assert!(told(&mut desk, &mut p).contains("Will you wear a crown?"));
+            desk.click(&mut p, "Raise the crown", 0.0);
+            let screen = told(&mut desk, &mut p);
+            for what in ["The kingdom of ", "Small matters", "The border"] {
+                assert!(screen.contains(what), "{what} in {screen}");
+            }
+            desk.click(&mut p, "They decide", 0.0);
+            assert!(p.county.charter().council_settles);
+        }
+    }
+
+    #[test]
+    fn settings_say_what_the_next_rank_takes_and_which_version_it_is() {
+        for (width, height) in WINDOWS {
+            let mut p = play_five();
+            for t in p.county.towns.iter_mut() {
+                t.halls = Default::default();
+            }
+            p.settings = true;
+            let mut desk = Desk::new(width, height);
+            let card = told(&mut desk, &mut p);
+            for what in ["needs a finished guild", "Version ", "Choices for your confederation"] {
+                assert!(card.contains(what), "{what} in {card}");
+            }
+            desk.click(&mut p, "Choices for your confederation", 0.0);
+            assert!(p.has_moment() && !p.settings);
+        }
+        let mut one = play_busy();
+        one.settings = true;
+        assert!(told(&mut Desk::new(390.0, 844.0), &mut one).contains("With a second town"));
     }
 
     #[test]
@@ -3122,22 +3215,21 @@ pub(crate) mod tests {
         few.look_at(over(500.0, 250.0, 2_000.0));
         few.open_page(Page::Hall);
         let page = told(&mut desk, &mut few);
-        assert!(page.contains("What you decree") && !page.contains("crown") && !page.contains("council"), "{page}");
+        assert!(page.contains("What you decree") && page.contains("A kingdom takes") && !page.contains("crown") && !page.contains("council"), "{page}");
 
         let mut desk = Desk::new(1_600.0, 900.0);
-        let mut p = play_five();
-        assert!(told(&mut desk, &mut p).contains("Raise a crown"));
-        let mut later = play_five();
+        let mut p = play_offered();
+        assert!(told(&mut desk, &mut p).contains("Raise the crown"));
+        let mut later = play_offered();
         desk.click(&mut later, "Not now", 0.0);
-        assert!(!told(&mut desk, &mut later).contains("Raise a crown"));
+        assert!(!told(&mut desk, &mut later).contains("Raise the crown"));
+        later.advance(DAY_S);
+        assert!(!later.has_moment(), "it is offered once");
 
         desk.click(&mut p, "Raise the crown", 0.0);
         assert_eq!(p.county.rank(), Rank::Kingdom);
         assert_eq!(p.realm_name(), p.villages[0].name);
         assert!(p.log.iter().any(|l| l.text.starts_with("Your confederation is a kingdom now")));
-        p.look_at(over(500.0, 250.0, 2_000.0));
-        p.open_page(Page::Hall);
-        assert!(told(&mut desk, &mut p).contains("The border of the kingdom"));
         desk.click(&mut p, "Tolled", 0.0);
         assert_eq!(p.county.border(), sim::town::crown::Border::Toll);
     }
@@ -3322,9 +3414,21 @@ pub(crate) mod tests {
                     p.heard.away_with(3);
                     shoot(&mut p, &format!("pc-{name}-page"), usual, PC);
                 }
-                let mut p = play_five();
+                let mut p = play_offered();
                 shoot(&mut p, "pc-crown", usual, PC);
                 shoot(&mut p, "phone-crown", usual, PHONE);
+                shoot(&mut p, "phone-crown-sideways", usual, [844, 390]);
+                p.wear_crown();
+                shoot(&mut p, "pc-new-kingdom", usual, PC);
+                shoot(&mut p, "phone-new-kingdom", usual, PHONE);
+                let mut p = play_towns();
+                p.show_moment(realm::Moment::Became(Rank::Confederation));
+                shoot(&mut p, "pc-new-confederation", usual, PC);
+                shoot(&mut p, "phone-new-confederation", usual, PHONE);
+                p.end_moment();
+                p.settings = true;
+                shoot(&mut p, "phone-settings", usual, PHONE);
+                shoot(&mut p, "pc-settings", usual, PC);
                 let mut p = play_kingdom();
                 shoot(&mut p, "pc-council", usual, PC);
                 shoot(&mut p, "phone-council", usual, PHONE);
@@ -3564,6 +3668,7 @@ pub(crate) mod tests {
         let mut shares = Vec::new();
         for _ in 0..200 {
             p.advance(0.1);
+            p.end_moment();
             shares.push(p.merchants()[0].share);
         }
         assert!(shares.iter().any(|s| *s > 0.0 && *s < 1.0), "it never left");

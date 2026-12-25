@@ -508,6 +508,10 @@ impl Good {
     ];
     /// Those people eat.
     pub const FOOD: [Self; 3] = [Self::Grain, Self::Fruit, Self::Meat];
+
+    pub(super) fn is_food(self) -> bool {
+        Self::FOOD.contains(&self)
+    }
     /// Those people drink. Nothing makes wine or mead yet.
     pub const DRINKS: [Self; 2] = [Self::Beer, Self::Cider];
 

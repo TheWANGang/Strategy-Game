@@ -121,13 +121,14 @@ impl TownPlay {
         self.settlers_card(ctx, pen);
         self.report_card(ctx, pen);
         self.ambitions(ctx, pen);
+        self.realm_screen(ctx, pen);
         asks
     }
 
     pub(super) fn page_is_here(&self, page: Page) -> bool {
         match page {
             Page::Building => self.is_ours(),
-            Page::Hall if self.is_at_all() => self.ours().any(|t| t.hall().is_some()),
+            Page::Hall if self.is_at_all() => true,
             Page::Hall => self.is_ours() && self.town().hall().is_some(),
             _ => true,
         }
@@ -305,12 +306,19 @@ impl TownPlay {
                     })
                     .response
             });
-            pen.space(ui, 12.0);
+            pen.space(ui, 20.0);
+            self.realm_button(ui, pen);
+            if let Some(next) = self.next_rank_says() {
+                pen.words(ui, format!("{next}."), Face::Italic, 17.0, pen.p.dim);
+            }
+            pen.space(ui, 6.0);
             let mut row = pen.bare_row(ui, 38.0);
             let half = (row.width() - 10.0) / 2.0;
             let button = |text: &str| Button::new(pen.rich(text, Face::Text, 18.0));
             asks.tools = row.put(0.0, vec2(half, 36.0), button("World tools")).on_hover_text("The world, its view and its seeds (Tab)").clicked();
             asks.end = row.put(half + 10.0, vec2(half, 36.0), button("End the demo")).on_hover_text("The village is not saved").clicked();
+            pen.space(ui, 6.0);
+            pen.words(ui, format!("Version {}", super::realm::VERSION), Face::Italic, 15.0, pen.p.dim);
             ui.add_space(16.0 * k);
         });
         asks

@@ -467,6 +467,22 @@ going, and it follows by up to 0.5% a day upwards and 0.3% downwards. The number
   much happier people are in the player's towns, by goods sent (1% for 10, up to 30%) and by distance. From 60% on it would come back, and does when the player says so.
 - **The player's towns together** are a town, and from two on a confederation. A kingdom takes [a crown](#the-crown).
 
+### The realm
+
+One town is a town, two or more are a confederation, and a crown makes them a kingdom. When it changes for the better a screen goes across the whole window and the game
+waits; so it does once when a crown could be raised. The same screen has all that can be chosen for the towns together, and opens again from Settings, from the page of
+the halls for all towns and, on a computer, with the heart beside the clock. Settings also say what the next step takes, and which version of the game it is.
+
+| Choice | From | What it does |
+|--|--|--|
+| Name and colours | Confederation | Over the ledger and on the banners. On the map only a kingdom has one colour |
+| Dues: light, usual or heavy | Confederation | Towns pay 25% less of their tax, and it counts 4% for the player, or 30% more, and 8% against |
+| Food: each its own, or shared | Confederation | Carts go by themselves from a town with 40 days of food to one with less than 8. It counts 3% against the player where there is plenty, and 3% for them elsewhere |
+| The border | Kingdom | As below |
+| Small matters: the crown's, or the council's | Kingdom | The council settles roads, food, relief and fairs by itself. It spends up to a tenth of the treasury on one. The border and towns that would leave still come before the crown |
+
+The numbers are in `charter` and `council` in [`balance.rs`](../../crates/sim/src/town/balance.rs).
+
 ### The crown
 
 Once people live in five of the player's towns, the player can raise a crown: a name, colours and a capital, which can be any town with a guild hall. Its hall

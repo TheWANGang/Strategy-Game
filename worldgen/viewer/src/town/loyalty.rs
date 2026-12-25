@@ -6,6 +6,7 @@ use sim::town::loyalty::{Change, Faith, Rank, Reason};
 
 use super::desk::is_phone;
 use super::ledger::{Note, beside, card, heading, many};
+use super::realm::Moment;
 use super::*;
 use crate::style::{Icon, Part};
 
@@ -51,6 +52,10 @@ fn reason_says(r: Reason, by: i32) -> (&'static str, &'static str) {
         Reason::Goods => ("You sent them goods", "It is forgotten little by little"),
         Reason::Council if good => ("You decided for them", "What you said in the council. It is forgotten little by little"),
         Reason::Council => ("You decided against them", "What you said in the council, or did not answer. It is forgotten little by little"),
+        Reason::Dues if good => ("Dues are light", "What your towns pay into the treasury they share"),
+        Reason::Dues => ("Dues are heavy", "What your towns pay into the treasury they share"),
+        Reason::Stores if good => ("They can count on the others' food", "The stores of your towns are shared"),
+        Reason::Stores => ("They have to share their food", "The stores of your towns are shared, and they have plenty"),
         Reason::Border => ("Your border keeps their merchants out", "They pay a toll at it, or cannot trade over it at all"),
         Reason::OthersLives if good => ("Your people live better", "The happiness in your towns, next to their own"),
         Reason::OthersLives => ("Your people live worse", "The happiness in your towns, next to their own"),
@@ -92,6 +97,7 @@ impl TownPlay {
     /// Tells the player when their towns together are called something else than before.
     pub(super) fn note_rank(&mut self) {
         let now = self.county.rank();
+        self.note_crown();
         if now == self.rank {
             return;
         }
@@ -102,6 +108,9 @@ impl TownPlay {
             Rank::Town => "You are left with one town".into(),
         };
         let tone = if now > self.rank { Tone::Good } else { Tone::Poor };
+        if now > self.rank {
+            self.show_moment(Moment::Became(now));
+        }
         self.rank = now;
         self.tell(self.today(), text, tone);
     }
