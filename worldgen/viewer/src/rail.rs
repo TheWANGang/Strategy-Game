@@ -47,6 +47,11 @@ pub struct RailEdge {
     /// Intermediate spline handles, millimetres. Empty means the surveyor routes the edge.
     pub handles: Vec<[i32; 2]>,
     pub overrides: Vec<StretchOverride>,
+    /// Station end this edge leaves: −1 or +1 along the heading, 0 if the node has no station.
+    #[serde(default)]
+    pub a_end: i8,
+    #[serde(default)]
+    pub b_end: i8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -76,6 +81,13 @@ enum Sel {
     Station(u32),
 }
 
+#[derive(Clone, Copy)]
+struct Port {
+    node: u32,
+    end: i8,
+    pos: DVec2,
+}
+
 /// What the renderer needs to bake and draw the network.
 pub struct Bake {
     pub paths: Vec<Vec<DVec2>>,
@@ -89,8 +101,9 @@ pub struct RailPlay {
     pub tool: Tool,
     hover: Option<DVec2>,
     sel: Option<Sel>,
-    /// Track tool: start node, then handles not yet committed.
+    /// Track tool: start node and station end, then handles not yet committed.
     draft_from: Option<u32>,
+    draft_from_end: i8,
     draft_handles: Vec<DVec2>,
     /// Profile: first click along the selected edge, as a fraction.
     profile_from: Option<f32>,
@@ -140,6 +153,7 @@ impl RailPlay {
             hover: None,
             sel: None,
             draft_from: None,
+            draft_from_end: 0,
             draft_handles: Vec::new(),
             profile_from: None,
             way_pick: None,
@@ -166,6 +180,7 @@ impl RailPlay {
         self.doc = doc;
         self.sel = None;
         self.draft_from = None;
+        self.draft_from_end = 0;
         self.draft_handles.clear();
         self.place_yaw = 0;
         self.dirty = true;
@@ -226,6 +241,7 @@ impl RailPlay {
     pub fn put_tool_away(&mut self) {
         if self.draft_from.is_some() {
             self.draft_from = None;
+            self.draft_from_end = 0;
             self.draft_handles.clear();
             return;
         }
@@ -244,11 +260,20 @@ impl RailPlay {
         }
         if i.key_pressed(egui::Key::Enter) {
             if let (Tool::Track, Some(from), Some(at)) = (self.tool, self.draft_from, self.hover) {
-                if let Some(to) = self.node_near(at) {
+                if let Some(port) = self.port_near(at).filter(|p| p.node != from) {
                     let auto = self.draft_handles.is_empty();
-                    self.finish_edge(from, to, auto, Some(world), cell_m, towns);
+                    self.finish_edge(
+                        from,
+                        self.draft_from_end,
+                        port.node,
+                        port.end,
+                        auto,
+                        Some(world),
+                        cell_m,
+                        towns,
+                    );
                 } else {
-                    let mut h = vec![self.node_pos(from)];
+                    let mut h = vec![self.connect_pos(from, self.draft_from_end)];
                     h.extend(self.draft_handles.iter().copied());
                     h.push(at);
                     let line =
@@ -257,7 +282,16 @@ impl RailPlay {
                         self.notice = why.into();
                     } else {
                         let to = self.add_node(at);
-                        self.finish_edge(from, to, false, Some(world), cell_m, towns);
+                        self.finish_edge(
+                            from,
+                            self.draft_from_end,
+                            to,
+                            0,
+                            false,
+                            Some(world),
+                            cell_m,
+                            towns,
+                        );
                     }
                 }
             }
@@ -374,15 +408,37 @@ impl RailPlay {
 
     fn track_click(&mut self, at: DVec2, world: &World, cell_m: f64, towns: &[Settlement]) {
         if let Some(from) = self.draft_from {
-            if let Some(to) = self.node_near(at).filter(|id| *id != from) {
+            if let Some(port) = self.port_near(at).filter(|p| p.node != from) {
+                if !self.port_open(port.node, port.end) {
+                    self.notice = "That station end already has a line".into();
+                    return;
+                }
                 let auto = self.draft_handles.is_empty();
-                self.finish_edge(from, to, auto, Some(world), cell_m, towns);
+                self.finish_edge(
+                    from,
+                    self.draft_from_end,
+                    port.node,
+                    port.end,
+                    auto,
+                    Some(world),
+                    cell_m,
+                    towns,
+                );
                 return;
             }
             self.draft_handles.push(at);
+        } else if let Some(port) = self.port_near(at) {
+            if !self.port_open(port.node, port.end) {
+                self.notice = "That station end already has a line".into();
+                return;
+            }
+            self.draft_from = Some(port.node);
+            self.draft_from_end = port.end;
+            self.draft_handles.clear();
         } else {
-            let from = self.node_near(at).unwrap_or_else(|| self.add_node(at));
+            let from = self.add_node(at);
             self.draft_from = Some(from);
+            self.draft_from_end = 0;
             self.draft_handles.clear();
         }
     }
@@ -390,7 +446,9 @@ impl RailPlay {
     fn finish_edge(
         &mut self,
         from: u32,
+        from_end: i8,
         to: u32,
+        to_end: i8,
         auto: bool,
         world: Option<&World>,
         cell_m: f64,
@@ -400,8 +458,8 @@ impl RailPlay {
             self.notice = "A line needs two ends".into();
             return;
         }
-        if self.degree(from) >= 2 || self.degree(to) >= 2 {
-            self.notice = "Junctions are not in this draft: each node takes two lines".into();
+        if !self.port_open(from, from_end) || !self.port_open(to, to_end) {
+            self.notice = "That station end already has a line".into();
             return;
         }
         if self
@@ -413,18 +471,12 @@ impl RailPlay {
             self.notice = "Those stations are already joined".into();
             return;
         }
+        let a = self.connect_pos(from, from_end);
+        let b = self.connect_pos(to, to_end);
         let mut handles: Vec<[i32; 2]> = self.draft_handles.iter().copied().map(to_mm).collect();
         if auto {
             if let Some(world) = world {
-                if railway::route_between(
-                    world,
-                    cell_m,
-                    towns,
-                    self.node_pos(from),
-                    self.node_pos(to),
-                )
-                .is_none()
-                {
+                if railway::route_between(world, cell_m, towns, a, b).is_none() {
                     self.notice = "No land way between those places".into();
                     return;
                 }
@@ -433,12 +485,11 @@ impl RailPlay {
         }
         if let Some(world) = world {
             let path = if auto {
-                self.route(world, cell_m, towns, self.node_pos(from), self.node_pos(to))
-                    .unwrap_or_default()
+                self.route(world, cell_m, towns, a, b).unwrap_or_default()
             } else {
-                let mut h = vec![self.node_pos(from)];
+                let mut h = vec![a];
                 h.extend(self.draft_handles.iter().copied());
-                h.push(self.node_pos(to));
+                h.push(b);
                 railway::spline_centres(&h)
             };
             let line = railway::level_from_world(world, cell_m, path);
@@ -454,8 +505,11 @@ impl RailPlay {
             b: to,
             handles,
             overrides: Vec::new(),
+            a_end: from_end,
+            b_end: to_end,
         });
         self.draft_from = None;
+        self.draft_from_end = 0;
         self.draft_handles.clear();
         self.sel = Some(Sel::Edge(id));
         self.dirty = true;
@@ -596,6 +650,139 @@ impl RailPlay {
             .count()
     }
 
+    fn station_on(&self, node: u32) -> Option<&RailStation> {
+        self.doc.stations.iter().find(|s| s.node == node)
+    }
+
+    fn station_end_pos(&self, st: &RailStation, end: i8) -> DVec2 {
+        let along = DVec2::new(
+            (yaw_rad(st.yaw_mrad) as f64).cos(),
+            (yaw_rad(st.yaw_mrad) as f64).sin(),
+        );
+        self.node_pos(st.node) + along * (end as f64) * st.kind.throat_m()
+    }
+
+    fn infer_end(&self, node: u32, toward: DVec2) -> i8 {
+        let Some(st) = self.station_on(node) else {
+            return 0;
+        };
+        let along = DVec2::new(
+            (yaw_rad(st.yaw_mrad) as f64).cos(),
+            (yaw_rad(st.yaw_mrad) as f64).sin(),
+        );
+        if (toward - self.node_pos(node)).dot(along) >= 0.0 {
+            1
+        } else {
+            -1
+        }
+    }
+
+    fn edge_ends(&self, e: &RailEdge) -> (i8, i8) {
+        let a = if e.a_end != 0 {
+            e.a_end
+        } else {
+            self.infer_end(e.a, self.node_pos(e.b))
+        };
+        let b = if e.b_end != 0 {
+            e.b_end
+        } else {
+            self.infer_end(e.b, self.node_pos(e.a))
+        };
+        (a, b)
+    }
+
+    fn connect_pos(&self, node: u32, end: i8) -> DVec2 {
+        match (self.station_on(node), end) {
+            (Some(st), e) if e != 0 => self.station_end_pos(st, e),
+            (Some(st), _) => self.station_end_pos(st, 1),
+            _ => self.node_pos(node),
+        }
+    }
+
+    fn port_open(&self, node: u32, end: i8) -> bool {
+        if self.station_on(node).is_some() {
+            if end == 0 {
+                return false;
+            }
+            !self.doc.edges.iter().any(|e| {
+                let (ae, be) = self.edge_ends(e);
+                (e.a == node && ae == end) || (e.b == node && be == end)
+            })
+        } else {
+            self.degree(node) < 2
+        }
+    }
+
+    fn port_near(&self, at: DVec2) -> Option<Port> {
+        let mut best: Option<(f64, Port)> = None;
+        for st in &self.doc.stations {
+            for end in [-1_i8, 1] {
+                let p = self.station_end_pos(st, end);
+                let d = p.distance(at);
+                if d < SNAP_M && best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((
+                        d,
+                        Port {
+                            node: st.node,
+                            end,
+                            pos: p,
+                        },
+                    ));
+                }
+            }
+            if self.on_station(st, at) {
+                let end = self.prefer_end(st, at);
+                let p = self.station_end_pos(st, end);
+                let d = p.distance(at);
+                if best.is_none_or(|(bd, _)| d <= bd) {
+                    best = Some((
+                        d,
+                        Port {
+                            node: st.node,
+                            end,
+                            pos: p,
+                        },
+                    ));
+                }
+            }
+        }
+        if let Some((_, port)) = best {
+            return Some(port);
+        }
+        self.doc
+            .nodes
+            .iter()
+            .filter(|n| self.station_on(n.id).is_none() && pos(n).distance(at) < SNAP_M)
+            .min_by(|a, b| pos(a).distance(at).total_cmp(&pos(b).distance(at)))
+            .map(|n| Port {
+                node: n.id,
+                end: 0,
+                pos: pos(n),
+            })
+    }
+
+    fn on_station(&self, st: &RailStation, at: DVec2) -> bool {
+        let along = DVec2::new(
+            (yaw_rad(st.yaw_mrad) as f64).cos(),
+            (yaw_rad(st.yaw_mrad) as f64).sin(),
+        );
+        let d = at - self.node_pos(st.node);
+        d.dot(along).abs() <= st.kind.throat_m() + 8.0
+            && d.dot(DVec2::new(-along.y, along.x)).abs() <= 24.0
+    }
+
+    fn prefer_end(&self, st: &RailStation, at: DVec2) -> i8 {
+        let mut ends = [-1_i8, 1];
+        ends.sort_by(|a, b| {
+            self.station_end_pos(st, *a)
+                .distance(at)
+                .total_cmp(&self.station_end_pos(st, *b).distance(at))
+        });
+        ends.into_iter()
+            .find(|end| self.port_open(st.node, *end))
+            .unwrap_or(ends[0])
+    }
+
     fn edge_points(
         &self,
         e: &RailEdge,
@@ -603,8 +790,9 @@ impl RailPlay {
         cell_m: f64,
         towns: &[Settlement],
     ) -> Vec<DVec2> {
-        let a = self.node_pos(e.a);
-        let b = self.node_pos(e.b);
+        let (ae, be) = self.edge_ends(e);
+        let a = self.connect_pos(e.a, ae);
+        let b = self.connect_pos(e.b, be);
         if e.handles.is_empty() {
             if let Some(world) = world {
                 if let Some(path) = self.route(world, cell_m, towns, a, b) {
@@ -663,10 +851,11 @@ impl RailPlay {
                 .max(1.0);
             let mut on = Vec::new();
             for st in &self.doc.stations {
+                let throat = st.kind.throat_m();
                 let s = if st.node == e.a {
-                    0.0
+                    throat.min(len * 0.5)
                 } else if st.node == e.b {
-                    len
+                    (len - throat).max(len * 0.5)
                 } else {
                     continue;
                 };
@@ -733,7 +922,7 @@ impl RailPlay {
         }
         let no_land = self.draft_from.is_some()
             && self.draft_handles.is_empty()
-            && self.hover.is_some_and(|at| self.node_near(at).is_some())
+            && self.hover.is_some_and(|at| self.port_near(at).is_some())
             && self
                 .route(world, cell_m, towns, path[0], *path.last().unwrap())
                 .is_none();
@@ -751,22 +940,18 @@ impl RailPlay {
         if self.tool == Tool::Track {
             let from = self.draft_from?;
             let at = self.hover?;
+            let start = self.connect_pos(from, self.draft_from_end);
             if self.draft_handles.is_empty() {
-                if let Some(to) = self.node_near(at).filter(|id| *id != from) {
-                    if let Some(path) =
-                        self.route(world, cell_m, towns, self.node_pos(from), self.node_pos(to))
-                    {
+                if let Some(port) = self.port_near(at).filter(|p| p.node != from) {
+                    if let Some(path) = self.route(world, cell_m, towns, start, port.pos) {
                         return Some(path);
                     }
-                    return Some(railway::spline_centres(&[
-                        self.node_pos(from),
-                        self.node_pos(to),
-                    ]));
+                    return Some(railway::spline_centres(&[start, port.pos]));
                 }
             }
-            let mut h = vec![self.node_pos(from)];
+            let mut h = vec![start];
             h.extend(self.draft_handles.iter().copied());
-            h.push(at);
+            h.push(self.port_near(at).map(|p| p.pos).unwrap_or(at));
             return Some(railway::spline_centres(&h));
         }
         if matches!(self.tool, Tool::Edit | Tool::Select) {
@@ -776,9 +961,10 @@ impl RailPlay {
                 if let (Some(at), Some(h)) = (self.hover, handles.get_mut(k)) {
                     *h = to_mm(at);
                 }
-                let mut h = vec![self.node_pos(e.a)];
+                let (ae, be) = self.edge_ends(e);
+                let mut h = vec![self.connect_pos(e.a, ae)];
                 h.extend(handles.iter().copied().map(mm_pos));
-                h.push(self.node_pos(e.b));
+                h.push(self.connect_pos(e.b, be));
                 return Some(railway::spline_centres(&h));
             }
         }
@@ -812,6 +998,7 @@ impl RailPlay {
             if ui.selectable_label(self.tool == tool, label).clicked() {
                 self.tool = tool;
                 self.draft_from = None;
+                self.draft_from_end = 0;
                 self.draft_handles.clear();
                 self.profile_from = None;
             }
@@ -848,7 +1035,7 @@ impl RailPlay {
             ui.label(" [ and ] turn the station. The ghost shows the heading before you place it.");
         }
         if self.tool == Tool::Track {
-            ui.label("Click a start, optional handles, then the far station. No handles: the surveyor routes it. Enter ends on open ground. A red ghost cannot be laid.");
+            ui.label("Click a station end, optional handles, then the far end. No handles: the surveyor routes it. Enter ends on open ground. A red ghost cannot be laid.");
         }
         if self.tool == Tool::Edit {
             ui.label(
@@ -989,6 +1176,16 @@ impl RailPlay {
                 st.kind.platform_m(),
                 on,
             );
+            for end in [-1_i8, 1] {
+                let port = to_screen(self.station_end_pos(st, end));
+                let open = self.port_open(st.node, end);
+                let colour = if open {
+                    egui::Color32::from_rgb(180, 220, 255)
+                } else {
+                    egui::Color32::from_rgb(230, 210, 140)
+                };
+                painter.circle_stroke(port, 5.0, egui::Stroke::new(2.0, colour));
+            }
         }
         if let (Tool::Station(kind), Some(at)) = (self.tool, self.hover) {
             painter.circle_stroke(
@@ -1004,6 +1201,17 @@ impl RailPlay {
                 kind.platform_m(),
                 true,
             );
+            let along = DVec2::new(
+                (yaw_rad(self.place_yaw) as f64).cos(),
+                (yaw_rad(self.place_yaw) as f64).sin(),
+            );
+            for sign in [-1.0, 1.0] {
+                painter.circle_stroke(
+                    to_screen(at + along * sign * kind.throat_m()),
+                    5.0,
+                    egui::Stroke::new(2.0, egui::Color32::from_rgb(180, 220, 255)),
+                );
+            }
         }
     }
 }
@@ -1099,6 +1307,8 @@ mod tests {
             b: 2,
             handles: vec![[1_200_000, 2_050_000]],
             overrides: vec![],
+            a_end: 1,
+            b_end: 0,
         });
         let back = RailDoc::from_json(&doc.to_json()).unwrap();
         assert_eq!(doc, back);
@@ -1168,6 +1378,30 @@ mod tests {
         play.place_station(DVec2::new(100.0, 200.0), StationKind::MediumPassenger);
         assert_eq!(play.doc.stations[0].yaw_mrad, 1571);
         assert!(play.dirty);
+    }
+
+    #[test]
+    fn station_ports_sit_at_both_ends() {
+        let mut play = RailPlay::new("frontier".into(), 7, 0);
+        play.place_yaw = 0;
+        play.place_station(DVec2::ZERO, StationKind::MediumPassenger);
+        let st = &play.doc.stations[0];
+        let throat = StationKind::MediumPassenger.throat_m();
+        assert!((play.station_end_pos(st, 1) - DVec2::new(throat, 0.0)).length() < 1e-6);
+        assert!((play.station_end_pos(st, -1) - DVec2::new(-throat, 0.0)).length() < 1e-6);
+        let port = play.port_near(DVec2::new(throat, 0.0)).unwrap();
+        assert_eq!(port.end, 1);
+        play.doc.edges.push(RailEdge {
+            id: 9,
+            a: st.node,
+            b: 99,
+            handles: vec![],
+            overrides: vec![],
+            a_end: 1,
+            b_end: 0,
+        });
+        let pts = play.edge_points(&play.doc.edges[0], None, 100.0, &[]);
+        assert!(pts[0].distance(DVec2::new(throat, 0.0)) < 0.05);
     }
 
     #[test]
