@@ -36,11 +36,14 @@ fn a_road_carries_so_much_a_day_and_the_rest_waits() {
     let mut c = towns(2);
     c.join(0, 1, 400);
     assert_eq!(c.carries(0, 1), Some(TRACK_CARRIES));
-    c.send(0, 1, Good::Wood, 100).expect("it trades");
+    c.send(0, 1, Good::Wood, 60).expect("it trades");
+    c.send(0, 1, Good::Wood, 40)
+        .expect("one load with the last");
     assert_eq!(wood(&c, 0), 900, "it is all put by");
     assert_eq!(c.shipments()[0].amount, 30);
     assert_eq!(c.waiting()[0].amount, 70);
     assert_eq!(c.on_its_way(1, Good::Wood), 100, "nobody else sends it");
+    assert_eq!(c.waiting().len(), 1);
     let mut came = Vec::new();
     for _ in 0..6 {
         came.push(c.step().delivered.iter().map(|s| s.amount).sum::<u32>());
