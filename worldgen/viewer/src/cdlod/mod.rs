@@ -471,8 +471,8 @@ pub struct CdlodRenderer {
     stations: Vec<settlement::House>,
     /// The shadow map holds trains, so it is made up again next frame.
     movers_shadowed: bool,
-    /// Where people's shadows lay in the last frame, and whether anything bigger moved.
-    people_shadows: Vec<[f32; 3]>,
+    /// Where the shadows of people and boats lay in the last frame, and whether anything bigger moved.
+    small_shadows: Vec<[f32; 3]>,
     others_moved: bool,
     /// Goes up whenever a settlement changes: the ground drawn under it is kept till then.
     settlements_rev: u32,
@@ -748,7 +748,7 @@ impl CdlodRenderer {
             rail_ground_buf,
             stations: Vec::new(),
             movers_shadowed: false,
-            people_shadows: Vec::new(),
+            small_shadows: Vec::new(),
             others_moved: false,
             village_density: std::env::var("VILLAGE_DENSITY")
                 .ok()
@@ -1200,7 +1200,7 @@ impl CdlodRenderer {
 
     /// The courses that boats with goods are on (`CargoBoats::courses`).
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
-    pub fn boat_courses(&self) -> Vec<(Vec<glam::DVec2>, usize)> {
+    pub fn boat_courses(&self) -> Vec<(std::rc::Rc<[glam::DVec2]>, usize)> {
         self.ferries.courses()
     }
 
@@ -2224,6 +2224,7 @@ impl CdlodRenderer {
             Default::default()
         };
         rail.puffs.extend(steam);
+        let warships = ships.len();
         self.boats.draw(target_world, view_r, art_px_m, self.people_s.unwrap_or(f64::from(time_s)), &origin, &mut ships);
         self.ferries.draw(&self.heights, target_world, view_r, art_px_m, self.people_s.unwrap_or(f64::from(time_s)), &origin, &mut ships);
         let puff_buf = vertex_buf("cdlod steam", bytemuck::cast_slice(&rail.puffs));
@@ -2368,8 +2369,8 @@ impl CdlodRenderer {
 
         // Whatever moves by itself and throws a shadow.
         let shadowed_people = if crowd.throws_shadows() { citizen_count } else { 0 };
-        let others_move = rail_all > rail_still || ship_count > 0 || shadowed_birds > 0;
-        let movers = others_move || shadowed_people > 0;
+        let others_move = rail_all > rail_still || warships > 0 || shadowed_birds > 0;
+        let movers = others_move || ship_count > 0 || shadowed_people > 0;
 
         let moving = Movers {
             houses: (&house_buf, house_count),
@@ -2483,19 +2484,20 @@ impl CdlodRenderer {
         let shadow_redrawn = kept.is_none()
             && (trees_changed || self.cached_shadow_key != shadow_key || self.ground.settles());
         debug_assert!(!(still && shadow_redrawn && !self.ground.settles()), "the kept light was made with another shadow map");
-        // The ground is lit anew where people's shadows lie or lay in the last frame, and all of
+        // The ground is lit anew where the shadows of people and boats lie or lay in the last frame, and all of
         // it where anything bigger moves. A zoom's blocks are lit as their looks are renewed.
-        let mut people_shadows = Vec::new();
+        let texel_m = 2.0 * shadow_core_half_m / SHADOW_CORE_RES as f32;
+        let mut small_shadows = boats::shadow_circles(&ships[warships..], &origin, sun, texel_m, art_px_m);
         if shadowed_people > 0 {
-            people_shadows = crowd.shadow_circles(sun, 2.0 * shadow_core_half_m / SHADOW_CORE_RES as f32);
+            small_shadows.extend(crowd.shadow_circles(sun, texel_m));
         }
-        let shadows_now = people_shadows.len();
-        people_shadows.append(&mut self.people_shadows);
+        let shadows_now = small_shadows.len();
+        small_shadows.append(&mut self.small_shadows);
         if !shadow_redrawn && (was || kept.is_some()) && !others_move && !self.others_moved {
-            self.ground.keep_light(queue, &people_shadows);
+            self.ground.keep_light(queue, &small_shadows);
         }
-        people_shadows.truncate(shadows_now);
-        self.people_shadows = people_shadows;
+        small_shadows.truncate(shadows_now);
+        self.small_shadows = small_shadows;
         self.others_moved = others_move;
         if shadow_redrawn {
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
