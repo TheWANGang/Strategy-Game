@@ -352,7 +352,7 @@ impl TownPlay {
             return;
         }
         let room = ctx.content_rect().size() / pen.k;
-        let (corner, gap, wide) = if phone { (Align2::LEFT_TOP, vec2(26.0, 90.0), WIDE.min(room.x - 52.0)) } else { (Align2::RIGHT_TOP, vec2(-16.0, under_clock(ctx, pen.k)), WIDE) };
+        let (corner, gap, wide) = if phone { (Align2::LEFT_TOP, vec2(26.0, 136.0), WIDE.min(room.x - 52.0)) } else { (Align2::RIGHT_TOP, vec2(-16.0, under_clock(ctx, pen.k)), WIDE) };
         // On a computer the map is below.
         let most = (room.y - gap.y - if phone { 190.0 } else { 360.0 }).max(120.0) * pen.k;
         let several = r.is.towns.len() > 1;

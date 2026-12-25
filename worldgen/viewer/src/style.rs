@@ -447,6 +447,7 @@ pub enum Icon {
     Cards,
     Bell,
     Hall,
+    Boat,
 }
 
 /// Pixels along the side of an icon.
@@ -1262,8 +1263,8 @@ mod tests {
     fn every_icon_is_drawn() {
         let (names, sheet) = icon_sheet();
         // The last there is, so that a new one cannot be forgotten.
-        assert_eq!(names.len(), Icon::Hall as usize + 1);
-        for icon in Job::ALL.map(|j| arms(j).1).into_iter().chain([Icon::Grain, Icon::Coin, Icon::Beer, Icon::Sign, Icon::Cog, Icon::Cards, Icon::Bell, Icon::Hall]) {
+        assert_eq!(names.len(), Icon::Boat as usize + 1);
+        for icon in Job::ALL.map(|j| arms(j).1).into_iter().chain([Icon::Grain, Icon::Coin, Icon::Beer, Icon::Sign, Icon::Cog, Icon::Cards, Icon::Bell, Icon::Hall, Icon::Boat]) {
             assert_eq!(names[icon as usize], format!("{icon:?}").to_lowercase());
         }
         assert_eq!(sheet.resolution(), [names.len() * SIDE, SIDE]);

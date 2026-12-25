@@ -117,6 +117,9 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   that all text has a contrast of 4.5 to 1 in every dress. `cargo test --profile fast draws_the_interface -- --ignored`
   draws the pages and dresses to `target/ledger`, without a GPU.
 - The clock tells the time of year, with 12 days to a season. The rules know only days.
+- Views of the map (`src/town/views.rs`) lay one thing at a time over the world and the map in the corner. A view is one texture
+  that the interface draws over the finished picture, and costs nothing while none is open. Which water carries a boat is
+  worked out in `src/waterways.rs`.
 - With no tool in hand, a click or a tap on a building opens a card on how it is doing (`src/town/workplace.rs`): who works there, what
   they make, use and are paid, what is in store, and what holds it back. The rules count people by job and goods by village, so where
   there are several of a kind the card gives figures for all of them together, and says so. A click on open ground or Esc closes it.

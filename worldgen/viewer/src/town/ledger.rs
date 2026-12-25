@@ -112,6 +112,7 @@ impl TownPlay {
         }
         self.tabs(ctx, pen, notes.iter().any(|n| n.tone == Tone::Poor));
         self.clock(ctx, pen);
+        self.view_buttons(ctx, pen);
         let asks = if self.settings { self.settings_card(ctx, pen, look) } else { Asks::default() };
         self.order_card(ctx, pen);
         self.building_card(ctx, pen);

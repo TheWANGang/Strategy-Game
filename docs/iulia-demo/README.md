@@ -59,6 +59,7 @@ its merchant is already in your village.
 | V, or one of your towns' banners at the top | Go to the next town, or to that one |
 | Click a town from far off, or the map | Go there |
 | R | Back to the middle of this one |
+| M, or the buttons by the map | A view of the map: resources, people, wants or waterways |
 | C, or the cards by the clock | Choose your two ambitions, or look at them |
 | Click a building in the drawer, then a marked plot | Build |
 | Right-click or Esc | Put the tool away |
@@ -131,6 +132,10 @@ on one page, once you have two.
   then run their way, and so is every village founded from it. In time their hall grows another range.
 - **To want something of all towns at once,** decree it there: food in store, more houses, a church for each, lower taxes and
   more. Up to three hold at a time. What you set by hand, or ask of one town, counts for more.
+- **To choose where to settle,** open the resources on the map. Every parcel shows what it has, and what none of your towns has
+  yet is ringed in gold. Click a resource on the card to see only where there is some. The other views show how many people live
+  where, what each town asks for or runs out of, and which rivers and lakes a small barge could use. Nothing sails on them yet:
+  the limits, in [`waterways.rs`](../../worldgen/viewer/src/waterways.rs), are first guesses. On a phone the buttons are under the clock, while the ledger is folded away.
 - Zoom out to see each village's name, with how many live there and how happy they are.
 - A town's banner has a red mark when life there is too hard.
 - Hover over things for their numbers.
