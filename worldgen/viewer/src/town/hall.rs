@@ -99,7 +99,7 @@ pub(super) fn duty_name(d: Duty) -> &'static str {
         Duty::People => "taxes and teaching",
         Duty::Work => "work",
         Duty::Building => "building",
-        Duty::Merchants => "goods sent to your other villages",
+        Duty::Merchants => "what is sent and asked for",
     }
 }
 
@@ -125,6 +125,7 @@ fn because(why: Why) -> String {
         Why::Overhunted => "The game would be hunted out".into(),
         Why::Usual => "It is what is usual".into(),
         Why::ShortThere(g) => format!("They have too little {} there", good(g)),
+        Why::NotMadeHere(g) => format!("Nobody here makes {}", good(g)),
     }
 }
 
@@ -160,6 +161,7 @@ impl TownPlay {
             Order::Tax { class, rate } => format!("Tax the savings of {} at {}%", class_name(class).to_lowercase(), rate.get() / 10),
             Order::Subsidise { job } => format!("Subsidise {}", job_name(job).to_lowercase()),
             Order::Send { to, good, amount } => format!("Send {amount} {} to {}", good_name(good).to_lowercase(), self.villages[to].name),
+            Order::Ask { good, amount } => format!("Ask for {amount} {}", good_name(good).to_lowercase()),
         }
     }
 
@@ -297,10 +299,11 @@ impl TownPlay {
             if row.put(end - 112.0, vec2(112.0, 30.0), button).clicked() {
                 did = Some(Did::Order(Command::HandOver { duty, on: !on }));
             }
-            if duty == Duty::Merchants && on && self.ours().count() < 2 {
-                pen.words(ui, "They will send goods once you have another village.", Face::Italic, 17.0, p.dim);
-            } else if on && self.next_up(ui, pen, duty) {
+            if on && self.next_up(ui, pen, duty) {
                 did = Some(Did::Order(Command::Strike { duty }));
+            }
+            if duty == Duty::Merchants && on && self.ours().count() < 2 {
+                pen.words(ui, "They will send goods too, once you have another village.", Face::Italic, 17.0, p.dim);
             }
             pen.space(ui, 6.0);
         }
@@ -340,7 +343,7 @@ fn part_of(d: Duty) -> &'static str {
         Duty::People => "taxes and teaching",
         Duty::Work => "the posts",
         Duty::Building => "what is built",
-        Duty::Merchants => "what is sent",
+        Duty::Merchants => "what is sent and asked for",
     }
 }
 

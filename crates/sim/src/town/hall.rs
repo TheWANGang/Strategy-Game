@@ -41,7 +41,7 @@ pub enum Duty {
     Work,
     /// What goes up next, and where.
     Building,
-    /// What is sent to the player's other villages.
+    /// What is sent to the player's other villages, and what is asked for.
     Merchants,
 }
 
@@ -168,6 +168,11 @@ pub enum Order {
         good: Good,
         amount: u32,
     },
+    /// From whoever has some to spare ([`super::requests`]).
+    Ask {
+        good: Good,
+        amount: u32,
+    },
 }
 
 impl Order {
@@ -179,7 +184,7 @@ impl Order {
             Self::Posts { job, count } => Command::SetPosts { job, count },
             Self::Tax { class, rate } => Command::SetTax { class, rate },
             Self::Subsidise { job } => Command::SetSubsidy { job, on: true },
-            Self::Send { .. } => return None,
+            Self::Send { .. } | Self::Ask { .. } => return None,
         })
     }
 
@@ -190,6 +195,7 @@ impl Order {
             Self::Tax { class, .. } => Matter::Tax(class),
             Self::Subsidise { job } => Matter::Pay(job),
             Self::Send { good, .. } => Matter::Sending(good),
+            Self::Ask { good, .. } => Matter::Asking(good),
         }
     }
 }
@@ -230,6 +236,8 @@ pub enum Why {
     Usual,
     /// The other village has too little.
     ShortThere(Good),
+    /// There is none, or little, and nobody here could make it.
+    NotMadeHere(Good),
 }
 
 /// Something a keeper means to do.
@@ -249,6 +257,7 @@ pub(super) enum Matter {
     Pay(Job),
     Tax(Class),
     Sending(Good),
+    Asking(Good),
 }
 
 impl Matter {
@@ -257,7 +266,7 @@ impl Matter {
             Self::Kind(_) => Duty::Building,
             Self::Posts(Job::Priest | Job::Teacher) | Self::Pay(_) | Self::Tax(_) => Duty::People,
             Self::Posts(_) => Duty::Work,
-            Self::Sending(_) => Duty::Merchants,
+            Self::Sending(_) | Self::Asking(_) => Duty::Merchants,
         }
     }
 }
@@ -514,6 +523,11 @@ impl Town {
             },
             _ => return,
         };
+        self.keeper_lets_be(about);
+    }
+
+    /// The keeper leaves something alone for a while, if it is theirs to see to.
+    pub(super) fn keeper_lets_be(&mut self, about: Matter) {
         let until = self.tick + LET_BE_DAYS;
         if let Some(h) = self.hall_mut().filter(|h| h.keeps(about.duty())) {
             h.leave_alone(about, until);
@@ -668,6 +682,7 @@ impl StateHash for Order {
             Self::Tax { class, rate } => (2, class as u8, u32::from(rate.get()), 0),
             Self::Subsidise { job } => (3, job as u8, 0, 0),
             Self::Send { to, good, amount } => (4, good as u8, amount, to as u64),
+            Self::Ask { good, amount } => (5, good as u8, amount, 0),
         };
         h.write_u8(tag);
         h.write_u8(what);
@@ -701,6 +716,7 @@ impl StateHash for Plan {
             Why::NoSchool => (14, 0),
             Why::Asked(a) => (15, a as u8),
             Why::Decreed(_) => (16, 0),
+            Why::NotMadeHere(g) => (17, g as u8),
         };
         h.write_u8(tag);
         h.write_u8(what);
@@ -726,6 +742,7 @@ impl StateHash for Hall {
                 Matter::Pay(j) => (2, j as u8),
                 Matter::Tax(c) => (3, c as u8),
                 Matter::Sending(g) => (4, g as u8),
+                Matter::Asking(g) => (5, g as u8),
             };
             h.write_u8(tag);
             h.write_u8(what);
