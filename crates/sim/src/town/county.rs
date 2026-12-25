@@ -12,6 +12,8 @@
 //! found another, joined to it by a road ([`County::found`]). A merchant comes along, who then
 //! trades between all of them ([`super::merchants`]).
 
+use serde::{Deserialize, Serialize};
+
 pub use super::balance::county::*;
 use super::charter::Charter;
 use super::council::{Council, Heard};
@@ -25,7 +27,7 @@ use super::{BuildingKind, FIRST_PEOPLE, Good, Plot, Resources, Stock, Town};
 use crate::ecs::{Fnv, StateHash};
 
 /// Goods on their way.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shipment {
     /// The numbers of the villages in [`County::towns`].
     pub from: usize,
@@ -77,7 +79,7 @@ pub enum FoundError {
 }
 
 /// A road, from the village that founded another to that one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Road {
     ends: [usize; 2],
     metres: u32,
@@ -103,7 +105,7 @@ pub struct News {
 }
 
 /// The villages and what is on the roads between them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct County {
     pub towns: Vec<Town>,
     /// The longest sent first.

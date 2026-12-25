@@ -34,6 +34,7 @@ mod loyalty;
 mod realm;
 mod reasons;
 mod regions;
+pub mod save;
 mod towns;
 mod turns;
 mod views;
@@ -42,6 +43,7 @@ mod workplace;
 use crate::cdlod::settlement::{Behind, GOVERNORS_LEVEL, HALL_LEVEL, PALACE_LEVEL, ParcelState, Purpose, ROYAL_LEVEL, Site};
 use crate::cdlod::{Caravan, Consignment, Folk, Freight, LEAST_FIELDS, LEAST_PLOTS, Lies, NoRoom, PlayedVillage, Trade, VillagePlace};
 use crate::climate::Climate;
+use crate::saves::Kept;
 use crate::style::{Dress, Face, NARROW, Pen, Tone};
 use crate::world::Terrain;
 pub use desk::{FAR_M, Land, Map, View};
@@ -304,7 +306,7 @@ impl Village {
 }
 
 /// Something that has happened.
-#[derive(Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Told {
     day: u64,
     text: String,
@@ -362,6 +364,12 @@ pub struct TownPlay {
     court: crown::Court,
     /// What the player's towns are together, as last told.
     rank: Rank,
+    /// Whether the game is being saved, and the one before it in a line (saves.rs).
+    pub kept: Kept,
+    pub before: Option<String>,
+    pub before_opens: bool,
+    /// The player has asked for a new game, and is asked if they are sure.
+    leaving: bool,
 }
 
 impl TownPlay {
@@ -380,9 +388,13 @@ impl TownPlay {
     }
 
     fn with(town: Town, first: PlayedVillage) -> Self {
+        Self::on(County::new(town), Village::new(0, first, None))
+    }
+
+    fn on(county: County, first: Village) -> Self {
         Self {
-            county: County::new(town),
-            villages: vec![Village::new(0, first, None)],
+            county,
+            villages: vec![first],
             here: 0,
             send_to: 1,
             search: Search::default(),
@@ -410,6 +422,10 @@ impl TownPlay {
             heard: loyalty::Heard::default(),
             court: crown::Court::default(),
             rank: Rank::default(),
+            kept: Kept::Yes,
+            before: None,
+            before_opens: false,
+            leaving: false,
         }
     }
 
@@ -1609,7 +1625,7 @@ pub(crate) mod tests {
     use crate::style::{Look, Style};
 
     /// Six plots in a row, then three fields behind them.
-    fn villages() -> (PlayedVillage, PlayedVillage) {
+    pub(super) fn villages() -> (PlayedVillage, PlayedVillage) {
         let site = |parcel: usize| {
             let is_field = parcel > 6;
             let c = DVec2::new(parcel as f64 * 20.0, if is_field { 100.0 } else { 0.0 });
@@ -3298,6 +3314,15 @@ pub(crate) mod tests {
         p
     }
 
+    /// The same, with each town founded from the first.
+    pub(super) fn play_kingdom_with_roads() -> TownPlay {
+        let mut p = play_kingdom();
+        for v in p.villages.iter_mut().skip(1) {
+            v.from.get_or_insert((0, vec![DVec2::ZERO, DVec2::X * 500.0]));
+        }
+        p
+    }
+
     /// A kingdom on the day that it hears of regions.
     fn play_ten() -> TownPlay {
         let mut p = play_many(10);
@@ -3947,7 +3972,7 @@ pub(crate) mod tests {
         for (_, g) in p.county.towns[0].groups.iter_mut() {
             g.amount = 0;
         }
-        assert!(read_ledger(&mut p).contains("Everybody has left. End the demo"));
+        assert!(read_ledger(&mut p).contains("Everybody has left. Start a new game"));
     }
 
     #[test]

@@ -1,8 +1,12 @@
+use serde::{Deserialize, Serialize};
+
 use super::{Fnv, StateHash};
 
 /// A fraction from 0 to 1 in thousandths: the sim's stand-in for a float between 0 and 1.
 /// Arithmetic saturates at both ends.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub struct Permille(u16);
 
 impl Permille {

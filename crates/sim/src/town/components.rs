@@ -1,16 +1,19 @@
 //! Components of the village demo. Each is plain data; the rules live in [`super::systems`].
 
+use serde::{Deserialize, Deserializer, Serialize};
+
 use super::balance::building;
 pub use super::balance::people::*;
-use super::market::{Books, POCKET};
+use super::market::{Books, FIRST_PRICE, FIRST_TAX, POCKET};
+use super::saved::{By, row};
 use crate::ecs::{Entity, Fnv, Permille, StateHash};
 
 /// A plot's number in whatever laid out the village. The sim never looks behind it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PlotId(pub u32);
 
 /// What kind of ground a plot is, which decides what can stand on it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Ground {
     /// A plot along a street.
     Village,
@@ -19,7 +22,7 @@ pub enum Ground {
 }
 
 /// A piece of land something can be built on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plot {
     pub id: PlotId,
     pub ground: Ground,
@@ -48,7 +51,7 @@ impl Plot {
 }
 
 /// Something a parcel has by nature, that some buildings cannot do without.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Resource {
     /// There is sea to fish in.
     Fish,
@@ -67,8 +70,8 @@ impl Resource {
 }
 
 /// Which resources a parcel has.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Resources([bool; Resource::ALL.len()]);
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resources(#[serde(with = "By::<Resource>")] [bool; Resource::ALL.len()]);
 
 impl Resources {
     /// These and one more.
@@ -92,7 +95,9 @@ impl Resources {
 }
 
 /// How far a player has come, which decides what they may build. It never goes back.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub enum Stage {
     #[default]
     Peasants,
@@ -101,7 +106,7 @@ pub enum Stage {
 }
 
 /// What can be built.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum BuildingKind {
     House,
     Farm,
@@ -345,7 +350,7 @@ impl BuildingKind {
 }
 
 /// Something built, or being built, on a plot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Building {
     pub kind: BuildingKind,
     pub plot: Entity,
@@ -377,7 +382,7 @@ impl Building {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Job {
     Farmer,
     /// Looks after an orchard.
@@ -488,7 +493,7 @@ impl Job {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Good {
     Grain,
     Wood,
@@ -550,7 +555,7 @@ impl Good {
 
 /// What people ask of the village. Each can be met by one or more goods or buildings, and how
 /// many different ones it takes depends on their class ([`Class::asks`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Need {
     /// Food, of one kind or more.
     Food,
@@ -591,7 +596,9 @@ impl Need {
 }
 
 /// What people are, which decides what they need and what they may do.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub enum Class {
     #[default]
     Peasant,
@@ -631,7 +638,9 @@ impl Class {
 }
 
 /// What people have learnt.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub enum Education {
     #[default]
     None,
@@ -710,7 +719,10 @@ impl Mood {
 }
 
 /// What sets one group of people apart from another. There is one group of each kind at most.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(default)]
 pub struct Kind {
     pub class: Class,
     pub education: Education,
@@ -728,10 +740,11 @@ impl Kind {
 /// A group of people of one kind. What cannot be counted off in whole people, how well each
 /// need is met and how long life has been too hard, is held as the average over the group; it
 /// stays right as people come and go because groups mix by their size ([`Group::mix`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Group {
     pub kind: Kind,
     pub amount: u32,
+    #[serde(with = "By::<Need>")]
     met: [Permille; Need::ALL.len()],
     /// Days in a row that life here has been too hard.
     pub misery: u32,
@@ -836,8 +849,8 @@ impl Group {
 }
 
 /// What the village holds, shared by everybody.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Stock([u32; Good::ALL.len()]);
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stock(#[serde(with = "By::<Good>")] [u32; Good::ALL.len()]);
 
 impl Stock {
     /// Nothing else: that has to be grown or made first.
@@ -879,7 +892,8 @@ impl Stock {
 }
 
 /// The village itself: one entity holds it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Village {
     pub stock: Stock,
     /// What its parcel has by nature.
@@ -889,19 +903,23 @@ pub struct Village {
     /// Days since somebody last moved in or the village last put newcomers off.
     pub since_arrival: u32,
     /// Of each good, whether there was enough yesterday for all who would have had it.
+    #[serde(with = "By::<Good>")]
     pub enough: [bool; Good::ALL.len()],
     /// How far the player has come, here or in another village.
     pub stage: Stage,
     /// Whether farms are started by themselves when more farmers or herders are asked for.
     pub builds_farms: bool,
     /// Days of lessons so far for whoever is next to learn, by [`Lessons`].
+    #[serde(with = "row")]
     pub learning: [u32; Lessons::COUNT],
     /// Thousandths of a day's work left over from yesterday, of farmers building their farm, of
     /// builders and of herders building theirs: work goes into a building by whole days, whatever
     /// people's speed. Then of meat still on the hoof, of tree keepers planting theirs, and of meat
     /// in the pens behind houses.
+    #[serde(with = "row")]
     pub spare_work: [u32; 6],
     /// The same of each good, or as much as does not make a whole [`BuildingKind::lot`].
+    #[serde(with = "By::<Good>")]
     pub spare_goods: [u32; Good::ALL.len()],
     /// The player's money. All villages share it ([`County`](super::county::County)).
     pub treasury: u32,
@@ -910,21 +928,43 @@ pub struct Village {
     /// Yesterday's.
     pub books: Books,
     /// What each job pays a day.
+    #[serde(with = "By::<Job>")]
     pub salaries: [u32; Job::ALL.len()],
     /// How many the treasury pays to do each job.
+    #[serde(with = "By::<Job>")]
     pub posts: [u32; Job::ALL.len()],
     /// The share of its unspent money that each class pays in a day.
+    #[serde(serialize_with = "By::<Class>::serialize", deserialize_with = "taxes")]
     pub taxes: [Permille; Class::ALL.len()],
     /// Which salaries follow from what the job makes, as the player has not set them.
+    #[serde(serialize_with = "By::<Job>::serialize", deserialize_with = "auto_pay")]
     pub auto_pay: [bool; Job::ALL.len()],
     /// Which of those rise as far as it takes to fill the posts.
+    #[serde(with = "By::<Job>")]
     pub subsidised: [bool; Job::ALL.len()],
     /// Thousandths of each good that have gone bad and do not make a whole one yet.
+    #[serde(with = "By::<Good>")]
     pub spoilt: [u32; Good::ALL.len()],
     /// What each good costs here.
+    #[serde(serialize_with = "By::<Good>::serialize", deserialize_with = "prices")]
     pub prices: [u32; Good::ALL.len()],
     /// What workshops and farms have used up today.
+    #[serde(with = "By::<Good>")]
     pub used: [u32; Good::ALL.len()],
+}
+
+// What a class, a job or a good that is not in a save starts with (`Town::with`).
+
+fn taxes<'de, D: Deserializer<'de>>(from: D) -> Result<[Permille; Class::ALL.len()], D::Error> {
+    By::<Class>::or(from, FIRST_TAX)
+}
+
+fn auto_pay<'de, D: Deserializer<'de>>(from: D) -> Result<[bool; Job::ALL.len()], D::Error> {
+    By::<Job>::or(from, true)
+}
+
+fn prices<'de, D: Deserializer<'de>>(from: D) -> Result<[u32; Good::ALL.len()], D::Error> {
+    By::<Good>::or(from, FIRST_PRICE)
 }
 
 impl StateHash for Plot {

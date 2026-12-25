@@ -5,6 +5,8 @@
 //! ([`super::loyalty::Reason::Council`]) and is forgotten little by little. What is not answered in
 //! time is held against the crown by all whom it concerned.
 
+use serde::{Deserialize, Serialize};
+
 pub use super::balance::council::*;
 use super::county::County;
 use super::crown::Border;
@@ -15,7 +17,7 @@ use super::{Good, Town};
 use crate::ecs::{Fnv, StateHash};
 
 /// Something for the crown to decide.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Matter {
     /// Two towns are at odds over the road between them.
     Road([usize; 2]),
@@ -39,7 +41,7 @@ pub enum Matter {
 }
 
 /// What the crown can say to a matter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Answer {
     /// As they ask. Of a road: for the first of the two.
     Yes,
@@ -74,7 +76,7 @@ pub enum CouncilError {
 }
 
 /// A matter before the council.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Brought {
     pub matter: Matter,
     /// The town whose governor or mayor speaks for it, if there is one.
@@ -93,7 +95,8 @@ pub enum Heard {
     Settled(Matter, Answer),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Council {
     waiting: Vec<Brought>,
     /// The day it last sat.
