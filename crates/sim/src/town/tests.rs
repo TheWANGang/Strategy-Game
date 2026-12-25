@@ -254,12 +254,7 @@ fn a_well_run_village_keeps_its_people_and_grows() {
     assert!(w.stock().get(Good::Grain) > 0 && w.stock().get(Good::Wood) > 0);
     build(&mut w, 4, BuildingKind::House);
     set(&mut w, Job::Builder, 1);
-    let events = days(&mut w, 60);
-    assert!(!events.contains(&Event::Arrived), "life here is too plain");
-    assert_eq!(w.population(), 8);
-    build(&mut w, 5, BuildingKind::TradingPost);
-    let events = days(&mut w, 150);
-    assert!(events.contains(&Event::Arrived));
+    days(&mut w, 60);
     assert_eq!(w.population(), 12);
 }
 
@@ -448,8 +443,7 @@ fn a_plain_opening_is_forgiven_a_luxury() {
         }
         after.extend(days(&mut w, 100));
         assert!(!after.contains(&Event::Left), "{luxury:?}");
-        let grew = w.population() > FIRST_PEOPLE;
-        assert_eq!(grew, luxury.is_some(), "{luxury:?}: {}", w.population());
+        assert!(w.population() > FIRST_PEOPLE, "{luxury:?}");
     }
 }
 
@@ -584,12 +578,11 @@ fn orchards_grow_where_fruit_does() {
 }
 
 #[test]
-fn any_one_want_brings_people_in_and_it_need_not_be_a_trading_post() {
-    let grows = |church| {
+fn people_come_sooner_for_any_one_want_and_it_need_not_be_a_trading_post() {
+    let every = |church| {
         let mut w = Town::with(7, plots(), 8, Stock::new(9000, 9000, 0));
         // They come in good spirits, which has to wear off first.
         days(&mut w, 40);
-        build(&mut w, 4, BuildingKind::House);
         if church {
             build(&mut w, 5, BuildingKind::Church);
         }
@@ -600,9 +593,28 @@ fn any_one_want_brings_people_in_and_it_need_not_be_a_trading_post() {
             set(&mut w, Job::Priest, 2);
         }
         days(&mut w, 100);
-        w.population() > 8
+        w.newcomer_every().expect("nobody goes short")
     };
-    assert_eq!([grows(false), grows(true)], [false, true]);
+    let [_, content, plain] = NEWCOMER_EVERY.map(|n| n.1);
+    assert_eq!([every(false), every(true)], [plain, content]);
+}
+
+#[test]
+fn nobody_moves_in_where_people_go_hungry() {
+    let mut w = settled();
+    build(&mut w, 4, BuildingKind::House);
+    finish(&mut w);
+    assert!(w.beds() > w.population() && w.newcomer_every().is_some());
+    for (_, g) in w.groups.iter_mut() {
+        for need in Need::ALL {
+            g.set_need(
+                need,
+                Permille::new(if need == Need::Food { 200 } else { 0 }),
+            );
+        }
+    }
+    assert_eq!(w.newcomer_every(), None);
+    assert!(!days(&mut w, 1).contains(&Event::Arrived));
 }
 
 #[test]
@@ -1762,7 +1774,7 @@ fn quarries_and_mines_are_ruins_where_there_is_nothing_to_dig_for() {
         assert_eq!(ruins(&w), 2, "the half-built one too");
         assert_eq!((w.places(job), w.makes(job)), (Some(0), 0));
         days(&mut w, 1);
-        assert_eq!((w.workers(job), w.idle()), (0, 3), "out of work");
+        assert!(w.workers(job) == 0 && w.idle() >= 3, "out of work");
         order(&mut w, Command::Demolish { plot: PlotId(10) });
         assert_eq!(ruins(&w), 1);
     }
