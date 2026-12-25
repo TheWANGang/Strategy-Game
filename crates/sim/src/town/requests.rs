@@ -7,26 +7,10 @@
 //! arrives. A keeper asks too, for what their town cannot make or is short of, as long as it is
 //! needed ([`super::keeper`]).
 
+pub use super::balance::requests::*;
 use super::county::County;
 use super::hall::{Duty, Hall, Matter};
-use super::market::COIN;
 use super::{BuildingKind, Good, Stage, Town};
-
-/// The most of one good that a village can ask for at a time.
-pub const MOST_ASKED: u32 = 500;
-/// What a village pays for each on top of what the good costs, here or where it comes from.
-pub const EXTRA: u32 = COIN / 2;
-/// A neighbour thinks about what to ask for once in so many days, the first time after
-/// [`FIRST_ASKS`].
-const ASKS_EVERY: u64 = 30;
-const FIRST_ASKS: u64 = 10;
-/// The least and the most of a good that a neighbour asks for, and for how many goods at once.
-const NEIGHBOUR_ASKS: (u32, u32) = (10, 60);
-const GOODS_AT_ONCE: usize = 2;
-/// It is short of a good with less than one part in so many of what there should be.
-const SHORT: u32 = 3;
-/// It offers no more than one part in so many of its treasury for a good.
-const OFFERS: u32 = 8;
 
 /// What a village asks for. There is at most one for each good in each village.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

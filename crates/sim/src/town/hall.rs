@@ -12,25 +12,13 @@
 //! People are still counted in groups. A keeper is one of them who also has a name: they keep
 //! their job, their purse and their place in their group.
 
+pub use super::balance::hall::*;
 use super::decrees::Decree;
 use super::{Building, BuildingKind, Class, Command, CommandError, Event, Good, Job, PlotId, Town};
 use crate::ecs::{Entity, Fnv, Permille, StateHash};
 
-/// How many come forward at a time.
-pub const CANDIDATES: usize = 3;
 /// How many names there are. The presentation has the names themselves.
 pub const NAMES: u32 = 32;
-/// Others come forward after so many days in which nobody was chosen.
-pub const WAITS_DAYS: u64 = 30;
-/// Days between saying what is to be done and doing it.
-pub const NOTICE_DAYS: u64 = 4;
-/// Days a keeper rests from a page after doing something on it, and once it has a room.
-pub const RESTS_DAYS: u64 = 5;
-pub const RESTS_DAYS_IN_ROOM: u64 = 2;
-/// Days a page has to be kept for the hall to have grown a room for it.
-pub const ROOM_DAYS: u32 = 90;
-/// For how long a keeper leaves alone what the player has struck out or set by hand.
-pub const LET_BE_DAYS: u64 = 60;
 
 /// A page of the ledger that can be handed over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -110,12 +98,6 @@ pub enum Aim {
 impl Aim {
     pub const ALL: [Self; 4] = [Self::People, Self::Goods, Self::Money, Self::Happiness];
 }
-
-/// Of so many candidates in a thousand the first trait is that of their job.
-const TAKES_AFTER_JOB: Permille = Permille::new(700);
-
-/// Whoever has looked after a page for so many days leaves a pupil behind: three years.
-pub const TAUGHT_DAYS: u64 = 3 * super::YEAR_DAYS;
 
 /// Somebody with a name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -4,6 +4,8 @@
 //! Each of these looks at the village and returns at most one order, which can be carried out as
 //! things are, with the reason for it.
 
+#[allow(clippy::wildcard_imports)]
+use super::balance::keeper::*;
 use super::county::County;
 use super::decrees::Decree;
 use super::hall::{Aim, Duty, Hall, Order, Person, Trait, Why};
@@ -14,41 +16,6 @@ use super::{
     SEATS, Stage, Town,
 };
 use crate::ecs::Permille;
-
-/// Days' worth of food and firewood that most keepers want in store.
-const PUTS_BY_DAYS: u32 = 30;
-/// Days' worth of food that is enough to ask more people in.
-const FED_DAYS: u32 = 15;
-/// What is missing from the store should be there in so many days.
-const FILLS_IN_DAYS: u32 = 30;
-/// Hunters are taken off when the game would be gone within so many days.
-const GAME_DAYS: u32 = 120;
-/// A need that is met for fewer than this is worth building for.
-const LACKING: Permille = Permille::new(700);
-/// The same, if the player wants people to be happy.
-const CONTENT_WITH: Permille = Permille::new(950);
-/// What is not wanted more than this is not built.
-const LEAST_WANTED: u32 = 20;
-/// How many people there should be for each animal farm.
-const PEOPLE_PER_HERD: u32 = 12;
-/// With more posts than this that nobody takes, no more workplaces are built.
-const UNFILLED: u32 = 3;
-/// A treasury with less than so many days of salaries is running low.
-const LOW_DAYS: u32 = 5;
-/// How much more a building is wanted if the player has asked for what it is good for.
-const ASKED: u32 = 35;
-/// How much what is decreed is wanted: more than what people would only like, and less than what
-/// the player asks of one town.
-const DECREED: u32 = 75;
-/// The stone a keeper wants in store, and how much is far too much.
-const STONE: (u32, u32) = (80, 400);
-/// The wood a village needs for more than its fires.
-const WOOD_TO_BUILD: u32 = 80;
-/// The least and the most a keeper asks for of a good, and how many goods they ask for at once.
-const ASKS_FOR: (u32, u32) = (10, 120);
-const ASKED_AT_ONCE: usize = 3;
-/// The least and the most a keeper sends at a time.
-const LOAD: (u32, u32) = (10, 50);
 
 /// Work that people can do without for a while, the least needed first.
 const CAN_WAIT: [Job; 8] = [

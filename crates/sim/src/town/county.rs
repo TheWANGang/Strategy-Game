@@ -12,14 +12,12 @@
 //! found another, joined to it by a road ([`County::found`]). A merchant comes along, who then
 //! trades between all of them ([`super::merchants`]).
 
+pub use super::balance::county::*;
 use super::decrees::{Decree, Standing};
 use super::merchants::{Deal, Merchant};
 use super::requests::Request;
-use super::{BuildingKind, FIRST_PEOPLE, FIRST_STOCK, Good, Plot, Resources, Stock, Town};
+use super::{BuildingKind, FIRST_PEOPLE, Good, Plot, Resources, Stock, Town};
 use crate::ecs::{Fnv, StateHash};
-
-/// How far goods get along a road in a day, in metres.
-pub const METRES_A_DAY: u32 = 200;
 
 /// Goods on their way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,13 +48,6 @@ pub enum SendError {
     /// The neighbour has too little money.
     CannotPay,
 }
-
-/// What it takes to found a village: what a village starts with that nobody can live without.
-/// All of it goes along to the new one.
-pub const FOUNDING_GOODS: [(Good, u32); 2] = [
-    (Good::Grain, FIRST_STOCK.get(Good::Grain)),
-    (Good::Wood, FIRST_STOCK.get(Good::Wood)),
-];
 
 /// Why no village can be founded from another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

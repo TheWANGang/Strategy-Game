@@ -228,7 +228,8 @@ impl TownPlay {
         let asks = if self.settings {
             self.settings_card(ctx, pen, look)
         } else {
-            if !self.desk.away {
+            // The report says the same.
+            if !self.desk.away && !self.shows_report() {
                 self.slips(ctx, pen, &notes);
             }
             ledger::Asks::default()
@@ -240,6 +241,7 @@ impl TownPlay {
             self.building_card(ctx, pen);
         }
         self.settlers_card(ctx, pen);
+        self.report_card(ctx, pen);
         self.ambitions(ctx, pen);
         asks
     }
@@ -461,9 +463,12 @@ impl TownPlay {
         let screen = ctx.content_rect();
         let (side, step) = (32.0 * k, 38.0 * k);
         let has_cards = self.shows_ambitions() || self.table.is_some();
-        let buttons = SPEEDS.len() + 3 + usize::from(has_cards);
+        let speeds = self.speeds();
+        // Starting and ending turns takes a wide one, last from the left.
+        let turn = if self.is_by_turns() { 112.0 * k } else { 0.0 };
+        let buttons = speeds.len() + 3 + usize::from(has_cards);
         // Wide enough for any time of year, or the buttons would move.
-        let size = vec2(196.0 * k + buttons as f32 * step + 10.0 * k, 70.0 * k);
+        let size = vec2(196.0 * k + buttons as f32 * step + turn + 10.0 * k, 70.0 * k);
         let day = self.today();
         fixed(ctx, "clock", Align2::RIGHT_TOP, screen.right_top(), size, |ui, rect| {
             let painter = ui.painter().clone();
@@ -472,8 +477,14 @@ impl TownPlay {
             pen.surface(&painter, inside, Stuff::Paper);
             let y = rect.top() + 32.0 * k;
             let said = pen.text(&painter, pos2(rect.left() + 22.0 * k, y), Align2::LEFT_CENTER, time_of_year(day), Face::Title, 21.0, p.ink);
-            ui.interact(said, ui.scope_id().with("day"), Sense::hover()).on_hover_text(format!("Day {}. A season has {SEASON_DAYS} days", day + 1));
-            let first = rect.right() - 10.0 * k - buttons as f32 * step + side / 2.0;
+            if ui.interact(said, ui.scope_id().with("day"), Sense::click()).on_hover_text(self.day_hint()).clicked() {
+                self.turn_report();
+            }
+            let first = rect.right() - 10.0 * k - turn - buttons as f32 * step + side / 2.0;
+            if turn > 0.0 {
+                let size = vec2(turn, side);
+                self.turn_button(ui, pen, Rect::from_min_size(pos2(rect.right() - 10.0 * k - turn, y - side / 2.0), size));
+            }
             let button = |n: usize, on: bool, hint: &str| {
                 let at = Rect::from_center_size(pos2(first + n as f32 * step, y), Vec2::splat(side));
                 let response = ui.interact(at, ui.scope_id().with(("button", n)), Sense::click()).on_hover_text(hint);
@@ -481,21 +492,21 @@ impl TownPlay {
                 painter.rect(at, 2.0 * k, fill, Stroke::new(pen.pixel(), p.button_edge), egui::StrokeKind::Inside);
                 (at, if on { p.chosen.text } else { p.ink }, response.clicked())
             };
-            let (at, ink, clicked) = button(0, self.paused, "Pause, or go on (Space)");
+            let (at, ink, clicked) = button(0, !self.is_running(), "Pause, or go on (Space)");
             for x in [-4.5, 4.5] {
                 painter.rect_filled(Rect::from_center_size(at.center() + vec2(x * k, 0.0), vec2(4.0, 14.0) * k), 0.0, ink);
             }
             if clicked {
-                self.paused = !self.paused;
+                self.pause_or_go_on();
             }
-            for (n, speed) in SPEEDS.into_iter().enumerate() {
-                let (at, ink, clicked) = button(n + 1, !self.paused && self.speed == n, &format!("Speed ({})", n + 1));
+            for (n, speed) in speeds.iter().enumerate() {
+                let (at, ink, clicked) = button(n + 1, self.is_running() && self.speed == n, &format!("Speed ({})", n + 1));
                 pen.text(&painter, at.center(), Align2::CENTER_CENTER, format!("{speed:.0}×"), Face::Bold, 15.5, ink);
                 if clicked {
-                    (self.speed, self.paused) = (n, false);
+                    self.go_on(n);
                 }
             }
-            let mut n = SPEEDS.len() + 1;
+            let mut n = speeds.len() + 1;
             let mut pressed = |on: bool, icon: Icon, hint: &str| {
                 let (at, _, clicked) = button(n, on, hint);
                 pen.icon(&painter, at.shrink(3.0 * k), icon);
@@ -1001,8 +1012,8 @@ pub(super) fn is_phone(ctx: &Context) -> bool {
 
 /// How far down the banners hang: from the top, or from under the clock.
 fn drop(ctx: &Context, k: f32) -> f32 {
-    // The clock with all its buttons.
-    let clock = 472.0;
+    // The clock with all its buttons, those of turns too.
+    let clock = 622.0;
     let room = ctx.content_rect().width() / k - PANEL - clock;
     if room < 2.0 * BANNER + 76.0 { 74.0 } else { 0.0 }
 }
