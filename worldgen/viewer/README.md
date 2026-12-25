@@ -31,6 +31,17 @@ second at most; View > Frame cap has 60 too, which spares the battery on a faste
 - View > Railways (or `RAILWAYS=1`): lines between the settlements with trains running on
   them, off by default
   ([ADR 0035](../../docs/adr/presentation/0035-railways-as-a-drawn-layer.md)).
+- "Build railways" in the World panel (or `VIEWER_RAIL=1` natively, `?rail=1` in the
+  browser): a builder of its own. No lines are generated. Place a station (small, medium
+  passenger, medium cargo, medium hybrid, large passenger, large cargo). The ghost shows
+  the heading; [ and ] or the Rotate buttons turn it, before placement and on a selected
+  station. Stations draw as soon as they are placed. Each station has a connection at
+  both ends of its track. While laying track, a ghost shows the
+  line, viaducts, embankments and cuttings; the ghost turns red if the curve is too tight
+  or the climb is too steep for the distance. Lay track by clicking two station ends
+  (the surveyor routes and levels it) or by adding spline handles, then drag handles, and
+  set a stretch to earth, bridge or tunnel. Right-click undoes the last track point.
+  Copy or save the network as JSON.
 - View > People (or `CITIZENS=1`; off by default): roads between the villages, travellers on
   them, villagers about their errands, and passengers where
   railways run ([ADR 0037](../../docs/adr/presentation/0037-people-one-look-many-movers.md)).
