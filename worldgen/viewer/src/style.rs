@@ -133,6 +133,11 @@ pub const fn suit(s: Suit) -> Cloth {
     }
 }
 
+/// The cards look the same in every look: paper, and lettering in ink and paler ink.
+pub const PAPER: Cloth = cloth(0xfffaf0, 0x2a2436);
+pub const PALE_INK: Color32 = rgb(0x5c5048);
+pub const GILT: Cloth = cloth(0xe0b54a, 0x2a2436);
+
 /// A pale tint under lettering of the same dye.
 const fn tinted(tab: u32, band: u32, dye: u32) -> Dye {
     Dye { tab: cloth(tab, dye), band: cloth(band, dye), edge: rgb(dye) }
@@ -438,8 +443,21 @@ fn icon_sheet() -> (Vec<&'static str>, egui::ColorImage) {
     (icons.into_iter().map(|i| i.0).collect(), image)
 }
 
+/// How many pictures `tools/gen_ambitions.py` puts under each other: one per ambition, and a hand.
+const PICTURES: usize = sim::ambition::Ambition::ALL.len() + 1;
+
+fn pictures() -> egui::ColorImage {
+    let mut read = png::Decoder::new(std::io::Cursor::new(include_bytes!("../art/ui/ambitions.png")));
+    read.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut read = read.read_info().expect("ambitions.png");
+    let mut bytes = vec![0; read.output_buffer_size().expect("not too large")];
+    let info = read.next_frame(&mut bytes).expect("ambitions.png");
+    egui::ColorImage::from_rgba_unmultiplied([info.width as usize, info.height as usize], &bytes)
+}
+
 /// The interface's style, made ready for one egui context.
 pub struct Style {
+    pictures: egui::TextureHandle,
     icons: egui::TextureHandle,
     count: usize,
 }
@@ -448,7 +466,8 @@ impl Style {
     pub fn new(ctx: &egui::Context, look: Look) -> Self {
         ctx.set_fonts(fonts());
         let (names, sheet) = icon_sheet();
-        let style = Self { icons: ctx.load_texture("icons", sheet, egui::TextureOptions::NEAREST), count: names.len() };
+        let pictures = ctx.load_texture("ambitions", pictures(), egui::TextureOptions::NEAREST);
+        let style = Self { pictures, icons: ctx.load_texture("icons", sheet, egui::TextureOptions::NEAREST), count: names.len() };
         style.wear(ctx, look);
         style
     }
@@ -467,7 +486,7 @@ impl Style {
     }
 
     pub fn pen(&self, look: Look, scale: f32) -> Pen {
-        Pen { p: look.palette(), k: scale, icons: self.icons.id(), count: self.count }
+        Pen { p: look.palette(), k: scale, icons: self.icons.id(), count: self.count, pictures: self.pictures.id() }
     }
 }
 
@@ -479,6 +498,15 @@ pub struct Pen {
     pub k: f32,
     icons: egui::TextureId,
     count: usize,
+    pictures: egui::TextureId,
+}
+
+fn quad(painter: &egui::Painter, texture: egui::TextureId, corners: [Pos2; 4], uv: Rect) {
+    let mut mesh = egui::Mesh::with_texture(texture);
+    let from = [uv.left_top(), uv.right_top(), uv.right_bottom(), uv.left_bottom()];
+    mesh.vertices.extend(corners.into_iter().zip(from).map(|(pos, uv)| egui::epaint::Vertex { pos, uv, color: Color32::WHITE }));
+    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    painter.add(mesh);
 }
 
 /// The room beside what is on a page.
@@ -486,6 +514,11 @@ pub const LEFT: f32 = 34.0;
 pub const RIGHT: f32 = 30.0;
 
 impl Pen {
+    /// The same pen at another scale.
+    pub fn at(self, k: f32) -> Self {
+        Self { k, ..self }
+    }
+
     pub fn font(&self, face: Face, size: f32) -> FontId {
         // Halves, so that there are not too many sizes to keep glyphs for.
         FontId::new((size * self.k * 2.0).round() / 2.0, face.family())
@@ -504,6 +537,18 @@ impl Pen {
         let (n, of) = (icon as usize as f32, self.count as f32);
         let uv = Rect::from_min_max(pos2(n / of, 0.0), pos2((n + 1.0) / of, 1.0));
         painter.image(self.icons, at, uv, Color32::WHITE);
+    }
+
+    /// An icon between four corners, clockwise from the top left.
+    pub fn icon_on(&self, painter: &egui::Painter, corners: [Pos2; 4], icon: Icon) {
+        let (n, of) = (icon as usize as f32, self.count as f32);
+        quad(painter, self.icons, corners, Rect::from_min_max(pos2(n / of, 0.0), pos2((n + 1.0) / of, 1.0)));
+    }
+
+    /// The picture of an ambition, or the hand if there is none.
+    pub fn picture_on(&self, painter: &egui::Painter, corners: [Pos2; 4], of: Option<sim::ambition::Ambition>) {
+        let (n, all) = (of.map_or(PICTURES - 1, |a| a as usize) as f32, PICTURES as f32);
+        quad(painter, self.pictures, corners, Rect::from_min_max(pos2(0.0, n / all), pos2(1.0, (n + 1.0) / all)));
     }
 
     /// A row of a page, `height` high, with a rule under it.
@@ -922,6 +967,8 @@ mod tests {
                 pairs.push((name.into(), c));
             }
             pairs.extend(Suit::ALL.map(|s| (format!("{s:?}"), suit(s))));
+            pairs.extend(Suit::ALL.map(|s| (format!("{s:?} on paper"), Cloth { fill: PAPER.fill, text: suit(s).fill })));
+            pairs.extend([("paper".into(), PAPER), ("gilt".into(), GILT), ("pale ink".into(), Cloth { fill: PAPER.fill, text: PALE_INK })]);
             for part in [Part::People, Part::Goods, Part::Work, Part::Building, Part::Merchants, Part::Chronicle] {
                 pairs.push((format!("{part:?} tab"), p.dye(part).tab));
                 pairs.push((format!("{part:?} band"), p.dye(part).band));
