@@ -4,7 +4,7 @@
 //! goes by this network too, so that it never shows a way that no boat finds.
 //!
 //! The way over it ([`Waters::lane`]) keeps to the coast, as the boats of this age do (ADR 0020, 0045).
-//! Nothing in the rules goes by it yet.
+//! Boats carry goods along it from dock to dock (`sim::town::lanes`).
 //!
 //! From `waters.rs` of the canals branch, without the canals.
 
@@ -41,7 +41,6 @@ pub struct Place {
 
 /// The way from one place to another.
 #[derive(Clone, Debug, PartialEq)]
-#[allow(dead_code)] // For harbours, which there are none of yet.
 pub struct Lane {
     pub line: Vec<DVec2>,
     pub metres: f64,
@@ -240,7 +239,6 @@ impl Waters {
 
     /// The way for a boat that wants `room_m` to either side, from the water within `far_m` of one
     /// point to that by another. It keeps to the coast. None if there is none.
-    #[allow(dead_code)] // For harbours, which there are none of yet.
     pub fn lane(&self, [from, to]: [DVec2; 2], far_m: f64, room_m: f32) -> Option<Lane> {
         let (start, goal) = (self.haven_at(from, far_m, room_m)?, self.haven_at(to, far_m, room_m)?);
         if self.places[start as usize].body != self.places[goal as usize].body {

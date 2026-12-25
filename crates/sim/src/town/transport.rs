@@ -1,12 +1,13 @@
-//! How goods get from village to village: by the quickest way there is, and no more in a day than
-//! the roads on it carry. What does not fit waits in the village that sends it, first come first
-//! served, and goes on the next days.
+//! How goods get from village to village: by the quickest way there is, over roads and
+//! [lanes](super::lanes), and no more in a day than the way carries. What does not fit takes the
+//! next quickest, if that is not much longer. The rest waits in the village that sends it, first
+//! come first served, and goes on the next days.
 //!
 //! Merchants carry their own goods, and never so many that a road could not take them.
 
 use super::Good;
 use super::county::{County, Shipment};
-use super::roads::Road;
+use super::roads::{NO_LONGER_THAN, Road};
 use crate::ecs::Fnv;
 
 /// Nobody looks further ahead than this for when goods would be there (days).
@@ -55,6 +56,16 @@ type Reached = (usize, u32, Option<(usize, usize)>);
 /// The quickest way from one village to another, as the numbers of the roads on it, and how long it
 /// is as metres of track. Of ways that are as quick, always the same one.
 fn quickest(roads: &[Road], from: usize, to: usize) -> Option<(Vec<usize>, u32)> {
+    quickest_by(roads, from, to, Road::is_open)
+}
+
+/// The same, over those roads that `may` be taken.
+fn quickest_by(
+    roads: &[Road],
+    from: usize,
+    to: usize,
+    may: impl Fn(&Road) -> bool,
+) -> Option<(Vec<usize>, u32)> {
     let mut far: Vec<Reached> = vec![(from, 0, None)];
     let mut done: Vec<usize> = Vec::new();
     loop {
@@ -65,7 +76,7 @@ fn quickest(roads: &[Road], from: usize, to: usize) -> Option<(Vec<usize>, u32)>
         }
         done.push(at);
         for (k, r) in roads.iter().enumerate() {
-            let Some(next) = r.other_end(at) else {
+            let Some(next) = r.other_end(at).filter(|_| may(r)) else {
                 continue;
             };
             let there = metres.saturating_add(r.as_track());
@@ -87,25 +98,50 @@ fn quickest(roads: &[Road], from: usize, to: usize) -> Option<(Vec<usize>, u32)>
     Some((way, metres))
 }
 
-/// Lets as much of what waits go as the roads still carry today. Returns what goes. Loads of
-/// which nothing is left stay where they were.
-fn let_go(roads: &mut [Road], waiting: &mut [Load]) -> Vec<Load> {
+/// Finds room for `amount` goods today: on the quickest way, and what is too much for that on the
+/// next, unless that is far longer. Returns how many go by which roads, and how long each way is
+/// as metres of track.
+fn spread(roads: &mut [Road], from: usize, to: usize, amount: u32) -> Vec<(u32, Vec<usize>, u32)> {
+    let mut parts = Vec::new();
+    let Some((_, best)) = quickest(roads, from, to).filter(|_| from != to) else {
+        return parts;
+    };
+    let mut left = amount;
+    while left > 0 {
+        let way = quickest_by(roads, from, to, |r| r.is_open() && r.room() > 0);
+        let Some((way, metres)) = way else { break };
+        if metres > best.saturating_mul(NO_LONGER_THAN) {
+            break;
+        }
+        let room = way.iter().map(|k| roads[*k].room()).min().unwrap_or(0);
+        let n = room.min(left);
+        if n == 0 {
+            break;
+        }
+        for k in &way {
+            roads[*k].used += n;
+        }
+        left -= n;
+        parts.push((n, way, metres));
+    }
+    parts
+}
+
+/// Lets as much of what waits go as the roads still carry today. Returns what goes, by which roads
+/// and how far. Loads of which nothing is left stay where they were.
+fn let_go(roads: &mut [Road], waiting: &mut [Load]) -> Vec<(Load, Vec<usize>, u32)> {
     let mut gone = Vec::new();
     for load in waiting.iter_mut() {
-        let way = quickest(roads, load.from, load.to).filter(|_| load.amount > 0);
-        let Some((way, _)) = way else {
-            continue;
-        };
-        let room = way.iter().map(|k| roads[*k].room()).min().unwrap_or(0);
-        let part = load.split(room);
-        if part.amount > 0 {
-            for k in &way {
-                roads[*k].used += part.amount;
-            }
-            gone.push(part);
+        for (n, way, metres) in spread(roads, load.from, load.to, load.amount) {
+            gone.push((load.split(n), way, metres));
         }
     }
     gone
+}
+
+const fn days_over(metres: u32) -> u32 {
+    let days = metres.div_ceil(super::county::METRES_A_DAY);
+    if days == 0 { 1 } else { days }
 }
 
 impl County {
@@ -123,6 +159,12 @@ impl County {
         Some((towns, metres))
     }
 
+    /// The roads and lanes on that way, by their numbers in [`County::roads`].
+    #[must_use]
+    pub fn way_by(&self, from: usize, to: usize) -> Option<Vec<usize>> {
+        quickest(&self.roads, from, to).map(|w| w.0)
+    }
+
     /// How far one village is from another by what the way takes, as metres of track.
     #[must_use]
     pub fn away(&self, from: usize, to: usize) -> Option<u32> {
@@ -132,28 +174,33 @@ impl County {
     /// Days that goods are on their way from one village to another, once they have left.
     #[must_use]
     pub fn days(&self, from: usize, to: usize) -> Option<u32> {
-        let metres = self.away(from, to)?;
-        Some(metres.div_ceil(super::county::METRES_A_DAY).max(1))
+        self.away(from, to).map(days_over)
     }
 
     /// How much can go from one village to another in a day, if nothing else is on the roads.
     #[must_use]
     pub fn carries(&self, from: usize, to: usize) -> Option<u32> {
-        let (way, _) = quickest(&self.roads, from, to)?;
-        way.iter().map(|k| self.roads[*k].carries()).min()
+        let mut roads = self.roads.clone();
+        for r in &mut roads {
+            r.used = 0;
+        }
+        self.away(from, to)?;
+        let parts = spread(&mut roads, from, to, u32::MAX);
+        Some(parts.iter().map(|p| p.0).sum())
     }
 
     /// How much more can go from one village to another today.
     pub(super) fn room_today(&self, from: usize, to: usize) -> Option<u32> {
-        let (way, _) = quickest(&self.roads, from, to)?;
-        way.iter().map(|k| self.roads[*k].room()).min()
+        self.away(from, to)?;
+        let parts = spread(&mut self.roads.clone(), from, to, u32::MAX);
+        Some(parts.iter().map(|p| p.0).sum())
     }
 
     /// Days until all of `amount` would be there if it was sent now, with what has to wait.
     /// Nothing if there is no way, or it would take more than a year or so.
     #[must_use]
     pub fn days_for(&self, from: usize, to: usize, amount: u32) -> Option<u32> {
-        let days = self.days(from, to)?;
+        self.away(from, to)?;
         let (mut roads, mut waiting) = (self.roads.clone(), self.waiting.clone());
         waiting.push(Load {
             from,
@@ -162,10 +209,22 @@ impl County {
             amount,
             pays: 0,
         });
+        let mut there = 0;
         for day in 0..LOOKS_AHEAD {
-            let_go(&mut roads, &mut waiting);
-            if waiting.last().is_some_and(|l| l.amount == 0) {
-                return Some(day + days);
+            let was = waiting.last().map_or(0, |l| l.amount);
+            let gone = let_go(&mut roads, &mut waiting);
+            let left = waiting.last().map_or(0, |l| l.amount);
+            // What went of the last is at the end of all that went.
+            let mut n = was - left;
+            for (l, _, metres) in gone.iter().rev() {
+                if n == 0 {
+                    break;
+                }
+                n = n.saturating_sub(l.amount);
+                there = there.max(day + days_over(*metres));
+            }
+            if left == 0 {
+                return Some(there);
             }
             for r in &mut roads {
                 r.used = 0;
@@ -205,8 +264,8 @@ impl County {
     fn load_up(&mut self) {
         let gone = let_go(&mut self.roads, &mut self.waiting);
         self.waiting.retain(|l| l.amount > 0);
-        for l in gone {
-            let days = self.days(l.from, l.to).unwrap_or(1);
+        for (l, way, metres) in gone {
+            let days = days_over(metres);
             self.shipments.push(Shipment {
                 from: l.from,
                 to: l.to,
@@ -215,6 +274,7 @@ impl County {
                 days,
                 left: days,
                 pays: l.pays,
+                way,
             });
         }
     }

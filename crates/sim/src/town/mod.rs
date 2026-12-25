@@ -26,6 +26,7 @@ pub mod fishing;
 pub mod governor;
 pub mod hall;
 mod keeper;
+pub mod lanes;
 pub mod loyalty;
 pub mod market;
 pub mod merchants;

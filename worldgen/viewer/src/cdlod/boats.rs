@@ -19,13 +19,13 @@ use super::ships::ShipInst;
 use crate::world::World;
 
 /// Drawn size over true size, as houses and people have it.
-const SIZE: f64 = 2.0;
+pub(super) const SIZE: f64 = 2.0;
 /// Under sail (m/s, as drawn).
 const SPEED: f64 = 4.6;
 const MOORED_S: f64 = 50.0;
 const FISHING_S: f64 = 95.0;
 /// To hoist the sail or take it in.
-const HOIST_S: f64 = 7.0;
+pub(super) const HOIST_S: f64 = 7.0;
 /// Net shot, in the boat's own metres.
 const NET_M: f64 = 15.0;
 /// Open water on either side of a boat anywhere on its way (m): the shallows are left to the waves.
@@ -39,7 +39,7 @@ const APART_M: f64 = 45.0;
 /// The most boats off one village.
 pub const MOST: usize = 6;
 /// Past this many metres to a dab a boat is not drawn.
-const SEEN_PX_M: f32 = 6.0;
+pub(super) const SEEN_PX_M: f32 = 6.0;
 /// They anchor about this far from the middle of the water they fish (m).
 const MOORED_OFF_M: f64 = 100.0;
 /// The sail's foot is this far ahead of amidships. `BOAT_MAST_X` in art/boats.wgsl.
@@ -124,22 +124,32 @@ struct Boat {
 }
 
 /// What a boat is about at one moment.
-struct Now {
-    at: DVec2,
-    ahead: DVec2,
-    curve: f64,
+pub(super) struct Now {
+    pub at: DVec2,
+    pub ahead: DVec2,
+    pub curve: f64,
     /// Metres sailed since the mooring, and speed for full speed.
-    run: f64,
-    go: f64,
-    hoisted: f64,
+    pub run: f64,
+    pub go: f64,
+    pub hoisted: f64,
     /// Net in the water (its own metres).
-    net: f64,
+    pub net: f64,
     /// How settled those aboard are at the net.
-    hauls: f64,
-    anchored: bool,
+    pub hauls: f64,
+    pub anchored: bool,
 }
 
-fn smooth(t: f64) -> f64 {
+/// A boat as it is drawn, whatever it is about.
+pub(super) struct Rig {
+    pub seed: u32,
+    /// Drawn size over true size.
+    pub size: f64,
+    pub water_y: f64,
+    /// It carries goods and does not fish: whether it has any aboard.
+    pub cargo: Option<bool>,
+}
+
+pub(super) fn smooth(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -179,6 +189,18 @@ impl Boat {
         Now { at, ahead, curve, run: s, go, hoisted, net, hauls, anchored }
     }
 
+    fn rig(&self) -> Rig {
+        Rig { seed: self.seed, size: SIZE, water_y: self.water_y, cargo: None }
+    }
+
+    fn people(&self, crowd: &mut Crowd) {
+        if crowd.sees(self.round.middle, self.round.long.length() + self.round.wide.length()) {
+            self.rig().people(&self.now(crowd.time_s), crowd);
+        }
+    }
+}
+
+impl Rig {
     /// How she lies on the water: rise (m), and rise per metre forward and to starboard.
     fn sway(&self, time_s: f64, n: &Now) -> [f64; 3] {
         let own = share(self.seed, 2) * TAU;
@@ -195,47 +217,42 @@ impl Boat {
         1.35 + (set - 1.35) * smooth(n.hoisted * 1.6)
     }
 
-    fn draw(&self, time_s: f64, px: f32, origin: &FloatingOrigin, out: &mut Vec<ShipInst>) {
-        let n = self.now(time_s);
-        let [rise, pitch, roll] = self.sway(time_s, &n);
+    pub fn draw(&self, n: &Now, time_s: f64, px: f32, origin: &FloatingOrigin, out: &mut Vec<ShipInst>) {
+        let [rise, pitch, roll] = self.sway(time_s, n);
         let local = |y: f64| origin.to_local(DVec3::new(n.at.x, y, n.at.y));
         let l = local(self.water_y + rise);
         let yaw = n.ahead.to_angle() as f32;
         let hull = ShipInst {
             pos_yaw: [l.x, l.y, l.z, yaw],
-            sway: [pitch as f32, roll as f32, SIZE as f32, n.curve as f32],
+            sway: [pitch as f32, roll as f32, self.size as f32, n.curve as f32],
             place: [0.0; 4],
             anchor: [l.x, l.y, l.z, n.go as f32],
-            look: [Kind::Hull as u32, u32::from(n.anchored), self.seed, 0],
+            look: [Kind::Hull as u32, u32::from(n.anchored) | self.cargo.map_or(0, |full| 2 | u32::from(full) << 2), self.seed, 0],
         };
         out.push(hull);
-        let (up, brace) = (n.hoisted as f32, self.brace(&n) as f32);
+        let (up, brace) = (n.hoisted as f32, self.brace(n) as f32);
         out.push(ShipInst { place: [MAST_X, 0.0, 0.0, brace], look: [Kind::Sail as u32, up.to_bits(), self.seed, 0], ..hull });
         // What lies on the water keeps level.
         let w = local(self.water_y);
-        let level = ShipInst { pos_yaw: [w.x, w.y, w.z, yaw], sway: [0.0, 0.0, SIZE as f32, n.curve as f32], ..hull };
+        let level = ShipInst { pos_yaw: [w.x, w.y, w.z, yaw], sway: [0.0, 0.0, self.size as f32, n.curve as f32], ..hull };
         if n.net > 1.5 && px < 1.2 {
             out.push(ShipInst { place: [-0.3, 0.0, 0.0, 0.0], look: [Kind::Net as u32, (n.net as f32).to_bits(), self.seed, 0], ..level });
         }
         if px < 2.5 {
-            let run = (n.run / SIZE) as f32;
+            let run = (n.run / self.size) as f32;
             out.push(ShipInst { place: [0.0, up, 0.0, brace], look: [Kind::Wake as u32, run.to_bits(), self.seed, 0], ..level });
         }
     }
 
-    fn people(&self, crowd: &mut Crowd) {
-        if !crowd.sees(self.round.middle, self.round.long.length() + self.round.wide.length()) {
-            return;
-        }
-        let n = self.now(crowd.time_s);
-        let [rise, pitch, roll] = self.sway(crowd.time_s, &n);
+    pub fn people(&self, n: &Now, crowd: &mut Crowd) {
+        let [rise, pitch, roll] = self.sway(crowd.time_s, n);
         let starboard = n.ahead.perp();
         let mut aboard = |k: u32, x: f64, z: f64, faces: DVec2, act: Act, pace: f64, dress: Dress| {
             // They stand on the floor boards.
-            let y = self.water_y + rise + (0.02 + pitch * x + roll * z) * SIZE;
+            let y = self.water_y + rise + (0.02 + pitch * x + roll * z) * self.size;
             crowd.add(&Citizen {
                 id: mix(self.seed, 40 + k),
-                pos: n.at + (n.ahead * x + starboard * z) * SIZE,
+                pos: n.at + (n.ahead * x + starboard * z) * self.size,
                 ahead: faces,
                 footing: Footing::Floor(y),
                 act,
@@ -340,7 +357,7 @@ impl Boats {
         for b in self.out() {
             let at = b.now(time_s).at;
             if at.distance(DVec2::new(target.x, target.z)) < reach_m + 80.0 {
-                b.draw(time_s, px / SIZE as f32, origin, out);
+                b.rig().draw(&b.now(time_s), time_s, px / SIZE as f32, origin, out);
             }
         }
     }

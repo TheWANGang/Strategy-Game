@@ -83,7 +83,12 @@ fn goods_take_the_quickest_way_and_not_the_shortest() {
     }
     assert_eq!(c.away(0, 1), Some(800));
     assert_eq!(c.way(0, 1), Some((vec![0, 2, 1], 1_600)), "always this one");
-    assert_eq!(c.carries(0, 1), Some(CART_ROAD_CARRIES));
+    let both = 2 * CART_ROAD_CARRIES + TRACK_CARRIES;
+    assert_eq!(
+        c.carries(0, 1),
+        Some(both),
+        "what is too much takes the others"
+    );
     c.join(1, 2, 10);
     assert_eq!(c.way(3, 3), Some((vec![3], 0)));
     c.towns.push(towns(1).towns.remove(0));

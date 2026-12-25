@@ -241,6 +241,16 @@ pub mod roads {
     /// How many goods a track and a cart road carry in a day, both ways together.
     pub const TRACK_CARRIES: u32 = 30;
     pub const CART_ROAD_CARRIES: u32 = 120;
+    /// How many goods a boat takes on a trip, how many times as far it gets in a day as goods on a
+    /// track, how many can sail a lane, and what one takes: wood, and days.
+    pub const BOAT_CARRIES: u32 = 300;
+    pub const BOATS_GO_FURTHER: u32 = 3;
+    pub const MOST_BOATS: u32 = 4;
+    pub const BOAT_WOOD: u32 = 60;
+    pub const BOAT_DAYS: u32 = 6;
+    /// A way is not taken if it is more than so many times as long as the quickest, however full
+    /// that is.
+    pub(in crate::town) const NO_LONGER_THAN: u32 = 2;
     /// How many times as far goods get on a cart road in a day as on a track.
     pub const CARTS_GO_FURTHER: u32 = 2;
     /// What each 100 m of track takes to be made into a cart road.

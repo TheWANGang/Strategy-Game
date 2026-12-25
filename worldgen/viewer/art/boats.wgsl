@@ -37,6 +37,8 @@ const BT_FURLED: u32 = 8u;
 const BT_CORK: u32 = 9u;
 const BT_BUOY: u32 = 10u;
 const BT_FLAG: u32 = 11u;
+const BT_SACK: u32 = 12u;
+const BT_CASE: u32 = 13u;
 
 fn boat_box(kind: u32, variant: u32, px: f32) -> ShipBox {
     let g = vec3<f32>(px * 0.6);
@@ -93,12 +95,25 @@ fn boat_hull_sdf(q: vec3<f32>, variant: u32, px: f32) -> vec2<f32> {
     o = nearer(o, sd_box(q - vec3<f32>(-3.1, -0.15, 1.15), vec3<f32>(0.24, 0.38, max(0.03, px * 0.3))), BT_SPAR);
     // Oars laid along the thwarts to port.
     o = nearer(o, boat_rod(q, vec3<f32>(-1.9, 0.5, -0.62), vec3<f32>(2.5, 0.56, -0.42), max(0.04, px * 0.34)), BT_SPAR);
+    if (variant & 2u) != 0u {
+        // It carries goods (bit 2: there are some): cases aft of the mast, sacks before it.
+        if (variant & 4u) != 0u {
+            let c = vec3<f32>(abs(q.x + 0.9) - 0.42, q.y - 0.42, abs(q.z) - 0.36);
+            o = nearer(o, sd_box(c, vec3<f32>(0.36, 0.42, 0.31)) - 0.02, BT_CASE);
+            o = nearer(o, sd_box(q - vec3<f32>(-0.85, 1.12, 0.06), vec3<f32>(0.36, 0.27, 0.4)) - 0.02, BT_CASE);
+            let s = vec3<f32>(abs(q.x - 1.55) - 0.38, q.y - 0.4, abs(q.z) - 0.33) / vec3<f32>(0.44, 0.46, 0.36);
+            o = nearer(o, (length(s) - 1.0) * 0.34, BT_SACK);
+            let t = (q - vec3<f32>(1.5, 0.98, 0.0)) / vec3<f32>(0.48, 0.32, 0.4);
+            o = nearer(o, (length(t) - 1.0) * 0.3, BT_SACK);
+        }
+        return o;
+    }
     // Two baskets of the catch, and the net in a heap forward.
     let c = vec3<f32>(abs(q.x + 0.75) - 0.31, q.y - 0.3, q.z + 0.12);
     o = nearer(o, max(length(c.xz) - 0.27 - 0.12 * c.y, abs(c.y) - 0.28), BT_BASKET);
     let h = (q - vec3<f32>(1.2, 0.18, 0.1)) / vec3<f32>(0.62, 0.42, 0.55);
     o = nearer(o, (length(h) - 1.0) * 0.4, BT_HEAP);
-    if variant == 1u {
+    if (variant & 1u) != 0u {
         // At anchor: its rope runs down from the bow.
         o = nearer(o, boat_rod(q, vec3<f32>(3.95, 1.0, 0.0), vec3<f32>(6.4, -0.3, 0.2), max(0.03, px * 0.32)), BT_ROPE);
     }
@@ -237,6 +252,12 @@ fn boat_paint(q: vec3<f32>, n: vec3<f32>, part: u32, kind: u32, seed: u32, px: f
                 return Paint(MAT_THATCH, 1.0, 0.0);
             }
             return Paint(MAT_RUSSET, -0.3 + 1.6 * vnoise(vec2<f32>(q.x * 5.0 + q.y * 7.0, q.z * 3.0), 773u), 0.0);
+        }
+        case BT_SACK: { return Paint(MAT_THATCH, 0.35 + 0.5 * vnoise(q.xz * 6.0, 774u), 0.0); }
+        case BT_CASE: {
+            // Slats, and a darker edge between one case and the next.
+            let gap = px < 0.12 && fract(q.y / 0.21) < 0.18;
+            return Paint(MAT_LITTER, select(0.6, -0.7, gap), 0.0);
         }
         case BT_CORK: { return Paint(MAT_THATCH, 0.9, 0.0); }
         case BT_BUOY: { return Paint(select(MAT_LITTER, MAT_BARK, abs(q.y - 0.1) < 0.07), 0.3, 0.0); }

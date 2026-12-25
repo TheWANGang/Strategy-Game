@@ -4,6 +4,8 @@
 
 use eframe::egui::{self, Align2, Button, Pos2, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 
+use sim::town::county::METRES_A_DAY;
+
 use super::reasons::Reason;
 use super::*;
 use super::desk::{is_phone, under_clock};
@@ -1082,18 +1084,24 @@ impl TownPlay {
     /// The roads that leave from here, and what it takes to make each fit for carts.
     fn of_roads(&mut self, ui: &mut Ui, pen: Pen) {
         let here = self.here;
-        let roads: Vec<_> = self.county.roads().iter().filter_map(|r| r.other_end(here).map(|to| (*r, to))).collect();
+        let roads: Vec<_> = self.county.roads().iter().filter_map(|r| r.other_end(here).map(|to| (*r, to)))
+            // The roads first.
+            .collect::<std::collections::VecDeque<_>>().into();
         if roads.is_empty() {
             return;
         }
         let hover = format!("Every road starts as a track, which people walk with goods on their backs. On a cart road goods go by ox cart, {CARTS_GO_FURTHER} times as fast, and {CART_ROAD_CARRIES} of them a day and not {TRACK_CARRIES}. Merchants are faster too, and carry their own");
-        pen.band(ui, "Of roads", Part::Merchants).on_hover_text(hover);
-        let mut improve = None;
+        pen.band(ui, "Of roads and water", Part::Merchants).on_hover_text(hover);
+        let (mut improve, mut build) = (None, None);
         for (road, to) in roads {
             let mut row = pen.row(ui, 50.0);
             let end = row.width();
             row.icon(0.0, Icon::Connection);
-            let days = many(self.county.days(here, to).unwrap_or(0), "day", "days");
+            if road.kind == RoadKind::Lane {
+                build = self.lane(&mut row, pen, road, to).then_some(to).or(build);
+                continue;
+            }
+            let days = many(road.as_track().div_ceil(METRES_A_DAY).max(1), "day", "days");
             let kind = if road.kind == RoadKind::CartRoad { "Cart road" } else { "Track" };
             two_lines(&mut row, pen, format!("To {}, {:.1} km", self.villages[to].name.trim_end_matches(NEIGHBOUR), f64::from(road.metres) / 1000.0), format!("{kind}, {days}, {} a day{}", road.carries(), if road.room() == 0 { ", full today" } else { "" }));
             if road.kind == RoadKind::CartRoad {
@@ -1114,9 +1122,34 @@ impl TownPlay {
             }
         }
         pen.space(ui, 12.0);
+        if let Some(to) = build {
+            self.refusal = self.county.build_boat(here, to).err().map(no_boat);
+        }
         if let Some(to) = improve {
             self.refusal = self.county.improve(here, to).err().map(not_improved);
         }
+    }
+
+    /// The way by water to another village, and the boats on it. True if one more is wanted.
+    fn lane(&self, row: &mut Row, pen: Pen, lane: sim::town::roads::Road, to: usize) -> bool {
+        let end = row.width();
+        let days = many(lane.as_track().div_ceil(METRES_A_DAY).max(1), "day", "days");
+        let boats = match lane.boats {
+            _ if !lane.open => "Needs a dock at both ends".to_string(),
+            0 => format!("No boat yet, {days}"),
+            n => format!("{}, {days}, {} a day{}", many(n, "boat", "boats"), lane.carries(), if lane.room() == 0 { ", full today" } else { "" }),
+        };
+        two_lines(row, pen, format!("By water to {}, {:.1} km", self.villages[to].name.trim_end_matches(NEIGHBOUR), f64::from(lane.metres) / 1000.0), boats);
+        if lane.left > 0 {
+            row.right(end, format!("boat in {}", many(lane.days_left(), "day", "days")), Face::Italic, 17.0, pen.p.dim);
+            return false;
+        }
+        let can = self.county.can_build_boat(self.here, to);
+        let button = Button::new(pen.rich("Build a boat", Face::Text, 18.0));
+        let costs = format!("{BOAT_WOOD} wood. It takes {}", many(BOAT_DAYS, "day", "days"));
+        let b = row.put_if(can.is_ok(), end - 110.0, vec2(110.0, 32.0), button);
+        let b = b.on_hover_text(format!("{costs}. A boat takes {BOAT_CARRIES} goods at a time and has to come back for more, so every one more carries more in a day"));
+        b.on_disabled_hover_text(format!("{costs}. {}", can.err().map(no_boat).unwrap_or_default())).clicked()
     }
 
     fn sending(&mut self, ui: &mut Ui, pen: Pen, others: &[usize]) {
