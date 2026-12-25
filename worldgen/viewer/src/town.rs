@@ -14,6 +14,7 @@ use sim::town::hall::Hall;
 use sim::town::market::{Books, COIN, FAIR_DAYS, MOST_PAY, POCKET, expects};
 use sim::town::merchants::{CARRIES, MERCHANTS_PURSE, Merchant};
 use sim::town::requests::{MOST_ASKED, Request};
+use sim::town::roads::{CARTS_GO_FURTHER, ImproveError, RoadKind};
 use sim::town::yard::{LEAST_LAND, WORKSHOP_COST, WORKSHOP_PLACES, YARD_DAYS, Yard, YardKind};
 use sim::town::{
     ALEHOUSE_SEATS, BEDS, BEER_PER_GRAIN, Building, BuildingKind, CIDER_PER_FRUIT, CRAFTS_PER_LOT, Class, Command, CommandError, Education, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS, Kind,
@@ -560,6 +561,18 @@ impl TownPlay {
         out
     }
 
+    /// The roads that are cart roads or are being made into one: the settlements each joins, and
+    /// what share of it is done.
+    pub fn cart_roads(&self) -> Vec<([usize; 2], f64)> {
+        let made = |r: &sim::town::roads::Road| match r.kind {
+            RoadKind::CartRoad => Some(1.0),
+            RoadKind::Track if r.left > 0 => Some(1.0 - f64::from(r.left) / f64::from(r.metres.max(1))),
+            RoadKind::Track => None,
+        };
+        let of = |r| made(r).map(|share| (r.ends.map(|k| self.villages.get(k).map(|v| v.settlement)), share));
+        self.county.roads().iter().filter_map(of).filter_map(|([a, b], share)| Some(([a?, b?], share))).collect()
+    }
+
     /// How much of its way a load has come, from 0 to 1.
     fn come(&self, s: &Shipment) -> f64 {
         let days = f64::from(s.days - s.left) + f64::from(self.owed.clamp(0.0, 1.0));
@@ -685,6 +698,11 @@ impl TownPlay {
             for d in news.done {
                 let day = self.county.towns[0].tick;
                 self.tell(day, format!("It is done, as you decreed: {}", hall::lower_first(&decrees::decree_name(d))), Tone::Good);
+            }
+            for [a, b] in news.roads {
+                let name = |k: usize| self.villages[k].name.trim_end_matches(NEIGHBOUR);
+                let text = format!("The road from {} to {} is a cart road now. Goods go {CARTS_GO_FURTHER} times as fast", name(a), name(b));
+                self.write(if self.county.is_players(a) { a } else { b }, text, Tone::Good);
             }
             for d in news.delivered {
                 if !self.county.is_players(d.to) {
@@ -1138,6 +1156,15 @@ fn no_room(why: NoRoom) -> String {
         NoRoom::Cramped(plots, fields) => format!("Too cramped: {plots} of the {LEAST_PLOTS} plots and {fields} of the {LEAST_FIELDS} fields it takes"),
         NoRoom::Road => "There is a road in the way".into(),
         NoRoom::Unreached => "No road can get here".into(),
+    }
+}
+
+fn not_improved(why: ImproveError) -> String {
+    match why {
+        ImproveError::NotYours => "It is not your village".into(),
+        ImproveError::NoRoad => "No road goes straight there".into(),
+        ImproveError::Done => "It is one already, or soon will be".into(),
+        ImproveError::NotEnough { good, needs } => format!("It takes {needs} {}", good_name(good).to_lowercase()),
     }
 }
 
@@ -1961,6 +1988,28 @@ mod tests {
         assert_eq!(sent, [(0, 1, Good::Grain, 50)]);
         let text = read_ledger(&mut p);
         assert!(text.contains("On the road") && text.contains("50 grain to Millbrook"), "{text}");
+    }
+
+    #[test]
+    fn a_track_is_made_a_cart_road_from_the_page_of_the_merchants() {
+        let mut p = play_trading();
+        assert!(read_ledger(&mut p).contains("Track, "));
+        assert_eq!(p.cart_roads(), []);
+        let mut stock = Stock::new(640, 480, 160);
+        stock.add(Good::Stone, 100);
+        p.county.towns[0] = Town::with(1, plots_of(&villages().0, |_| 1.0), 16, stock);
+        let mut desk = Desk::new(890.0, 1_800.0);
+        desk.click(&mut p, "Make a cart road", 0.0);
+        let road = *p.county.road(0, 1).expect("a road");
+        assert_eq!((road.kind, road.left), (RoadKind::Track, road.metres));
+        assert!(read_ledger(&mut p).contains("ready in "));
+        assert_eq!(p.cart_roads().len(), 1);
+        p.go_on(0);
+        (0..road.days_to_make()).for_each(|_| p.advance(DAY_S));
+        assert_eq!(p.cart_roads()[0].1, 1.0);
+        let text = read_ledger(&mut p);
+        assert!(text.contains("Cart road, "), "{text}");
+        assert!(p.log.iter().any(|t| t.text.contains("is a cart road now")));
     }
 
     #[test]

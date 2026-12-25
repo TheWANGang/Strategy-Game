@@ -843,7 +843,7 @@ impl Stock {
         self.0[g as usize]
     }
 
-    pub(super) fn add(&mut self, g: Good, n: u32) {
+    pub fn add(&mut self, g: Good, n: u32) {
         let have = &mut self.0[g as usize];
         *have = have.saturating_add(n);
     }

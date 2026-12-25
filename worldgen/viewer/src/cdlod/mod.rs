@@ -19,11 +19,11 @@ mod citizens;
 mod citizens_flock;
 mod citizens_railway;
 mod citizens_roads;
+mod citizens_carts;
 mod citizens_traders;
 mod citizens_village;
 #[cfg_attr(not(feature = "ui"), allow(unused_imports))]
 pub use citizens_village::{Folk, Trade};
-mod citizens_wagons;
 mod citizens_wolves;
 pub mod river_sdf;
 mod neighbour;
@@ -235,6 +235,13 @@ impl Deco {
         }
     }
 
+    /// Says that the paths of the town filed last are a cart road.
+    fn made_for_carts(&mut self) {
+        if let Some([_, row]) = self.towns.last_mut() {
+            row[3] = 1.0;
+        }
+    }
+
     /// Puts the groups from `group0` on under one box; roofs start at `group1`.
     fn close_town(&mut self, group0: usize, group1: usize) {
         let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
@@ -407,6 +414,8 @@ pub struct CdlodRenderer {
     traders: citizens_traders::Traders,
     /// The ways that `traders` knows.
     trade_ways: Vec<Vec<usize>>,
+    /// How many of the roads are cart roads, as the traders know them.
+    cart_roads: usize,
     /// Which of the roads join the villages of the demo, while it is played.
     played_roads: Vec<usize>,
     /// Villages that the demo could found now (`village_place`).
@@ -428,11 +437,8 @@ pub struct CdlodRenderer {
     /// Packs of wolves about the villages, with or without People. Not used in the app yet.
     wolves_on: bool,
     packs: Vec<citizens_wolves::Pack>,
-    /// Ox-drawn wagons on the roads, seen with People on, but not in the game (`roads_on`).
-    wagons_on: bool,
-    rounds: Vec<citizens_wagons::Round>,
-    /// Whether the ground is drawn with the places they turn at.
-    turnings_shown: bool,
+    /// For the headless tools: all roads are cart roads, and carts with goods of every kind are on them.
+    carts_on: bool,
     ships: ships::Ships,
     /// Fishing boats off the villages of the game (`set_boats`).
     boats: boats::Boats,
@@ -712,9 +718,7 @@ impl CdlodRenderer {
                 .collect(),
             wolves_on: std::env::var("WOLVES").is_ok_and(|v| v != "0"),
             packs: Vec::new(),
-            wagons_on: std::env::var("WAGONS").is_ok_and(|v| v != "0"),
-            rounds: Vec::new(),
-            turnings_shown: false,
+            carts_on: std::env::var("CARTS").is_ok_and(|v| v != "0"),
             ships: ships::Ships::default(),
             boats: boats::Boats::default(),
             birds_on: std::env::var("BIRDS").is_ok_and(|v| v != "0"),
@@ -768,6 +772,7 @@ impl CdlodRenderer {
             merchants: Vec::new(),
             traders: citizens_traders::Traders::new(&[], &[], &[]),
             trade_ways: Vec::new(),
+            cart_roads: 0,
             played_roads: Vec::new(),
             offers: Vec::new(),
             trial: None,
@@ -1209,7 +1214,11 @@ impl CdlodRenderer {
             st.lay_to_grass(&self.stock);
         }
         self.packs = if self.wolves_on { citizens_wolves::packs(world, self.scale.cell_m, &segs, &self.settlements) } else { Vec::new() };
-        self.rounds = if self.wagons_on { self.plan_rounds(world, &segs) } else { Vec::new() };
+        if self.carts_on {
+            self.roads.iter_mut().for_each(|r| r.make_cart_road(1.0));
+            let both = self.roads.iter().flat_map(|r| [r.towns, [r.towns[1], r.towns[0]]]);
+            self.goods = both.flat_map(|t| Freight::ALL.map(|freight| Consignment { towns: t.to_vec(), share: 1.0, freight })).collect();
+        }
         self.grow_villages(self.village_density);
         self.settle_villages();
         self.upload_rivers(device, segs);
@@ -1247,20 +1256,16 @@ impl CdlodRenderer {
         self.dump.frames = 0;
     }
 
-    /// Shows or takes away the wagons (`world`: the one loaded).
+    /// How far the work on the roads has come that are made into cart roads: the settlements each
+    /// joins, and what share of it is done.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
-    pub fn set_wagons(&mut self, world: &World, on: bool) {
-        if on && !self.wagons_on {
-            self.rounds = self.plan_rounds(world, &self.river_segs[..self.river_count as usize]);
+    pub fn set_cart_roads(&mut self, made: &[([usize; 2], f64)]) {
+        for (towns, share) in made {
+            let joins = |r: &&mut roads::Road| r.towns == *towns || r.towns == [towns[1], towns[0]];
+            if let Some(r) = self.roads.iter_mut().find(joins) {
+                r.make_cart_road(*share);
+            }
         }
-        self.wagons_on = on;
-    }
-
-    fn plan_rounds(&self, world: &World, rivers: &[RiverSegment]) -> Vec<citizens_wagons::Round> {
-        let t0 = web_time::Instant::now();
-        let rounds = citizens_wagons::rounds(world, self.scale.cell_m, rivers, &self.roads, &self.settlements);
-        log::info!("cdlod wagons: rounds on {} of {} roads in {:.0?}", rounds.len(), self.roads.len(), t0.elapsed());
-        rounds
     }
 
     /// Shows or takes up the railways (`world`: the one loaded).
@@ -1435,7 +1440,7 @@ impl CdlodRenderer {
     }
 
     /// Where a view of a railway (railway.rs `site`), of the `ship`, of birds (`bird-kite`), of the n-th flock or herd
-    /// (`flock3`), of a pack of wolves (`pack0`) or of a wagon (`wagon0`) should look, for the headless tools.
+    /// (`flock3`), of a pack of wolves (`pack0`) or of a cart (`cart0`, with `CARTS=1`) should look, for the headless tools.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn railway_site(&self, tag: &str) -> Option<DVec3> {
         let time_s = self.time_override_s.unwrap_or(0.0) as f64;
@@ -1451,8 +1456,8 @@ impl CdlodRenderer {
                 DVec3::new(at.x, y, at.z)
             });
         }
-        if let Some(n) = tag.strip_prefix("wagon") {
-            let at = citizens_wagons::site(&self.rounds, n.parse().unwrap_or(0), time_s)?;
+        if let Some(n) = tag.strip_prefix("cart") {
+            let at = citizens_carts::site(&self.roads, n.parse().unwrap_or(0), time_s)?;
             let y = self.heights.band(at.x as f32, at.y as f32).map_or(0.0, |(lo, hi)| f64::from(lo + hi) * 0.5 + 2.0);
             return Some(DVec3::new(at.x, y, at.y));
         }
@@ -1848,11 +1853,6 @@ impl CdlodRenderer {
             self.settlements_rev += u32::from(moved);
         }
 
-        // Trees make way for the places wagons turn at.
-        let turnings = roads_on && self.wagons_on;
-        self.settlements_rev += u32::from(turnings != self.turnings_shown);
-        self.turnings_shown = turnings;
-
         // Settlements in view: ground decoration and house instances, in local metres.
         let mut deco = Deco::default();
         let mut houses: Vec<HouseInst> = Vec::new();
@@ -1862,38 +1862,28 @@ impl CdlodRenderer {
         // No less than plants keep away (`clearing` in deco.wgsl).
         let deco_margin = 10.0 + 3.0 * deco_px_m;
         let here = glam::DVec2::new(target_world.x, target_world.z);
-        // Where wagons turn, off the road.
-        for turning in self.rounds.iter().filter(|_| turnings).flat_map(citizens_wagons::Round::turnings) {
-            if turning[0].distance(here) > view_r + 60.0 {
-                continue;
-            }
-            let group0 = deco.groups.len();
-            let loc = |p: glam::DVec2| {
-                let l = origin.to_local(DVec3::new(p.x, 0.0, p.y));
-                [l.x, l.z]
-            };
-            let mut group = DecoGroup::new(&deco);
-            for w in turning.windows(2) {
-                group.seg(&mut deco, loc(w[0]), loc(w[1]));
-            }
-            group.close(&mut deco, deco_margin);
-            deco.close_town(group0, deco.groups.len());
-        }
         // The roads are there for the people on them.
         let shown = |k: usize| roads_on || self.played_roads.contains(&k);
         for (_, road) in self.roads.iter().enumerate().filter(|(k, _)| shown(*k)) {
-            let group0 = deco.groups.len();
             let loc = |p: glam::DVec2| {
                 let l = origin.to_local(DVec3::new(p.x, 0.0, p.y));
                 [l.x, l.z]
             };
-            // Longer pieces as the view widens: a bend shorter than a few art pixels is not seen.
-            for stretch in road.worn(here, view_r, (deco_px_m / 3.0) as usize) {
-                let mut group = DecoGroup::new(&deco);
-                for (a, b) in stretch {
-                    group.seg(&mut deco, loc(a), loc(b));
+            let mut group0 = deco.groups.len();
+            for made in [true, false] {
+                // Longer pieces as the view widens: a bend shorter than a few art pixels is not seen.
+                for stretch in road.worn(here, view_r, (deco_px_m / 3.0) as usize, made) {
+                    let mut group = DecoGroup::new(&deco);
+                    for (a, b) in stretch {
+                        group.seg(&mut deco, loc(a), loc(b));
+                    }
+                    group.close(&mut deco, deco_margin);
                 }
-                group.close(&mut deco, deco_margin);
+                if made && group0 < deco.groups.len() {
+                    deco.close_town(group0, deco.groups.len());
+                    deco.made_for_carts();
+                    group0 = deco.groups.len();
+                }
             }
             let k = SIZE_EXAGGERATION / settlement::HOUSE_SCALE as f32;
             for (h, pl) in road.bridges.iter().zip(road.shades()).filter(|(h, _)| h.pos.distance(here) < view_r) {
@@ -2056,18 +2046,19 @@ impl CdlodRenderer {
             let mut ways: Vec<Vec<usize>> = self.goods.iter().map(|g| &g.towns).chain(self.merchants.iter().map(|m| &m.towns)).cloned().collect();
             ways.sort_unstable();
             ways.dedup();
-            if changed || ways != self.trade_ways {
+            let cart_roads = self.roads.iter().filter(|r| r.is_cart_road()).count();
+            if changed || ways != self.trade_ways || cart_roads != self.cart_roads {
                 self.traders = citizens_traders::Traders::new(&self.roads, &self.life, &ways);
                 self.trade_ways = ways;
+                self.cart_roads = cart_roads;
             }
             for life in &self.life {
                 life.people(&mut crowd);
             }
             self.traders.people(&self.goods, &mut crowd);
             self.traders.merchants(&self.merchants, &mut crowd);
-            if roads_on {
+            if roads_on && !self.carts_on {
                 self.traffic.people(&mut crowd);
-                self.rounds.iter().filter(|_| self.wagons_on).for_each(|r| r.wagons(&mut crowd));
             }
             citizens_railway::people(&self.railways, &mut crowd);
         }

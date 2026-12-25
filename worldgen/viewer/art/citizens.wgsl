@@ -287,7 +287,7 @@ fn gambol(id: u32, stride: f32) -> f32 {
 // hard at work), so nobody snaps from one pose to another; `t` is the clock.
 fn citizen_figure(id: u32, act: u32, load: u32, dress: u32, stride: f32, pace: f32, t: f32, tall: f32) -> array<Bone, CITIZEN_BONES> {
     if dress == DRESS_WAGON {
-        return wagon_figure(id, stride, pace, t, tall);
+        return wagon_figure(id, load, stride, pace, t, tall);
     }
     if dress >= DRESS_WOLF {
         return wolf_figure(id, act, dress, stride, pace, t, tall);

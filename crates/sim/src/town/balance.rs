@@ -221,7 +221,7 @@ pub mod requests {
 pub mod county {
     use super::*;
 
-    /// How far goods get along a road in a day, in metres.
+    /// How far goods get along a track in a day, in metres.
     pub const METRES_A_DAY: u32 = 200;
     /// What it takes to found a village: what a village starts with that nobody can live without.
     /// All of it goes along to the new one.
@@ -229,6 +229,18 @@ pub mod county {
         (Good::Grain, FIRST_STOCK.get(Good::Grain)),
         (Good::Wood, FIRST_STOCK.get(Good::Wood)),
     ];
+}
+
+/// Cart roads.
+pub mod roads {
+    use super::*;
+
+    /// How many times as far goods get on a cart road in a day as on a track.
+    pub const CARTS_GO_FURTHER: u32 = 2;
+    /// What each 100 m of track takes to be made into a cart road.
+    pub const CART_ROAD_100_M: [(Good, u32); 2] = [(Good::Wood, 2), (Good::Stone, 3)];
+    /// How many metres of one are made in a day.
+    pub const MADE_A_DAY: u32 = 100;
 }
 
 /// Yards behind houses.
