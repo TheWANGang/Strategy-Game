@@ -31,7 +31,7 @@ sent, so whatever changes about trade changes loyalty too.
 
 Tracks, cart roads and coastal lanes are all ways between two places. Each has a length, a speed and a
 **capacity**: how much it carries in a day. Goods and merchants take the quickest way over all of them,
-changing from cart to boat at a harbour.
+changing from cart to boat at a dock.
 
 ### 2. Capacity is what makes a way better
 
@@ -48,11 +48,14 @@ What a way cannot carry today waits in the town that sends it, and goes on the n
 ADR 0022 says that nothing is in transit. At the scale of towns we keep goods that travel: players see
 them, and wait for them. ADR 0022 stays the model for nations, where there would be too many to follow.
 
-### 4. Harbours open the water
+### 4. Docks open the water
 
-- A **harbour** is a building on a plot by water that boats can use. A lane runs between two harbours
-  whose waters are joined.
-- **The player's harbours own the boats.** A boat costs wood. Merchants may use them, for a fee.
+- A **dock** is a building on a shore by water that boats can use: the sea, a lake, or a river at least 20 m
+  wide. It takes the place of the fishery. **A town without a dock has no boats.**
+- **Fishing is an order.** A dock makes nothing until its boats are sent to a stretch of sea, and the further off
+  that is, the less they bring in. Keepers and neighbours may give the order too.
+- The same docks serve trade. A lane runs between two docks whose waters are joined.
+- **The player's docks own the boats.** A boat costs wood. Merchants may use them, for a fee.
 - **Boats keep to the coast** in this era. Open sea comes with better ships (ADR 0020).
 - Canals belong to a later era and are not part of this.
 
@@ -72,7 +75,7 @@ It trades by the rules of any neighbour. Settlers who cross the sea come later.
   town closer. A town with no way to it at all counts as far, not as near.
 - **Only goods that a town was short of earn thanks.** Otherwise a trickle of anything, or the same grain
   sent to and fro, would buy loyalty for good.
-- **When a town leaves,** it keeps its harbour. Boats go to the player's nearest harbour, and what was sent to
+- **When a town leaves,** it keeps its dock. Boats go to the player's nearest dock, and what was sent to
   the town as supply stops until the player says otherwise.
 
 ### Not decided here: standing routes
@@ -82,7 +85,7 @@ it keepers and decrees should do.
 
 ## Consequences
 
-- **Easier:** roads and harbours become worth building, and where a town lies matters.
+- **Easier:** roads and docks become worth building, and where a town lies matters.
 - **Harder:** a new village can no longer be fed without limit. The start of a game has to be tried out
   again with many simulated openings before this is merged.
 - **sim:** ways form loops, so the way between two towns has to be the quickest and no longer the only one.
@@ -102,6 +105,6 @@ it keepers and decrees should do.
 
 1. How are standing routes set up, and what do keepers and decrees do about them?
 2. Are the capacities right? Does a track that carries 30 a day starve new villages?
-3. Does a harbour need workers, and does a trading post still have to be there too?
+3. Does trade from a dock need workers, and does a trading post still have to be there too?
 4. What do merchants pay for a boat?
 5. How often do generated worlds have good land that no road reaches?
