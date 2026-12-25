@@ -18,6 +18,7 @@ use sim::town::{
 };
 
 mod ledger;
+mod reasons;
 
 use crate::cdlod::settlement::{ParcelState, Purpose, Site};
 use crate::cdlod::{Caravan, Consignment, Folk, Freight, LEAST_FIELDS, LEAST_PLOTS, Lies, NoRoom, PlayedVillage, Trade, VillagePlace};
@@ -301,7 +302,7 @@ impl TownPlay {
     /// The settlement whose neighbouring parcels should be looked at for a new village, once.
     /// Answer with `look_in`.
     pub fn wants_parcels(&self) -> Option<usize> {
-        let asks = self.tool == Some(Tool::Found) && self.search.left.is_none();
+        let asks = self.tool == Some(Tool::Found) && self.search.left.is_none() && self.county.can_found(self.here).is_ok();
         asks.then(|| self.villages[self.looks_from()].settlement)
     }
 
@@ -602,7 +603,7 @@ impl TownPlay {
             Event::Rose { count } => (format!("{count} peasants became townsfolk"), Tone::Good),
             Event::Arrived => ("Somebody moved in".to_string(), Tone::Good),
             Event::Left => ("Somebody left: life here was too hard".to_string(), Tone::Poor),
-            Event::Refused { why, .. } => (refusal(why), Tone::Fair),
+            Event::Refused { why, .. } => (refusal(why, &self.county.towns[village]), Tone::Fair),
         };
         self.write(village, text, tone);
     }
@@ -620,8 +621,8 @@ impl TownPlay {
         // What jobs pay and what is taxed is the same in all villages.
         let everywhere = matches!(c, Command::SetSalary { .. } | Command::SetAutoSalary { .. } | Command::SetSubsidy { .. } | Command::SetTax { .. });
         let ours = (0..self.villages.len()).filter(|k| self.county.is_players(*k) && (everywhere || *k == self.here));
-        let refused = ours.collect::<Vec<_>>().into_iter().find_map(|k| self.county.towns[k].apply(&c).err());
-        self.refusal = refused.map(refusal);
+        let refused = ours.collect::<Vec<_>>().into_iter().find_map(|k| self.county.towns[k].apply(&c).err().map(|why| (k, why)));
+        self.refusal = refused.map(|(k, why)| refusal(why, &self.county.towns[k]));
     }
 
     /// The pointer is over this place on the ground, or not over the world at all.
@@ -851,22 +852,6 @@ impl TownPlay {
         let fruit = || t.has(Resource::Fruit) || t.stock().get(Good::Fruit) > 0 || t.places(Job::CiderMaker) > Some(0);
         k.stage() <= t.stage() && k.needs().is_none_or(|r| t.has(r)) && (k != BuildingKind::CiderPress || fruit())
     }
-
-    /// Why a kind of building could not be built anywhere in this village, apart from its cost.
-    fn cannot_build(&self, kind: BuildingKind) -> Option<String> {
-        let t = self.town();
-        if kind == BuildingKind::Townhouse {
-            return (t.rising() == 0).then(|| refusal(CommandError::NobodyRises));
-        }
-        if t.stage() < kind.stage() {
-            return Some(refusal(CommandError::NotYet(kind.stage())));
-        }
-        if let Some(r) = kind.needs().filter(|r| !t.has(*r)) {
-            return Some(refusal(CommandError::NoResource(r)));
-        }
-        let shore = !kind.by_water() || self.plots().iter().any(|p| p.site.by_water);
-        (!shore).then(|| "No plot in this village is by water".into())
-    }
 }
 
 /// The plots of a village, as the rules know them.
@@ -894,14 +879,18 @@ fn founding_cost() -> String {
 
 /// The names of resources, or nothing if there are none.
 fn resource_names(has: Resources) -> String {
-    let names = Resource::ALL.into_iter().filter(|r| has.has(*r)).map(|r| match r {
+    let names = Resource::ALL.into_iter().filter(|r| has.has(*r)).map(resource_name);
+    names.collect::<Vec<_>>().join(", ")
+}
+
+fn resource_name(r: Resource) -> &'static str {
+    match r {
         Resource::Fish => "fish",
         Resource::Hunt => "hunt",
         Resource::Fruit => "fruit",
         Resource::Stone => "stone",
         Resource::Iron => "iron",
-    });
-    names.collect::<Vec<_>>().join(", ")
+    }
 }
 
 /// Draws a village that could be founded, or could not.
@@ -1266,7 +1255,8 @@ fn need_name(n: Need) -> &'static str {
     }
 }
 
-fn refusal(why: CommandError) -> String {
+fn refusal(why: CommandError, t: &Town) -> String {
+    let takes = |needs, good| format!("That takes {needs} {}, and there is {}", good_name(good).to_lowercase(), t.stock().get(good));
     match why {
         CommandError::UnknownPlot(_) => "Nothing can be built there".into(),
         CommandError::PlotTaken(_) => "Something already stands there".into(),
@@ -1277,7 +1267,7 @@ fn refusal(why: CommandError) -> String {
         CommandError::NoResource(Resource::Fruit) => "Fruit trees do not do well here: only parcels with warm summers have them".into(),
         CommandError::NoResource(Resource::Stone) => "There is no stone here: only parcels with hills have it".into(),
         CommandError::NoResource(Resource::Iron) => "There is no iron here: only some parcels in the mountains have it".into(),
-        CommandError::NotEnoughStone { needs } => format!("That takes {needs} stone"),
+        CommandError::NotEnoughStone { needs } => takes(needs, Good::Stone),
         CommandError::NotYet(_) => "That takes townsfolk: turn a house into a townhouse first".into(),
         CommandError::NoHouse(_) => "A townhouse is made out of a finished house".into(),
         CommandError::NobodyRises => "No peasant here is happy and can read, to live in it. Churches and schoolhouses teach".into(),
@@ -1289,7 +1279,7 @@ fn refusal(why: CommandError) -> String {
         CommandError::NoPlaces { job, places } => {
             format!("There are only {places} places for {}", job_name(job).to_lowercase())
         }
-        CommandError::NotEnoughWood { needs } => format!("That takes {needs} wood"),
+        CommandError::NotEnoughWood { needs } => takes(needs, Good::Wood),
         CommandError::NoFieldLeft => "There is no field left for another farm".into(),
     }
 }
@@ -1507,7 +1497,10 @@ mod tests {
         desk.click(&mut p, "House", 0.0);
         assert_eq!(p.tool, None, "a second click puts it away");
         desk.click(&mut p, "Brewery", 0.0);
-        assert_eq!(p.tool, None, "that takes townsfolk");
+        let card = desk.frame(&mut p, Vec::new());
+        assert!(card.iter().any(|t| t.0 == "It takes townsfolk, and you have none yet."), "{card:?}");
+        desk.click(&mut p, "Click here or press Esc to put the order away", 0.0);
+        assert_eq!(p.tool, None);
 
         desk.click(&mut p, "Building", 0.0);
         assert!(!p.open, "the tab of the open page folds it away");
@@ -1558,8 +1551,8 @@ mod tests {
         let shut = read_ledger(&mut p);
         assert!(shut.contains("3 peasants are ready to become townsfolk"), "{shut}");
         assert!(!shut.contains("Brewers") && !shut.contains("Smiths"), "{shut}");
-        assert!(p.cannot_build(BuildingKind::Brewery).is_some());
-        assert_eq!(p.cannot_build(BuildingKind::Townhouse), None);
+        assert!(!p.why_not_build(BuildingKind::Brewery).is_empty());
+        assert_eq!(p.why_not_build(BuildingKind::Townhouse), []);
 
         p.tool = Some(Tool::Build(BuildingKind::Townhouse));
         p.point_at(Some(DVec2::new(20.0, 3.0)));
@@ -1640,6 +1633,81 @@ mod tests {
         assert!(salary_hint(Job::Smith, [0; 2]).contains("Townsfolk do it for 2.75 or more, 3.25"));
     }
 
+    /// A reason is given if and only if the rules refuse a building on every plot.
+    #[test]
+    fn there_is_a_reason_whenever_nothing_can_be_built() {
+        let bare = |mut p: TownPlay| {
+            p.county.towns[0] = Town::with(1, plots_of(&villages().0, |_| 1.0), 16, Stock::new(640, 0, 0));
+            p
+        };
+        let full = |mut p: TownPlay| {
+            for x in 1..10 {
+                let kind = if x > 6 { BuildingKind::Farm } else { BuildingKind::House };
+                p.order(Command::Build { plot: PlotId(x), kind });
+            }
+            p
+        };
+        let homeless = |mut p: TownPlay| {
+            for x in 1..10 {
+                p.order(Command::Demolish { plot: PlotId(x) });
+            }
+            p
+        };
+        let (mut refused, mut fine) = (0, 0);
+        for p in [play(), play_hopeful(3), play_busy(), bare(play()), full(play()), full(play_hopeful(3)), homeless(play_hopeful(3)), bare(play_two())] {
+            for kind in BuildingKind::ALL {
+                let can = p.plots().iter().any(|q| p.town().can_build(q.id(), kind).is_ok());
+                let why = p.why_not_build(kind);
+                assert_eq!(can, why.is_empty(), "{kind:?}: {why:?}");
+                assert!(why.iter().all(|r| r.short.len() <= 28 && !r.full.is_empty() && !r.fix.is_empty()), "{why:?}");
+                if can { fine += 1 } else { refused += 1 }
+            }
+            assert_eq!(p.county.can_found(0).is_ok(), p.in_the_way(Tool::Found).is_empty());
+        }
+        assert!(refused > 20 && fine > 20, "{refused} {fine}");
+    }
+
+    #[test]
+    fn the_reason_says_how_much_is_missing_and_what_would_help() {
+        let mut p = play_hopeful(3);
+        p.county.towns[0] = Town::with(1, plots_of(&villages().0, |_| 1.0), 16, Stock::new(640, 45, 0)).with_resources(Resources::default().and(Resource::Stone));
+        let all = |p: &TownPlay, k| p.why_not_build(k).iter().map(|r| format!("{}. {}. {}.", r.short, r.full, r.fix)).collect::<Vec<_>>().join("\n");
+        let church = all(&p, BuildingKind::Church);
+        assert_eq!(church, "Needs 15 more wood. It takes 60 wood and there is 45: 15 more needed. Build a woodcutter's hut to make some.");
+        let townhouse = all(&p, BuildingKind::Townhouse);
+        for what in ["no peasant here can. Build a church", "It takes 4 stone and there is 0: 4 more needed. Build a quarry"] {
+            assert!(townhouse.contains(what), "{what} in {townhouse}");
+        }
+        let kind = Kind { education: Education::Basic, ..Kind::default() };
+        let e = p.county.towns[0].spawn();
+        p.county.towns[0].groups.insert(e, Group::new(kind, 2, Permille::new(600)));
+        let townhouse = all(&p, BuildingKind::Townhouse);
+        assert!(townhouse.contains("2 peasants here can read, but even the happiest are only 60% happy. It takes 75%"), "{townhouse}");
+        assert!(all(&p, BuildingKind::IronMine).starts_with("No iron in this parcel"));
+
+        // Another village has some.
+        let mut p = play_two();
+        p.go_to(1);
+        p.county.towns[1] = Town::with(1, plots_of(&villages().1, |_| 1.0), 8, Stock::new(640, 45, 0));
+        assert!(all(&p, BuildingKind::Church).ends_with("could send it with a trading post."), "{}", all(&p, BuildingKind::Church));
+    }
+
+    /// On a phone nothing can be pointed at: a tap has to do.
+    #[test]
+    fn a_tap_on_a_phone_tells_why() {
+        let mut p = play();
+        p.page = Page::Building;
+        let mut desk = Desk::new(390.0, 844.0);
+        desk.click(&mut p, "Townhouse", 0.0);
+        assert_eq!(p.tool, Some(Tool::Build(BuildingKind::Townhouse)));
+        desk.frame(&mut p, Vec::new());
+        let card = desk.frame(&mut p, Vec::new());
+        let why = card.iter().find(|t| t.0.starts_with("It takes a happy peasant who can read")).unwrap_or_else(|| panic!("{card:?}"));
+        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, desk.size).contains(why.1));
+        desk.click(&mut p, "Tap here to put the order away", 0.0);
+        assert_eq!(p.tool, None);
+    }
+
     /// A picture of the interface in every look, for judging it without a GPU:
     /// `cargo test --profile fast draws_the_ledger -- --ignored`, then see `target/ledger`.
     /// `LEDGER_BACK` names a png to lay behind it.
@@ -1668,7 +1736,27 @@ mod tests {
                         p.settings = page == Page::Chronicle;
                         shoot(&mut p, &format!("{name}-{page:?}.png"), look, size);
                     }
+                    p.settings = false;
+                    p.page = Page::Building;
+                    p.tool = Some(Tool::Build(BuildingKind::Townhouse));
+                    shoot(&mut p, &format!("{name}-why-not.png"), look, size);
+                    shoot(&mut p, &format!("{name}-why-not-phone.png"), look, [390, 844]);
                     if !high_contrast && !dark {
+                        for kind in [BuildingKind::Church, BuildingKind::Schoolhouse, BuildingKind::Fishery] {
+                            p.tool = Some(Tool::Build(kind));
+                            shoot(&mut p, &format!("phone-{kind:?}.png"), look, [390, 844]);
+                        }
+                        p.tool = Some(Tool::Found);
+                        shoot(&mut p, "phone-found.png", look, [390, 844]);
+                        p.tool = Some(Tool::Build(BuildingKind::Townhouse));
+                        shoot(&mut p, "phone-sideways.png", look, [844, 390]);
+                        // As many reasons as there can be at once.
+                        let mut poor = play();
+                        poor.page = Page::Building;
+                        poor.county.towns[0] = Town::with(1, plots_of(&villages().0, |_| 1.0), 9, Stock::new(320, 20, 0));
+                        poor.tool = Some(Tool::Build(BuildingKind::Schoolhouse));
+                        shoot(&mut poor, "phone-most.png", look, [390, 844]);
+                        shoot(&mut poor, "phone-most-sideways.png", look, [844, 390]);
                         (p.page, p.settings) = (Page::Work, false);
                         shoot(&mut p, "small.png", look, [1024, 640]);
                         p.open = false;
@@ -1788,6 +1876,9 @@ mod tests {
         let mut p = play();
         assert_eq!(p.wants_parcels(), None);
         p.tool = Some(Tool::Found);
+        assert_eq!(p.wants_parcels(), None, "all eight would go");
+        let with = |people| Town::with(1, plots_of(&villages().0, |_| 1.0), people, Stock::new(320, 240, 0));
+        p.county.towns[0] = with(9);
         assert_eq!(p.wants_parcels(), Some(0));
         p.look_in(vec![(5, DVec2::ZERO), (6, DVec2::ONE)], vec![(DVec2::new(1_050.0, 0.0), Lies::Well), (DVec2::new(1_950.0, 0.0), Lies::Badly)]);
         assert_eq!(p.wants_parcels(), None, "once is enough");
@@ -1807,10 +1898,11 @@ mod tests {
         p.parcel_done();
         assert_eq!(p.next_parcel().map(|n| n.1.0), Some(5));
         p.point_at(Some(DVec2::new(1_050.0, 0.0)));
+        p.county.towns[0] = with(8);
         p.click();
         assert_eq!(p.chosen_place(), None);
-        assert!(p.refusal.is_some(), "all eight would go");
-        p.county.towns[0] = Town::with(1, plots_of(&villages().0, |_| 1.0), 9, Stock::new(320, 240, 0));
+        assert!(p.refusal.is_some(), "somebody has left meanwhile");
+        p.county.towns[0] = with(9);
         p.click();
         assert_eq!(p.chosen_place(), Some(Chosen::Found(0)));
         assert_eq!(p.chosen_place(), None, "founded once");
