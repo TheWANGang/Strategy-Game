@@ -17,7 +17,7 @@ use sim::town::requests::{MOST_ASKED, Request};
 use sim::town::yard::{LEAST_LAND, WORKSHOP_COST, WORKSHOP_PLACES, YARD_DAYS, Yard, YardKind};
 use sim::town::{
     ALEHOUSE_SEATS, BEDS, BEER_PER_GRAIN, Building, BuildingKind, CIDER_PER_FRUIT, CRAFTS_PER_LOT, Class, Command, CommandError, Education, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS, Kind,
-    LEARNING_DAYS, LEAVES_AFTER, Mood, Need, PLEASURE, PUPILS, PlotId, Resource, Resources, SCARCE, SEATS, Stage, Stock, TOWNHOUSE_BEDS, Town,
+    LEARNING_DAYS, LEAVES_AFTER, Mood, Need, PLEASURE, PUPILS, PlotId, Resource, Resources, SCARCE, SEASON_DAYS, SEATS, Stage, Stock, TOWNHOUSE_BEDS, Town,
 };
 
 mod ambitions;
@@ -53,8 +53,6 @@ const LOG_LINES: usize = 60;
 /// How many are kept, of all villages together.
 const LOG_KEPT: usize = 400;
 
-/// How long a season is on the clock. The rules know only days.
-const SEASON_DAYS: u64 = 12;
 const SEASONS: [[&str; 3]; 4] = [["early spring", "spring", "late spring"], ["early summer", "high summer", "late summer"], ["early autumn", "autumn", "late autumn"], ["early winter", "deep winter", "late winter"]];
 
 /// The year a day is in, which season of it, and which day of that, all from 0.

@@ -1060,7 +1060,8 @@ impl TownPlay {
         for g in Good::ALL {
             let most = elsewhere.iter().map(|(k, spare)| (spare[g as usize], *k)).max_by_key(|(n, k)| (*n, std::cmp::Reverse(*k)));
             let most = most.filter(|(n, _)| *n > 0);
-            let asked = self.county.request(self.here, g).map_or(0, |r| r.amount);
+            let request = self.county.request(self.here, g);
+            let asked = request.map_or(0, |r| r.amount);
             if most.is_none() && asked == 0 && !known.contains(&g) {
                 continue;
             }
@@ -1074,6 +1075,7 @@ impl TownPlay {
                 Some((n, k)) => format!("{n} to spare in {}", self.villages[k].name.trim_end_matches(NEIGHBOUR)),
                 None => "nobody has any to spare".into(),
             };
+            let under = if request.is_some_and(|r| r.by_keeper) { format!("{} asked, {under}", self.keepers_name(self.here)) } else { under };
             two_lines(&mut row, pen, what, under);
             let pays = |ui: &mut Ui| {
                 ui.label(format!("{} coins for each, as of today", coins(self.county.would_pay(self.here, g))));

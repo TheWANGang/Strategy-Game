@@ -5,14 +5,22 @@
 //! An experiment for the village demo. It departs from ADR 0021 (Proposed), which has no winner.
 //! Most cards wait for rules that do not exist yet ([`Ambition::waits_for`]).
 
-use crate::ecs::{Entity, Fnv, Rng};
+use crate::ecs::{Entity, Fnv, Permille, Rng};
 use crate::town::county::County;
-use crate::town::{BuildingKind, Good, Town};
+use crate::town::{BuildingKind, Good, Town, YEAR_DAYS};
 
 pub const DEALT: usize = 4;
 pub const KEPT: usize = 2;
 /// The towns it takes for [`Ambition::OldVillage`].
 pub const OLD_VILLAGE_TOWNS: usize = 5;
+/// Of the people of one town, for [`Ambition::LetteredTown`], and how many must live there.
+pub const LETTERED: Permille = Permille::new(900);
+pub const LETTERED_PEOPLE: u32 = 50;
+/// Keepers in a row, for [`Ambition::LongLine`].
+pub const LONG_LINE: u32 = 3;
+/// How many towns must grow in the year of [`Ambition::QuietHand`], and by how much.
+pub const QUIET_TOWNS: usize = 2;
+pub const QUIET_GROWTH: Permille = Permille::new(100);
 /// How many of each card there are, enough for six seats. More are added for more.
 const COPIES: usize = 2;
 
@@ -43,7 +51,7 @@ pub enum Ambition {
     LongLine,
     /// One market has every good there is.
     FullMarket,
-    /// The towns grow for a year in which the player places nothing.
+    /// [`QUIET_TOWNS`] towns grow in a year in which the player places nothing.
     QuietHand,
     /// Half the towns on the map live on goods the player carries.
     OpenRoad,
@@ -87,14 +95,14 @@ impl Ambition {
     #[must_use]
     pub const fn waits_for(self) -> Option<&'static str> {
         match self {
-            Self::OldVillage | Self::FullMarket => None,
-            Self::FullLarder => Some("winters"),
-            // A schoolhouse teaches no more than half of those it serves.
-            Self::LetteredTown => Some("schools that teach more than half a town"),
+            Self::OldVillage
+            | Self::LetteredTown
+            | Self::LongLine
+            | Self::FullMarket
+            | Self::QuietHand => None,
+            Self::FullLarder => Some("winters that are harder than summers"),
             Self::OldWood => Some("forests that can be felled"),
             Self::GreatWork => Some("great buildings"),
-            Self::LongLine => Some("keepers who teach a pupil"),
-            Self::QuietHand => Some("the length of a year"),
             Self::OpenRoad => Some("towns that live on what others carry"),
             Self::SwornRealm => Some("villages that choose whom to follow"),
             Self::FiveLands => Some("roads the player lays"),
@@ -108,16 +116,28 @@ impl Ambition {
         let towns = || realm.towns.iter().filter_map(|k| county.towns.get(*k));
         match self {
             Self::OldVillage => towns().count() >= OLD_VILLAGE_TOWNS && realm.first_stand(county),
+            Self::LetteredTown => towns().any(is_lettered),
+            Self::LongLine => towns().any(|t| t.hall().is_some_and(|h| h.line() >= LONG_LINE)),
             Self::FullMarket => towns().any(sells_everything),
+            Self::QuietHand => realm.grew_in_quiet(county),
             _ => false,
         }
     }
+}
+
+fn is_lettered(t: &Town) -> bool {
+    let people = t.population();
+    people >= LETTERED_PEOPLE && t.educated() >= LETTERED.of(people)
 }
 
 fn sells_everything(t: &Town) -> bool {
     let stock = t.stock();
     t.finished(BuildingKind::TradingPost).next().is_some()
         && Good::ALL.into_iter().all(|g| stock.get(g) > 0)
+}
+
+fn today(county: &County) -> u64 {
+    county.towns.first().map_or(0, |t| t.tick)
 }
 
 /// What a seat holds, as far as its ambitions ask.
@@ -127,6 +147,15 @@ pub struct Realm {
     pub towns: Vec<usize>,
     /// The houses it began with, and the town each is in.
     first_houses: Vec<(usize, Entity)>,
+    quiet: Option<Quiet>,
+}
+
+/// A stretch of days in which the player places nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Quiet {
+    since: u64,
+    /// The towns there were on the first day, and their people.
+    towns: Vec<(usize, u32)>,
 }
 
 impl Realm {
@@ -142,7 +171,35 @@ impl Realm {
         Self {
             towns,
             first_houses,
+            quiet: None,
         }
+    }
+
+    /// In the evening of each day. A year of quiet starts again when the player places something,
+    /// and when it is over.
+    fn note(&mut self, county: &County) {
+        let held = || {
+            self.towns
+                .iter()
+                .filter_map(|k| Some((*k, county.towns.get(*k)?)))
+        };
+        let today = today(county);
+        let placed = held().filter_map(|(_, t)| t.last_placed()).max();
+        let goes_on =
+            |q: &Quiet| placed.is_none_or(|day| day < q.since) && today <= q.since + YEAR_DAYS;
+        if !self.quiet.as_ref().is_some_and(goes_on) {
+            self.quiet = Some(Quiet {
+                since: today,
+                towns: held().map(|(k, t)| (k, t.population())).collect(),
+            });
+        }
+    }
+
+    fn grew_in_quiet(&self, county: &County) -> bool {
+        let Some(q) = &self.quiet else { return false };
+        let now = |k: usize| county.towns.get(k).map_or(0, Town::population);
+        let grown = |(k, was): &&(usize, u32)| now(*k) > was + QUIET_GROWTH.of(*was);
+        today(county) == q.since + YEAR_DAYS && q.towns.iter().filter(grown).count() >= QUIET_TOWNS
     }
 
     /// Whether none of the first houses has been taken down or made into something else.
@@ -304,9 +361,10 @@ impl Ambitions {
     }
 
     /// Looks at what every seat holds in the evening of a day. Returns how often the bell rings.
-    pub fn judge(&mut self, county: &County, realms: &[Realm]) -> usize {
+    pub fn judge(&mut self, county: &County, realms: &mut [Realm]) -> usize {
         let mut done = Vec::new();
-        for (seat, realm) in realms.iter().enumerate() {
+        for (seat, realm) in realms.iter_mut().enumerate() {
+            realm.note(county);
             let open = self
                 .hand(seat)
                 .into_iter()
@@ -412,8 +470,7 @@ fn shuffle<T>(all: &mut [T], rng: &mut Rng) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ecs::Permille;
-    use crate::town::{Command, Ground, Plot, PlotId, Resources, Stock};
+    use crate::town::{Command, Education, Ground, Plot, PlotId, Resources, Stock};
 
     /// A table of two at which both have kept their first two cards.
     fn table() -> Ambitions {
@@ -600,6 +657,51 @@ mod tests {
     }
 
     #[test]
+    fn a_lettered_town_has_nine_in_ten_who_can_read() {
+        let mut c = County::new(town(plenty()));
+        c.towns[0].add_people(LETTERED_PEOPLE - 8);
+        let realm = Realm::new(&c, vec![0]);
+        let lettered = |c: &County| Ambition::LetteredTown.is_fulfilled(c, &realm);
+        assert!(!lettered(&c));
+        for (_, g) in c.towns[0].groups.iter_mut() {
+            g.kind.education = Education::Basic;
+        }
+        assert!(lettered(&c));
+        c.towns[0].add_people(LETTERED_PEOPLE / 5);
+        assert!(!lettered(&c), "newcomers cannot read");
+    }
+
+    #[test]
+    fn the_quiet_hand_takes_a_year_and_two_towns_that_grow() {
+        let run = |placed_on: Option<u64>, grown: usize| {
+            let mut c = County::new(town(plenty()));
+            c.towns.push(town(plenty()));
+            let mut realm = Realm::new(&c, vec![0, 1]);
+            for day in 0..2 * YEAR_DAYS {
+                if placed_on == Some(day) {
+                    let (plot, kind) = (PlotId(6), BuildingKind::Church);
+                    let build = Command::Build { plot, kind };
+                    assert_eq!(c.towns[1].apply(&build), Ok(()));
+                }
+                for (k, t) in c.towns.iter_mut().enumerate() {
+                    t.tick += 1;
+                    if day % 10 == 5 && k < grown {
+                        t.add_people(1);
+                    }
+                }
+                realm.note(&c);
+                if Ambition::QuietHand.is_fulfilled(&c, &realm) {
+                    return Some(day);
+                }
+            }
+            None
+        };
+        assert_eq!(run(None, 2), Some(YEAR_DAYS));
+        assert_eq!(run(Some(20), 2), Some(20 + YEAR_DAYS));
+        assert_eq!(run(None, 1), None, "one of them stays as it is");
+    }
+
+    #[test]
     fn a_card_that_waits_for_a_rule_is_never_fulfilled() {
         let c = County::new(town(plenty()));
         let realm = Realm::new(&c, vec![0]);
@@ -626,9 +728,10 @@ mod tests {
             Town::settled(2, (1..60).map(plot), Resources::default()),
             800,
         );
-        let realm = Realm::new(&c, vec![1]);
+        let mut realm = Realm::new(&c, vec![1]);
         for _ in 0..1_000 {
             c.step();
+            realm.note(&c);
             for a in Ambition::ALL {
                 assert!(
                     !a.is_fulfilled(&c, &realm),

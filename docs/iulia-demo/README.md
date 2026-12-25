@@ -37,7 +37,8 @@ To build the browser version yourself, see the
 ## How to play
 
 You can play for secret ambitions: press the cards by the clock, and keep two of four. The first to fulfil both ends the game, and
-a bell rings whenever anybody fulfils one. Most cannot be fulfilled yet, and say so, so the game does not ask you to.
+a bell rings whenever anybody fulfils one. Seven of the twelve cannot be fulfilled yet,
+and say so, so the game does not ask you to. The old village, The lettered town, The long line, The full market and The quiet hand can.
 
 The game starts paused, with one village: 8 peasants, 2 houses and some supplies. Later you can found
 more in the parcels around it. A neighbour of 48 people lives next door from the start. It is not yours, but
@@ -160,7 +161,7 @@ on one page, once you have two.
 | Founding villages in the parcels around | Done |
 | Sending goods between villages by road | Done, one load at a time |
 | Merchants who trade between villages | Done |
-| Villages asking for goods | Done, for your villages by hand and for the neighbour by itself. Keepers do not ask yet |
+| Villages asking for goods | Done, for your villages by hand or by their keepers, and for the neighbour by itself |
 | A neighbour that runs itself | Done, one, next to the first village |
 | Resources of parcels | Fish, hunt, fruit, stone and iron |
 | Standing trade routes | Not started |
@@ -287,7 +288,8 @@ brewing grain saves what there is too much of. All other goods keep too, as does
 
 A pop's literacy rises if it attends an **education centre** and is happy enough. Each kind of
 centre has a cap on how many people it can educate in its local community. For churches it is
-10%: at most 10% of a congregation becomes literate. For schoolhouses it is 50%.
+10%: at most 10% of a congregation becomes literate. For schoolhouses it is 50%, and those beyond
+what it takes to serve everybody teach the other half. So with twice the schools the whole village can read.
 
 | Level | Means | Gained through |
 |-------|-------|----------------|
@@ -378,7 +380,7 @@ sooner: as soon as a peasant there is happy and can read.
 | **Workshop** | Crafts | 4 crafters, townsfolk who can read | 60 crafts, for 1 stone and 1 wood per 10 | 60 stone, 60 wood |
 | **Iron mine** | Iron | 10 miners | 20 iron. Needs iron, and takes a field | 60 wood |
 | **Blacksmith** | Tools | 2 smiths, townsfolk who can read | 10 tools, for 1 iron each | 60 stone, 60 wood |
-| **Schoolhouse** | Basic education | 2 teachers, townsfolk with a high education | Serves 50 pops; educates 50% of them | 20 stone, 60 wood |
+| **Schoolhouse** | Basic education | 2 teachers, townsfolk with a high education | Serves 50 pops; educates 50% of them, or all with twice the schoolhouses | 20 stone, 60 wood |
 | **Urbanise** | 5 to 6 small plots in a field, as a rule | – | Turns a field into a paved lane with small plots along it, for any building that stands by a street | 40 stone |
 
 - **Townhouse:** made out of a house, which is lived in all the while. Happy peasants who can read rise
@@ -525,6 +527,11 @@ villages can ask.
 - Merchants load what is asked for before anything else, but still go where they earn the most. They take none of it out of a
   village that asks for it itself, and leave every village what it needs as always.
 - A request stays until all of it has arrived, from merchants or from another village of yours, or until you take it back.
+- **Keepers** who look after the page Merchants ask by themselves, once a good is below half of what there should be and somebody has
+  some to spare: enough for 30 days, and stone and wood to build with. Those who like trade ask as soon as there is less than that. What
+  nobody in the village can make comes first, but while there is too little to eat they ask for food and firewood only. They ask for up to
+  120 each of three goods, say so four days before, and drop it when it is no longer needed. The page tells their requests from yours. If
+  you ask for something yourself, or take their request back, they leave that good alone for 60 days.
 - **The neighbour** thinks about it every 30 days, from day 10 on. It asks for up to 60 each of the two goods it is shortest
   of, if it has less than a third of what it should, and only for what you could make by then. It pays as above, but offers no more than an
   eighth of its treasury for each.
