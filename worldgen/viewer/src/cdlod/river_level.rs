@@ -6,6 +6,7 @@
 //! once; in the browser it arrives a frame or two later, and the streams sit on their cell
 //! levels until then.
 
+use std::cell::OnceCell;
 use std::sync::{Arc, Mutex};
 
 use wgpu::util::DeviceExt;
@@ -17,7 +18,9 @@ pub(super) const PROBE_TEXEL_M: f32 = 1.0;
 pub(super) struct RiverGround {
     pipeline: wgpu::ComputePipeline,
     /// The same probes over the whole drawn ground, for railways (`cs_rail_ground`).
-    rail_pipeline: wgpu::ComputePipeline,
+    rail_pipeline: OnceCell<wgpu::ComputePipeline>,
+    shader: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
     bgl: wgpu::BindGroupLayout,
 }
 
@@ -25,6 +28,22 @@ pub(super) struct RiverGround {
 pub(super) struct Pending {
     read: wgpu::Buffer,
     done: Arc<Mutex<Option<Result<(), String>>>>,
+}
+
+fn pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    entry: &str,
+) -> wgpu::ComputePipeline {
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(entry),
+        layout: Some(layout),
+        module: shader,
+        entry_point: Some(entry),
+        compilation_options: Default::default(),
+        cache: None,
+    })
 }
 
 impl RiverGround {
@@ -52,19 +71,8 @@ impl RiverGround {
             bind_group_layouts: &[Some(scene_bgl), Some(&empty), Some(&bgl)],
             immediate_size: 0,
         });
-        let pipeline_for = |entry: &str| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&layout),
-                module: terrain_shader,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
-        let pipeline = pipeline_for("cs_river_ground");
-        let rail_pipeline = pipeline_for("cs_rail_ground");
-        Self { pipeline, rail_pipeline, bgl }
+        let pipeline = pipeline(device, &layout, terrain_shader, "cs_river_ground");
+        Self { pipeline, rail_pipeline: OnceCell::new(), shader: terrain_shader.clone(), layout, bgl }
     }
 
     /// Reads the ground at each of `points`, or with `on_streams` where the stream line
@@ -89,7 +97,8 @@ impl RiverGround {
         scene_bg: &wgpu::BindGroup,
         points: &[[f32; 2]],
     ) -> Pending {
-        self.read(device, queue, scene_bg, points, false, &self.rail_pipeline, 4)
+        let rail = self.rail_pipeline.get_or_init(|| pipeline(device, &self.layout, &self.shader, "cs_rail_ground"));
+        self.read(device, queue, scene_bg, points, false, rail, 4)
     }
 
     #[allow(clippy::too_many_arguments)]
