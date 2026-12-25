@@ -1103,6 +1103,9 @@ impl ViewerApp {
                 self.cdlod.set_folk(settlement, folk);
             }
         }
+        if let Some(town) = &self.town {
+            self.cdlod.set_cart_roads(&town.cart_roads());
+        }
         self.cdlod.people_s = self
             .town
             .as_ref()

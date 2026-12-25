@@ -796,6 +796,35 @@ fn earth_look(xz: vec2<f32>, px: f32) -> Worked {
     return o;
 }
 
+// A cart road: broken stone rolled firm, pale, with two pairs of wheel tracks, one for each way, and
+// larger stones set along its edges. `d`: how far from its middle, `inside`: from its edge (m).
+// From far off it is a pale line, where a track is a brown one.
+fn cart_road_look(d: f32, inside: f32, xz: vec2<f32>, px: f32) -> Worked {
+    var o = Worked(MAT_SAND, 0.55, vec2<f32>(0.0));
+    let near = 1.0 - smoothstep(0.2, 0.45, px);
+    o.tone += (vnoise(xz / 5.1, 181u) - 0.5) * 0.5;
+    if near <= 0.0 {
+        return o;
+    }
+    // Broken stone: here and there a grey one shows.
+    let bit = hash2(vec2<i32>(floor(xz / 0.42)), 182u);
+    o.tone += (bit - 0.5) * 0.7 * near;
+    if bit > 0.9 && px < 0.3 {
+        o = Worked(MAT_RUBBLE, 0.5, vec2<f32>(0.0));
+    }
+    // The wheels of a cart in its lane (`LANE_M` in citizens_carts.rs) go here.
+    let weave = (vnoise(xz / 6.0, 183u) - 0.5) * 0.35;
+    let rut = min(abs(d - 1.02 + weave), abs(d - 3.58 + weave));
+    if rut < max(0.24, px * 0.5) && vnoise(xz / 3.1, 184u) > 0.2 {
+        o = Worked(MAT_SOIL, 0.15 + (1.0 - near) * 0.5, vec2<f32>(0.0));
+    }
+    if inside < 0.5 && px < 0.3 {
+        let stone = hash2(vec2<i32>(floor(xz / 0.62)), 185u);
+        o = Worked(MAT_RUBBLE, 0.2 + stone * 0.9, vec2<f32>(stone - 0.5, bit - 0.5) * 0.3);
+    }
+    return o;
+}
+
 // Fieldstones trodden into the earth, each the shape it was found, no rows. Mostly it is still
 // the earth one sees: stones lie in patches, sunk and lost where most feet go, and the whole
 // stays within a shade or so, so that people and things stand out from it.
@@ -1053,6 +1082,8 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
     }
     let span = vec2<u32>(deco_town(t, 1u).xy);
     let groups = span.y - span.x;
+    let cart_road = deco_town(t, 1u).w > 0.5;
+    var cart_d = 1e4; // from its middle, whichever step of it is nearest
     for (var gi = 0u; gi < groups * 2u; gi++) {
         let grp = span.x + gi % groups;
         if !in_box(lp, deco_group(grp, 0u)) {
@@ -1184,6 +1215,10 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
             for (var k = rng.x; k < rng.y; k++) {
                 let sg = deco_seg(k);
                 let d = seg_dist(lp, sg.xy, sg.zw);
+                if cart_road {
+                    cart_d = min(cart_d, d);
+                    continue;
+                }
                 let hw = max(3.45, art_px_m * 0.75);
                 let from_edge = d + fray + wander * 0.45 - hw;
                 if from_edge < 0.0 && !paved {
@@ -1200,6 +1235,15 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
                 }
             }
         }
+    }
+    let kerb = max(CART_ROAD_HALF_M, art_px_m) - cart_d - fray * 0.35 - wander * 0.12;
+    if kerb > 0.0 && !paved {
+        let r = cart_road_look(cart_d, kerb, xz, art_px_m);
+        mat = r.mat;
+        deco_tone = r.tone;
+        tilt = r.tilt;
+        earth = false;
+        worked = true;
     }
     }
 

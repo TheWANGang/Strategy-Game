@@ -556,7 +556,11 @@ to stay behind. A road is laid between the two.
 
 Goods cover 200 m of road a day, through other villages if need be. Sending them takes no people and
 costs nothing. Labels show how far they have come, and traders walk the road behind them. The
-traders are only for show: goods travel much faster than anybody walks. There are no carts yet.
+traders are only for show: goods travel much faster than anybody walks.
+
+A new road is a **track**. The Merchants page can make it a **cart road**, for 2 wood and 3 stone per
+100 m. It is built 100 m a day from one end, and stays open meanwhile. Once it is done, goods go twice
+as far on it in a day, on ox carts instead of traders' backs.
 
 #### The neighbour
 
@@ -650,7 +654,7 @@ one for each person, dressed for their job and mostly at it. They stand still wh
    for 1 meat too dear, now that fruit does as well?
 7. How high is the education cap of universities?
 8. Which buildings besides farms are built automatically?
-9. Does sending goods take people or carts, and can a load be sent again every few days by itself?
+9. Does sending goods take people, and can a load be sent again every few days by itself?
 10. Can people move from one village to another?
 11. Which other resources are there, and can fish run out too?
 12. Should it take a trading post for people to move in? For now it doesn't.

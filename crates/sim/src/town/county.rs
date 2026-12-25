@@ -10,7 +10,7 @@
 //!
 //! The player starts with one village. Any village with enough grain, wood and idle people can
 //! found another, joined to it by a road ([`County::found`]). A merchant comes along, who then
-//! trades between all of them ([`super::merchants`]).
+//! trades between all of them ([`super::merchants`]). A road can be made better ([`super::roads`]).
 
 pub use super::balance::county::*;
 use super::council::{Council, Heard};
@@ -19,6 +19,7 @@ use super::decrees::{Decree, Standing};
 use super::loyalty::{Change, Tie};
 use super::merchants::{Deal, Merchant};
 use super::requests::Request;
+use super::roads::Road;
 use super::{BuildingKind, FIRST_PEOPLE, Good, Plot, Resources, Stock, Town};
 use crate::ecs::{Fnv, StateHash};
 
@@ -74,13 +75,6 @@ pub enum FoundError {
     },
 }
 
-/// A road, from the village that founded another to that one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Road {
-    ends: [usize; 2],
-    metres: u32,
-}
-
 /// What happened in a day.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct News {
@@ -96,6 +90,8 @@ pub struct News {
     pub changed: Vec<(usize, Change)>,
     /// In the council.
     pub heard: Vec<Heard>,
+    /// The ends of the roads that carts can use from now on.
+    pub roads: Vec<[usize; 2]>,
 }
 
 /// The villages and what is on the roads between them.
@@ -105,7 +101,7 @@ pub struct County {
     /// The longest sent first.
     shipments: Vec<Shipment>,
     /// One to each village but the first, so there is just one way from any to any other.
-    roads: Vec<Road>,
+    pub(super) roads: Vec<Road>,
     pub(super) merchants: Vec<Merchant>,
     /// The longest ago first.
     pub(super) requests: Vec<Request>,
@@ -163,7 +159,7 @@ impl County {
 
     pub(super) fn join(&mut self, from: usize, to: usize, metres: u32) {
         let ends = [from, to];
-        self.roads.push(Road { ends, metres });
+        self.roads.push(Road::new(ends, metres));
     }
 
     /// Whether a village is one of the player's.
@@ -260,6 +256,16 @@ impl County {
     /// The villages on the way from one to another, both included, and how long it is in metres.
     #[must_use]
     pub fn way(&self, from: usize, to: usize) -> Option<(Vec<usize>, u32)> {
+        self.way_by(from, to, |r| r.metres)
+    }
+
+    /// The same, by any measure of a road.
+    fn way_by(
+        &self,
+        from: usize,
+        to: usize,
+        measure: impl Fn(&Road) -> u32,
+    ) -> Option<(Vec<usize>, u32)> {
         let mut open = vec![(vec![from], 0u32)];
         while let Some((way, metres)) = open.pop() {
             let at = *way.last()?;
@@ -267,15 +273,13 @@ impl County {
                 return Some((way, metres));
             }
             for r in &self.roads {
-                let next = match r.ends {
-                    [a, b] if a == at => b,
-                    [a, b] if b == at => a,
-                    _ => continue,
+                let Some(next) = r.other_end(at) else {
+                    continue;
                 };
                 if !way.contains(&next) {
                     let mut on = way.clone();
                     on.push(next);
-                    open.push((on, metres.saturating_add(r.metres)));
+                    open.push((on, metres.saturating_add(measure(r))));
                 }
             }
         }
@@ -285,7 +289,7 @@ impl County {
     /// Days that goods are on their way from one village to another.
     #[must_use]
     pub fn days(&self, from: usize, to: usize) -> Option<u32> {
-        let (_, metres) = self.way(from, to)?;
+        let (_, metres) = self.way_by(from, to, Road::as_track)?;
         Some(metres.div_ceil(METRES_A_DAY).max(1))
     }
 
@@ -430,6 +434,7 @@ impl County {
         self.loses_crown();
         let (heard, left) = self.sit(&would_leave);
         changed.extend(left.into_iter().map(|k| (k, Change::Left)));
+        let roads = self.work_on_roads();
         News {
             events,
             delivered,
@@ -438,6 +443,7 @@ impl County {
             done,
             changed,
             heard,
+            roads,
         }
     }
 
@@ -449,9 +455,7 @@ impl County {
             h.write_u64(t.state_hash());
         }
         for r in &self.roads {
-            h.write_u64(r.ends[0] as u64);
-            h.write_u64(r.ends[1] as u64);
-            h.write_u32(r.metres);
+            r.hash_into(&mut h);
         }
         for s in &self.shipments {
             h.write_u64(s.from as u64);
