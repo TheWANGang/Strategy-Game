@@ -72,8 +72,9 @@ impl StateHash for Route {
 }
 
 impl Town {
-    /// How much of a good is used up here in [`FAIR_DAYS`], if there is enough. Food and firewood
-    /// count for as many as live here, whether or not they could pay for it.
+    /// How much of a good is used up here in [`FAIR_DAYS`] as things are, if there is enough of
+    /// it and it is not dear. Food and firewood count for as many as live here, whether or not
+    /// they could pay for it.
     pub(super) fn uses(&self, good: Good) -> u32 {
         let people = self.population();
         let to_live = match good {
@@ -85,7 +86,12 @@ impl Town {
             }
             _ => 0,
         };
-        self.fair_stock()[good as usize].max(to_live)
+        let mut enough = self.clone();
+        enough.price_all_alike();
+        enough.add_stock(good, people * PLENTY_EACH);
+        let used = enough.flow(good).1;
+        let used = used.saturating_sub(enough.spoils(good) / 1000);
+        (used * FAIR_DAYS).max(to_live)
     }
 }
 
@@ -112,8 +118,8 @@ impl County {
         used.max(least)
     }
 
-    /// What a town can send away of a good on a route: not what its own people need, what its
-    /// settlers will take, or what other routes bring here.
+    /// What a town can send away of a good on a route: not what its own people need, what was
+    /// decreed to be in store, what its settlers will take, or what other routes bring here.
     #[must_use]
     pub fn can_do_without(&self, town: usize, good: Good) -> u32 {
         let t = &self.towns[town];
@@ -124,9 +130,11 @@ impl County {
         let here = self.routes.iter();
         let here = here.filter(|r| r.to == town && r.good == good && r.going != Going::Stopped);
         let brought = here.map(|r| self.should_have(r)).max().unwrap_or(0);
-        let keeps = (t.uses(good) + t.kept_for_settlers(good))
-            .max(building)
-            .max(brought);
+        let uses = t.uses(good);
+        let decreed = t.decrees().iter().filter(|d| d.stores().contains(&good));
+        let decreed = decreed.map(|d| d.days()).max().unwrap_or(0);
+        let own = uses.max(uses.saturating_mul(decreed) / FAIR_DAYS);
+        let keeps = (own + t.kept_for_settlers(good)).max(building).max(brought);
         t.stock().get(good).saturating_sub(keeps)
     }
 
