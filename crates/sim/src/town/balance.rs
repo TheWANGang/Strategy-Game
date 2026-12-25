@@ -493,6 +493,82 @@ pub mod charter {
     pub(in crate::town) const FOR_STORES: i32 = 30;
 }
 
+/// The hall of a capital.
+pub mod palace {
+    use super::*;
+
+    pub const ROYAL_DAYS: u32 = 90;
+    pub const ROYAL_GOODS: [(Good, u32); 2] = [(Good::Wood, 120), (Good::Stone, 60)];
+    pub const ROYAL_COINS: u32 = 300 * COIN;
+    pub const PALACE_DAYS: u32 = 150;
+    pub const PALACE_GOODS: [(Good, u32); 2] = [(Good::Wood, 200), (Good::Stone, 150)];
+    pub const PALACE_COINS: u32 = 900 * COIN;
+    /// How much each counts for the player in every town of theirs, in thousandths.
+    pub(in crate::town) const FOR_ROYAL: i32 = 20;
+    pub(in crate::town) const FOR_PALACE: i32 = 40;
+}
+
+/// Regions and their unrest, which is in thousandths, as loyalty is.
+pub mod region {
+    use super::*;
+
+    /// In how many towns people have to live for a kingdom to have regions, and to keep them.
+    pub const REGIONS: usize = 10;
+    pub const KEEPS_REGIONS: usize = 6;
+    /// About how many towns there are to a region when they are drawn up for the player.
+    pub(in crate::town) const TOWNS_EACH: usize = 4;
+
+    /// From where on a region stirs, below which it is calm again, and from where on it demands to
+    /// rule itself. It rises at a thousand, and not before a town's warning would be over.
+    pub const STIRS: Permille = Permille::new(400);
+    pub const CALMS: Permille = Permille::new(300);
+    pub const DEMANDS: Permille = Permille::new(500);
+    /// The most that it grows in a day.
+    pub(in crate::town) const MOST_A_DAY: i32 = 8;
+
+    /// How loyal its towns have to be for that to calm it, how much more or less counts one a day,
+    /// and the most.
+    pub(in crate::town) const CONTENT_WITH: i32 = 550;
+    pub(in crate::town) const PER_LOYALTY: i32 = 40;
+    pub(in crate::town) const MOST_LOYALTY: i32 = 6;
+    /// The share of the kingdom's people that is not too many, how much more counts one, and the
+    /// most.
+    pub(in crate::town) const FAIR_SHARE: i32 = 250;
+    pub(in crate::town) const PER_SHARE: i32 = 75;
+    pub(in crate::town) const MOST_SIZE: i32 = 4;
+    /// How many metres further than near from the capital count one, and the most.
+    pub(in crate::town) const PER_METRES: u32 = 1_500;
+    pub(in crate::town) const MOST_FAR: i32 = 3;
+    pub(in crate::town) const CLOSE_CALMS: i32 = 3;
+    pub(in crate::town) const HOME_STIRS: i32 = 1;
+    pub(in crate::town) const ROYAL_CALMS: i32 = 1;
+    pub(in crate::town) const PALACE_CALMS: i32 = 2;
+    pub(in crate::town) const FORGETS: i32 = 1;
+    /// After a rising, in every other region, and for how many days.
+    pub(in crate::town) const RIPPLES: i32 = 2;
+    pub(in crate::town) const RIPPLES_DAYS: u64 = 120;
+
+    /// Percent of the dues that a region pays which rules itself.
+    pub const HOME_DUES: u32 = 50;
+    /// How much each counts in its towns.
+    pub(in crate::town) const FOR_CLOSE: i32 = 50;
+    pub(in crate::town) const FOR_HOME: i32 = 60;
+    /// A town at least this loyal stays when its region rises, unless that ruled itself.
+    pub const STAYS: Permille = Permille::new(600);
+    /// The most that one that has risen still thinks of the player.
+    pub(in crate::town) const ONCE_RISEN: i32 = 400;
+
+    /// A visit: what it costs for each person, how much it calms, and what towns think of it.
+    pub(in crate::town) const VISIT_EACH: u32 = 2 * COIN;
+    pub const VISIT_CALMS: i32 = 200;
+    pub(in crate::town) const VISITED: i32 = 40;
+    /// The same of moving a region's capital, and what the old one thinks of that.
+    pub const MOVE_CALMS: i32 = 300;
+    pub(in crate::town) const DEPOSED: i32 = 100;
+    /// Neither does any good again for so long.
+    pub const REGION_AGAIN_DAYS: u64 = 120;
+}
+
 /// Loyalty is in thousandths here, as in [`loyalty`].
 pub mod council {
     use super::*;
@@ -535,6 +611,12 @@ pub mod council {
     pub(in crate::town) const HUNGRY_DAYS: u32 = 8;
     pub(in crate::town) const PLENTY_DAYS: u32 = 40;
     pub(in crate::town) const ASKS_DAYS: u32 = 15;
+    /// A region that demands to rule itself: how much it calms or stirs it to be granted that, to be
+    /// given coins instead, so many for each person, and to be refused.
+    pub(in crate::town) const GRANTED: i32 = 400;
+    pub(in crate::town) const BRIBED: i32 = 250;
+    pub(in crate::town) const BRIBE_EACH: u32 = 4 * COIN;
+    pub(in crate::town) const DENIED: i32 = 80;
     /// A council that settles small matters spends one part in so many of the treasury on one.
     pub(in crate::town) const SPENDS: u32 = 10;
 }

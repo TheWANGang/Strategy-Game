@@ -11,6 +11,7 @@ use super::charter::Dues;
 use super::county::County;
 use super::hall::{Duty, Pace, Person, Trait};
 use super::loyalty::Faith;
+use super::region::HOME_DUES;
 use super::{BuildingKind, Class, Event, Good, Town};
 use crate::ecs::{Fnv, Permille, StateHash};
 
@@ -114,6 +115,8 @@ pub struct Word {
     drags: bool,
     /// What it pays into the treasury of all.
     dues: Dues,
+    /// Whether its region rules itself.
+    home_rule: bool,
 }
 
 impl Town {
@@ -141,8 +144,12 @@ impl Town {
         Some(Person { traits, ..own })
     }
 
-    pub(super) fn dues(&self) -> Dues {
-        self.word().map_or(Dues::Usual, |w| w.dues)
+    /// Percent of its tax that it hands over.
+    pub(super) fn hands_over(&self) -> u32 {
+        self.word().map_or(100, |w| {
+            let own = if w.home_rule { HOME_DUES } else { 100 };
+            w.dues.percent() * own / 100
+        })
     }
 
     pub(super) fn drags(&self) -> bool {
@@ -317,7 +324,9 @@ impl County {
                 Some((h.keeper()?.traits, h.wing() == Permille::ONE))
             });
             let drags = self.faith(k) != Faith::Steady;
+            let home_rule = self.has_home_rule(k);
             self.towns[k].hears(Word {
+                home_rule,
                 decrees: if drags { Vec::new() } else { decrees.clone() },
                 drags,
                 governor,
@@ -390,6 +399,7 @@ impl StateHash for Word {
         self.may_house.hash_into(h);
         self.drags.hash_into(h);
         h.write_u8(self.dues as u8);
+        self.home_rule.hash_into(h);
     }
 }
 
