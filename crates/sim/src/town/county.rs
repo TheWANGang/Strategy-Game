@@ -20,6 +20,7 @@ use super::council::{Council, Heard};
 use super::crown::Crown;
 use super::decrees::{Decree, Standing};
 use super::lanes::Aboard;
+use super::laws::Laws;
 use super::loyalty::{Change, Tie};
 use super::merchants::{Deal, Merchant};
 use super::region::{Regions, Stir};
@@ -148,6 +149,8 @@ pub struct County {
     pub(super) works: Works,
     #[serde(default)]
     pub(super) courtiers: Vec<Courtier>,
+    #[serde(default)]
+    pub(super) laws: Laws,
 }
 
 impl County {
@@ -174,6 +177,7 @@ impl County {
             regions: Regions::default(),
             works: Works::default(),
             courtiers: Vec::new(),
+            laws: Laws::default(),
         }
     }
 
@@ -448,6 +452,7 @@ impl County {
         }
         self.loses_crown();
         let works = self.work_on_works();
+        self.abide();
         self.share_stores();
         let (heard, left) = self.sit(&would_leave);
         changed.extend(left.into_iter().map(|k| (k, Change::Left)));
@@ -528,6 +533,7 @@ impl County {
         self.charter.hash_into(&mut h);
         self.regions.hash_into(&mut h);
         self.works.hash_into(&mut h);
+        self.laws.hash_into(&mut h);
         for c in &self.courtiers {
             c.hash_into(&mut h);
         }

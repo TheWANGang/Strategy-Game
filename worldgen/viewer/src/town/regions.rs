@@ -50,6 +50,7 @@ const fn cause_says(c: Cause, more: bool) -> &'static str {
         (Cause::Rule, true) => "It is used to ruling itself",
         (Cause::Rule, false) => "You rule it closely",
         (Cause::Governor, _) => "Its governor bears you a grudge",
+        (Cause::Laws, _) => "It keeps its own customs",
         (Cause::Calling, _) => "It knows how much you need it",
         (Cause::Court, _) => "Your capital has a great hall",
         (Cause::Rising, _) => "Another region has risen",
@@ -58,7 +59,7 @@ const fn cause_says(c: Cause, more: bool) -> &'static str {
 }
 
 /// "Ashby, Elmsford and Hartwell".
-fn all_of(names: &[&str]) -> String {
+pub(super) fn all_of(names: &[&str]) -> String {
     match names {
         [first @ .., last] if !first.is_empty() => format!("{} and {last}", first.join(", ")),
         _ => names.concat(),

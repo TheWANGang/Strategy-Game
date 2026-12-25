@@ -62,6 +62,8 @@ fn reason_says(r: Reason, by: i32) -> (&'static str, &'static str) {
         Reason::Court => ("Your capital has a great hall", "A palace counts for more than a royal hall"),
         Reason::Works if good => ("The crown builds for them", "A granary or a cathedral of yours, or a great work that is under way in their town"),
         Reason::Works => ("They carry a great work", "What they send for it, and who is away. You choose how much, among the great works"),
+        Reason::Laws if good => ("Your laws suit them", "What is law in your kingdom. It counts for more as people take to it"),
+        Reason::Laws => ("Your laws do not suit them", "What is law in your kingdom. It counts for more as people take to it"),
         Reason::Border => ("Your border keeps their merchants out", "They pay a toll at it, or cannot trade over it at all"),
         Reason::OthersLives if good => ("Your people live better", "The happiness in your towns, next to their own"),
         Reason::OthersLives => ("Your people live worse", "The happiness in your towns, next to their own"),

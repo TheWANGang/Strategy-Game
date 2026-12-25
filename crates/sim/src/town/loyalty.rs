@@ -78,6 +78,8 @@ pub enum Reason {
     Court,
     /// The great works, and what the town carries of the one under way.
     Works,
+    /// The lasting laws of the kingdom.
+    Laws,
     /// A border that keeps the merchants of a village that has left out, or tolls them.
     Border,
 }
@@ -287,6 +289,7 @@ impl County {
                 (Reason::Rule, self.for_rule(town)),
                 (Reason::Court, self.for_court()),
                 (Reason::Works, self.for_works(town)),
+                (Reason::Laws, self.for_laws(town)),
                 (Reason::Needs, needs),
                 (
                     Reason::Happiness,
@@ -335,7 +338,7 @@ impl County {
     }
 
     /// The average happiness of everybody in the player's towns.
-    fn own_happiness(&self) -> Permille {
+    pub(super) fn own_happiness(&self) -> Permille {
         let own = self
             .share_with(self.seat())
             .into_iter()

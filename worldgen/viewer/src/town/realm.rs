@@ -40,12 +40,14 @@ pub(super) enum Moment {
     Works,
     /// One is finished.
     Built(Project),
+    /// The player looks at the laws.
+    Laws,
 }
 
 impl Moment {
     /// The player opened it, and it is nothing new.
     const fn is_asked_for(self) -> bool {
-        matches!(self, Self::Choices | Self::Regions | Self::Works)
+        matches!(self, Self::Choices | Self::Regions | Self::Works | Self::Laws)
     }
 }
 
@@ -214,7 +216,7 @@ impl TownPlay {
             Moment::Choices => self.county.rank() > Rank::Town,
             Moment::NewRegions | Moment::Regions => self.county.has_regions(),
             Moment::Rose => self.court.risen.is_some(),
-            Moment::Works => self.county.crown().is_some(),
+            Moment::Works | Moment::Laws => self.county.crown().is_some(),
             Moment::Built(p) => self.county.is_players(p.town),
         };
         if !stands {
@@ -243,7 +245,7 @@ impl TownPlay {
                     ui.vertical(|ui| {
                         ui.set_width(WIDE * k);
                         let most = (room.y - high - 86.0 * k).max(60.0);
-                        egui::ScrollArea::vertical().id_salt(("realm", matches!(m, Moment::Crown), matches!(m, Moment::NewRegions | Moment::Regions), matches!(m, Moment::Works))).max_height(most).min_scrolled_height(most).show(ui, |ui| {
+                        egui::ScrollArea::vertical().id_salt(("realm", matches!(m, Moment::Crown), matches!(m, Moment::NewRegions | Moment::Regions), matches!(m, Moment::Works), matches!(m, Moment::Laws))).max_height(most).min_scrolled_height(most).show(ui, |ui| {
                             ui.set_width(WIDE * k);
                             pen.space(ui, 10.0);
                             self.moment_page(ui, pen, m);
@@ -281,6 +283,7 @@ impl TownPlay {
             Moment::Choices => (format!("Your {} of {n}", rank_name(rank)), self.realm_name()),
             Moment::NewRegions => (format!("{n} are too many for one hall"), "Your kingdom has regions".into()),
             Moment::Regions => (self.realm_name(), "The regions".into()),
+            Moment::Laws => (self.realm_name(), "The laws".into()),
             Moment::Works => match self.county.site() {
                 Some(s) => ("Under way".into(), self.project_name(s.project)),
                 None => (self.realm_name(), "A great work".into()),
@@ -334,6 +337,7 @@ impl TownPlay {
             Moment::NewRegions | Moment::Regions => return self.regions_page(ui, pen, m == Moment::NewRegions),
             Moment::Rose => return self.rising_page(ui, pen),
             Moment::Works => return self.works_page(ui, pen),
+            Moment::Laws => return self.laws_page(ui, pen),
             Moment::Built(p) => return self.built_page(ui, pen, p),
         };
         for (icon, text) in points {
@@ -376,6 +380,7 @@ impl TownPlay {
         }
         pen.space(ui, 4.0);
         self.works_button(ui, pen);
+        self.laws_button(ui, pen);
         self.capitals_hall(ui, pen);
         if self.county.has_regions() {
             let mut row = pen.bare_row(ui, 46.0);

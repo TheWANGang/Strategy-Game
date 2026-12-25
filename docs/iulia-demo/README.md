@@ -563,6 +563,20 @@ The numbers are in `wishes` in [`balance.rs`](../../crates/sim/src/town/balance.
 either side. With regions it can become a palace in 84 days, for 200 wood, 150 stone and 900 coins: the hall is built anew in stone and slate, with two more turrets.
 They count 2% and 4% for the player in every town, and calm every region. The numbers are in `palace` in [`balance.rs`](../../crates/sim/src/town/balance.rs).
 
+### Laws
+
+A kingdom has room for two lasting laws, and with a palace for a third. People take to one over 96 days, and it cannot be taken back for 240. Who likes a law is told
+before it is made. They fall with the crown.
+
+| Law | What it does | Who likes it | Who minds |
+| --- | --- | --- | --- |
+| Free movement | Every 6 days two people without work go from an unhappy town to the happiest one with beds | Towns at least as happy as the realm, and a market: 3% | Towns less happy by 5% or more: 4% |
+| A grain reserve | Each town puts by a fifth of a day's food a day beyond 15 days of grain, up to 30 days. None goes bad, and it is opened when food runs short | Towns with fewer people in food than the realm: 3% | Those with more, and a breadbasket: 4% |
+| The rights of guilds | 25% more crafts and tools, 5% less of all else | Towns with more people in workshops than the realm, and a forge: 5% | The others: 2% |
+| Local customs | Towns pay 15% less in dues, and regions are 0.1% calmer a day | Towns more than 1.5 km from the capital: 4% | Those nearer: 3% |
+
+The numbers are in `laws` in [`balance.rs`](../../crates/sim/src/town/balance.rs).
+
 ### Great works
 
 A kingdom can have one great work under way at a time. It pays the coins at once, and its towns do the rest: they send wood and stone they can spare over the
@@ -592,6 +606,7 @@ towns to governors by hand. Each has a name, a colour in the view of the borders
 | Distance from the capital | Up to 0.3% more |
 | How it is ruled | Closely 0.3% less, with home rule 0.1% more |
 | A royal hall or a palace | 0.1% or 0.2% less |
+| People keep their own customs by law | 0.1% less |
 | Its governor bears grudges | 0.1% more for each, or 0.2% if they are able |
 | Another region has risen, for 120 days | 0.2% more |
 | Time | 0.1% less |
