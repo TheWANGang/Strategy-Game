@@ -1912,6 +1912,17 @@ fn a_church_teaches_a_tenth_of_those_the_school_has_no_place_for() {
 }
 
 #[test]
+fn twice_the_schools_teach_everybody() {
+    let mut w = with_a_school(2);
+    works(&mut w, 6, BuildingKind::Schoolhouse);
+    w.add_people(50 - w.population());
+    set(&mut w, Job::Teacher, 4);
+    happy_days(&mut w, 400);
+    assert_eq!((w.population(), w.teachers()), (50, 4));
+    assert_eq!((w.most_educated(), w.educated()), (50, 50));
+}
+
+#[test]
 fn peasants_press_cider_without_stone_or_schooling() {
     let mut w = settled();
     build(&mut w, 5, BuildingKind::CiderPress);

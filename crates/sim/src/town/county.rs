@@ -205,6 +205,21 @@ impl County {
         resources: Resources,
         road_m: u32,
     ) -> Result<usize, FoundError> {
+        let new = self.begin(from, past, seed, plots, resources, road_m)?;
+        self.towns[from].players_placed();
+        Ok(new)
+    }
+
+    /// The same, whether the player founds it or settlers do.
+    pub(super) fn begin(
+        &mut self,
+        from: usize,
+        past: Option<usize>,
+        seed: u64,
+        plots: impl IntoIterator<Item = Plot>,
+        resources: Resources,
+        road_m: u32,
+    ) -> Result<usize, FoundError> {
         self.can_found(from)?;
         let past = past.unwrap_or(from);
         self.way(from, past).ok_or(FoundError::UnknownVillage)?;

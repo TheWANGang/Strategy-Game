@@ -240,6 +240,10 @@ impl TownPlay {
             if person(ui, pen, who, called(who), "Choose") {
                 did = Some(Did::Order(Command::Appoint { name: who.name }));
             }
+            if h.pupil() == Some(who.name) {
+                pen.words(ui, "The last keeper taught them.", Face::Italic, 17.0, p.dim);
+                pen.space(ui, 6.0);
+            }
         }
         if h.candidates().is_empty() {
             pen.words(ui, "Nobody lives here to keep it.", Face::Text, 18.0, p.ink);
@@ -260,6 +264,9 @@ impl TownPlay {
         if person(ui, pen, who, &format!("{title} {}", called(who)), "Let them go") {
             did = Some(Did::Order(Command::Dismiss));
         }
+        let taught = if h.has_taught() { "They have a pupil, who stands for the hall when they go." } else { "They take a pupil once they have looked after a page for three years." };
+        let line = if h.line() > 1 { format!("The {} in a row, each taught by the one before. {taught}", nth(h.line())) } else { taught.into() };
+        pen.words(ui, line, Face::Italic, 17.0, p.dim);
         self.of_governors(ui, pen, self.here);
         pen.band(ui, "What they should work towards", Part::Hall)
             .on_hover_text("It counts on every page they look after, along with what they are like. People are kept warm and fed first");
@@ -335,6 +342,14 @@ fn person(ui: &mut Ui, pen: Pen, who: &Person, name: &str, button: &str) -> bool
     }
     pen.space(ui, 12.0);
     clicked
+}
+
+fn nth(n: u32) -> String {
+    match n {
+        2 => "second".into(),
+        3 => "third".into(),
+        n => format!("number {n}"),
+    }
 }
 
 /// What of a page it is that can be handed over.

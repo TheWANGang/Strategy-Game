@@ -37,6 +37,8 @@ town grows, while the player can still see to things themselves.
   four it is a **town hall**, and whoever keeps every page in it is **mayor**. That is a name for how
   the village is run already, not a step that has to be unlocked. The rooms stay if a page is taken
   back, and a keeper gets more done on a page that has one.
+- **A keeper of three years leaves a pupil.** When they are let go, one of the three who come forward was taught by them and has one of
+  their traits. The player can choose that one or somebody better, and has to hand over the pages again either way.
 - **Keepers follow the same rules as players.** They pay for what they build and can be refused.
 - **Keepers ask for what their town cannot make or is short of,** as the player can, and merchants bring it. A town without a quarry
   comes to have stone houses this way with nobody at the ledger. What the player asks for is never changed.

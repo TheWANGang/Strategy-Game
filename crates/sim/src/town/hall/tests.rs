@@ -448,3 +448,37 @@ fn a_keeper_works_towards_what_the_player_asks_for() {
         assert!(asked[k][k] > plain[k], "{aim:?}: {:?} {plain:?}", asked[k]);
     }
 }
+
+#[test]
+fn a_keeper_of_three_years_leaves_a_pupil_and_the_line_goes_on() {
+    let first = [Trait::Devout, Trait::Woods];
+    let mut w = kept(4, first, &[Duty::People]);
+    for good in [Good::Grain, Good::Wood] {
+        w.add_stock(good, 20_000);
+    }
+    let line = |w: &Town| w.hall().expect("a hall").line();
+    let pupil = |w: &Town| w.hall().expect("a hall").pupil();
+    let mut early = w.clone();
+    days(&mut early, 100);
+    order(&mut early, Command::Dismiss);
+    assert_eq!(pupil(&early), None, "it takes longer than that");
+
+    for n in 1..=3 {
+        assert_eq!(line(&w), n);
+        let was = *w.keeper().expect("a keeper");
+        let duty = Duty::People;
+        order(&mut w, Command::HandOver { duty, on: true });
+        days(&mut w, u32::try_from(TAUGHT_DAYS).expect("few"));
+        order(&mut w, Command::Dismiss);
+        assert_eq!(line(&w), 0);
+        let name = pupil(&w).expect("a pupil");
+        let all = w.hall().expect("a hall").candidates();
+        let who = *all.iter().find(|p| p.name == name).expect("stands");
+        assert!(who.is(was.traits[0]) && who.traits[0] != who.traits[1]);
+        order(&mut w, Command::Appoint { name });
+    }
+    order(&mut w, Command::Dismiss);
+    let name = w.hall().expect("a hall").candidates()[0].name;
+    order(&mut w, Command::Appoint { name });
+    assert_eq!((line(&w), pupil(&w)), (1, None));
+}
