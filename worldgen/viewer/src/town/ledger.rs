@@ -14,6 +14,10 @@ const WIDE: f32 = 548.0;
 const TABS: f32 = 122.0;
 /// Below this width of the window the tabs have only their icons.
 const NARROW: f32 = 900.0;
+/// The clock's cells: pause, the speeds, then these two.
+const NAMES: usize = SPEEDS.len() + 1;
+const SETTINGS: usize = NAMES + 1;
+const CELLS: usize = SETTINGS + 1;
 /// How wide the card for the tool in hand is.
 const CARD: f32 = 360.0;
 /// More at work or wanted than this is told in numbers and not scored.
@@ -147,7 +151,7 @@ impl TownPlay {
         });
     }
 
-    /// What day it is, and how fast they go by.
+    /// What day it is, how fast they go by, and the buttons that are always at hand.
     fn clock(&mut self, ctx: &egui::Context, pen: Pen) {
         let (k, p) = (pen.k, pen.p);
         let gap = vec2(-26.0, 22.0) * k;
@@ -156,10 +160,10 @@ impl TownPlay {
             let day = format!("The {} day", nth(self.town().tick + 1));
             let day = ui.painter().layout_no_wrap(day, pen.font(Face::Title, 27.0), p.ink);
             let (cell, high) = (48.0 * k, 56.0 * k);
-            let (rect, _) = ui.allocate_exact_size(vec2(day.size().x + 36.0 * k + cell * 5.0, high), Sense::click());
+            let (rect, _) = ui.allocate_exact_size(vec2(day.size().x + 36.0 * k + cell * CELLS as f32, high), Sense::click());
             ui.painter().rect_filled(rect, 0.0, p.page);
             ui.painter().galley(pos2(rect.left() + 18.0 * k, rect.center().y - day.size().y / 2.0), day, p.ink);
-            let left = rect.right() - cell * 5.0;
+            let left = rect.right() - cell * CELLS as f32;
             let button = |n: usize, on: bool, hint: &str| {
                 let rect = Rect::from_min_size(pos2(left + n as f32 * cell, rect.top()), vec2(cell, high));
                 let response = ui.interact(rect, ui.scope_id().with(("clock", n)), Sense::click()).on_hover_text(hint);
@@ -180,7 +184,10 @@ impl TownPlay {
                             ui.painter().rect_filled(bar, 0.0, cloth.text);
                         }
                     }
-                    4 => pen.icon(ui.painter(), Rect::from_center_size(middle, vec2(32.0, 32.0) * k), Icon::Cog),
+                    NAMES | SETTINGS => {
+                        let icon = if n == NAMES { Icon::Sign } else { Icon::Cog };
+                        pen.icon(ui.painter(), Rect::from_center_size(middle, vec2(32.0, 32.0) * k), icon);
+                    }
                     _ => _ = pen.text(ui.painter(), middle, Align2::CENTER_CENTER, format!("{:.0}×", SPEEDS[n - 1]), Face::Text, 20.0, cloth.text),
                 }
                 response.clicked()
@@ -193,7 +200,11 @@ impl TownPlay {
                     (self.speed, self.paused) = (n, false);
                 }
             }
-            if button(4, self.settings, "Settings") {
+            let hint = if self.labels { "Hide the names over the world (N)" } else { "Show the names over the world (N). Without them, point at a building to see its name" };
+            if button(NAMES, self.labels, hint) {
+                self.labels = !self.labels;
+            }
+            if button(SETTINGS, self.settings, "Settings") {
                 self.settings = !self.settings;
             }
             ui.painter().rect_stroke(rect, 0.0, Stroke::new(p.width, p.line), egui::StrokeKind::Inside);
@@ -216,7 +227,6 @@ impl TownPlay {
             };
             tick(ui, &mut look.dark, "Dark mode", "Light lettering on dark pages");
             tick(ui, &mut look.high_contrast, "High contrast", "Stronger colours and heavier lines, light or dark");
-            tick(ui, &mut self.labels, "Names on the buildings", "Without them, point at a building to see its name");
             pen.space(ui, 12.0);
             let mut row = pen.bare_row(ui, 38.0);
             let half = (row.width() - 10.0) / 2.0;

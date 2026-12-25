@@ -261,7 +261,8 @@ pub struct TownPlay {
     tool: Option<Tool>,
     /// The plot under the pointer.
     hover: Option<usize>,
-    /// Every building has its name on it, not only the one under the pointer.
+    /// The names over the world are shown: of buildings, villages, and what is on the road. Without
+    /// them there is only what the player points at and what the tool in hand needs.
     labels: bool,
     /// Why the last order was refused.
     refusal: Option<String>,
@@ -708,6 +709,9 @@ impl TownPlay {
         if i.key_pressed(egui::Key::L) {
             self.open = !self.open;
         }
+        if i.key_pressed(egui::Key::N) {
+            self.labels = !self.labels;
+        }
         if i.key_pressed(egui::Key::V) {
             self.go_to((self.here + 1) % self.villages.len());
         }
@@ -766,7 +770,7 @@ impl TownPlay {
 
     /// The other villages, the places for new ones, and how far goods on the road have come. From
     /// `far` off every village has its name with how many live there and how happy they are, and
-    /// goods are left out.
+    /// goods are left out. Names and goods are only there while `labels` is on.
     pub fn far_overlay(&self, painter: &egui::Painter, pen: Pen, far: bool, to_screen: impl Fn(DVec2) -> egui::Pos2) {
         // The parcels next door, by how a village would lie there.
         let mut ground = egui::Mesh::default();
@@ -784,7 +788,7 @@ impl TownPlay {
             ground.add_triangle(first, first + 2, first + 3);
         }
         painter.add(ground);
-        for (k, (v, t)) in self.villages.iter().zip(&self.county.towns).enumerate() {
+        for (k, (v, t)) in self.villages.iter().zip(&self.county.towns).enumerate().filter(|_| self.labels) {
             let ours = self.county.is_players(k);
             if far {
                 village_label(painter, pen, to_screen(v.hearth), &v.name, t, ours);
@@ -822,7 +826,7 @@ impl TownPlay {
                 _ => {}
             }
         }
-        if far {
+        if far || !self.labels {
             return;
         }
         for (k, s) in self.county.shipments().iter().enumerate() {
@@ -1410,6 +1414,19 @@ mod tests {
         p
     }
 
+    fn words(shown: egui::FullOutput) -> Vec<(String, egui::Pos2)> {
+        fn within(s: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+            match s {
+                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect().center())),
+                egui::Shape::Vec(all) => all.iter().for_each(|s| within(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        shown.shapes.iter().for_each(|s| within(&s.shape, &mut out));
+        out
+    }
+
     /// The interface in a window of its own.
     struct Desk {
         ctx: egui::Context,
@@ -1427,19 +1444,16 @@ mod tests {
 
         /// One frame: the lines of text there are, and where.
         fn frame(&mut self, p: &mut TownPlay, events: Vec<egui::Event>) -> Vec<(String, egui::Pos2)> {
-            fn words(s: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
-                match s {
-                    egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect().center())),
-                    egui::Shape::Vec(all) => all.iter().for_each(|s| words(s, out)),
-                    _ => {}
-                }
-            }
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, self.size);
             let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
-            let shown = self.ctx.run_ui(input, |ui| self.asks = p.show(ui.ctx(), &self.style, &mut self.look));
-            let mut out = Vec::new();
-            shown.shapes.iter().for_each(|s| words(&s.shape, &mut out));
-            out
+            words(self.ctx.run_ui(input, |ui| self.asks = p.show(ui.ctx(), &self.style, &mut self.look)))
+        }
+
+        /// The lines of text in whatever is drawn.
+        fn read(&mut self, draw: impl Fn(&egui::Context, &Style)) -> Vec<(String, egui::Pos2)> {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, self.size);
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            words(self.ctx.run_ui(input, |ui| draw(ui.ctx(), &self.style)))
         }
 
         /// Clicks on the text, or on what is `right` of it.
@@ -1473,6 +1487,38 @@ mod tests {
         }
         p.page = was;
         out
+    }
+
+    #[test]
+    fn names_over_the_world_can_be_hidden() {
+        let mut p = play_busy();
+        p.point_at(None);
+        let read = |p: &TownPlay, far: bool| {
+            let mut desk = Desk::new(1_600.0, 900.0);
+            desk.read(|ctx, style| {
+                let (painter, pen) = (ctx.debug_painter(), style.pen(Look::default(), 1.0));
+                let to_screen = |at: DVec2| egui::pos2(at.x as f32, at.y as f32);
+                p.far_overlay(&painter, pen, far, to_screen);
+                p.overlay(&painter, pen, far, to_screen);
+            })
+        };
+        let has = |all: &[(String, egui::Pos2)], name: &str| all.iter().any(|t| t.0.starts_with(name));
+        let neighbour = p.villages[1].name.clone();
+        let near = read(&p, false);
+        assert!(["Farm", "Orchard", "Merchant", &neighbour].iter().all(|n| has(&near, n)), "{near:?}");
+        assert!(has(&read(&p, true), &neighbour));
+
+        // The button is next to the last speed.
+        let mut desk = Desk::new(390.0, 844.0);
+        desk.click(&mut p, "10×", 29.0);
+        assert!(!p.labels && !p.settings);
+        assert_eq!((read(&p, false), read(&p, true)), (Vec::new(), Vec::new()));
+
+        p.point_at(Some(DVec2::new(140.0, 100.0)));
+        let pointed = read(&p, false);
+        assert!(pointed.len() == 1 && has(&pointed, "Farm"), "{pointed:?}");
+        desk.click(&mut p, "10×", 29.0);
+        assert!(p.labels);
     }
 
     #[test]
@@ -1512,8 +1558,6 @@ mod tests {
         desk.click(&mut p, "Dark mode", 0.0);
         desk.click(&mut p, "High contrast", 0.0);
         assert_eq!(desk.look, Look { dark: true, high_contrast: true });
-        desk.click(&mut p, "Names on the buildings", 0.0);
-        assert!(!p.labels);
         desk.click(&mut p, "End the demo", 0.0);
         assert!(desk.asks.end && !desk.asks.tools);
     }
