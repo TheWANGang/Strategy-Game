@@ -109,6 +109,9 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   (the cog by the clock). The choice is kept between visits. A test checks the contrast of all its text: 4.5 to 1,
   and 7 to 1 for high contrast. `cargo test --profile fast draws_the_ledger -- --ignored` draws every page
   in every look to `target/ledger`, without a GPU.
+- With no tool in hand, a click or a tap on a building opens a card on how it is doing (`src/town/workplace.rs`): who works there, what
+  they make, use and are paid, what is in store, and what holds it back. The rules count people by job and goods by village, so where
+  there are several of a kind the card gives figures for all of them together, and says so. A click on open ground or Esc closes it.
 - It starts paused. Space: pause. 1 / 2 / 3: speed. Pick a building, then click a marked plot;
   right-click, Esc or a tap on the seal puts the tool away. A building that cannot go up anywhere yet
   says why on its button, and in full with what would help when it is picked (`src/town/reasons.rs`).
