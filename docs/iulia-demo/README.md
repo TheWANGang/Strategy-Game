@@ -589,6 +589,17 @@ towns to governors by hand. Each has a name, a colour in the view of the borders
   leaves, and can be won back one by one.
 - **A visit** costs 2 coins for each person and takes 20% off. **Another capital** takes 30% off, and the old one minds. Each does so once in 120 days.
 
+A region can also do something for the whole realm. Only one can be each, and people take to it over 48 days:
+
+| It is the realm's | It makes more | It makes less |
+| --- | --- | --- |
+| Breadbasket | 40% more food and drink | 30% less stone, iron, tools and crafts |
+| Forge | 50% more stone, iron, tools and crafts | 25% less food and drink |
+| Market | It pays 60% more dues | 15% less of everything |
+
+Wood is made as before everywhere. Goods get to the others by the roads and routes there are. Such a region knows its worth, which makes it 0.1% more restless a
+day, and if it rises the realm loses what it did.
+
 A large kingdom is therefore harder to hold than a small one: a single town leaves by itself, but a region takes several. The numbers are in `region` in
 [`balance.rs`](../../crates/sim/src/town/balance.rs).
 

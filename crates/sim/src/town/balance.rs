@@ -656,6 +656,18 @@ pub mod region {
     pub(in crate::town) const RIPPLES: i32 = 2;
     pub(in crate::town) const RIPPLES_DAYS: u64 = 120;
 
+    /// What a region with a calling makes of what it is for and of the rest, in percent of the
+    /// usual, and the dues that a market pays.
+    pub const BASKET_FEEDS: u32 = 140;
+    pub const BASKET_FORGES: u32 = 70;
+    pub const FORGE_FEEDS: u32 = 75;
+    pub const FORGE_FORGES: u32 = 150;
+    pub const MARKET_MAKES: u32 = 85;
+    pub const MARKET_DUES: u32 = 160;
+    /// Days until people have wholly taken to it.
+    pub const TAKES_DAYS: u32 = 48;
+    pub(in crate::town) const CALLING_STIRS: i32 = 1;
+
     /// Percent of the dues that a region pays which rules itself.
     pub const HOME_DUES: u32 = 50;
     /// How much each counts in its towns.
