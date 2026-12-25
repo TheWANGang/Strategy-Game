@@ -3,10 +3,11 @@
 //! Then there is a report, and the next one. Every number of the pace is at the top of this file.
 
 use eframe::egui::{self, Align2, Button, Context, Painter, Rect, ScrollArea, Stroke, Ui, vec2};
+use sim::town::NEWCOMER_EVERY;
 use sim::town::hall::Duty;
 
 use super::desk::{capital, is_phone, under_clock};
-use super::ledger::{Note, card, heading, many};
+use super::ledger::{Note, card, heading, in_a_row, many, need_icon};
 use super::*;
 use crate::style::Icon;
 
@@ -78,17 +79,18 @@ impl Tempo {
 
 #[derive(Default)]
 pub(super) struct Turns {
-    tempo: Tempo,
+    pub(super) tempo: Tempo,
     /// The turn that is under way. Without one the player is planning the next.
-    playing: Option<Playing>,
+    pub(super) playing: Option<Playing>,
     /// How many have ended.
-    ended: u32,
+    pub(super) ended: u32,
     report: Option<Report>,
     /// The report is on the screen.
     open: bool,
 }
 
-struct Playing {
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct Playing {
     from: u64,
     to: u64,
     /// How things stood when it began.
@@ -98,6 +100,7 @@ struct Playing {
 }
 
 /// The player's towns and treasury at one time.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Standing {
     /// By number: how many live there, and how happy they are in percent.
     towns: Vec<(usize, u32, u16)>,
@@ -199,7 +202,7 @@ impl TownPlay {
 
     /// In the evening of each day. True if that was the last of the turn, or of the game.
     pub(super) fn turn_is_over(&mut self) -> bool {
-        let over = self.turns.playing.as_ref().is_some_and(|t| self.today() >= t.to) || self.cards_wait();
+        let over = self.turns.playing.as_ref().is_some_and(|t| self.today() >= t.to) || self.ambitions_wait();
         // With other players, this is the place to wait until all of them have come so far.
         if over {
             self.end_playing();
@@ -247,6 +250,7 @@ impl TownPlay {
         (self.here, self.all) = (here, all);
         out.extend(self.would_return().into_iter().filter_map(|k| Some((k, self.loyalty_note(k, false)?))));
         out.extend(self.council_notes());
+        out.extend(self.region_notes());
         out.sort_by_key(|(_, n)| match n.tone {
             Tone::Poor => 0,
             Tone::Good => 1,
@@ -271,6 +275,16 @@ impl TownPlay {
             let more = t.buildings.iter().any(|(_, b)| b.kind == BuildingKind::House && t.is_going_up(b));
             if t.beds() <= t.population() && !more {
                 note(Icon::Shelter, "Every bed is taken, so nobody can move in".into(), "Houses have beds for more people");
+            }
+            let wants = |n: &Need| !n.is_basic() && t.groups.iter().any(|(_, g)| g.asks(*n)) && t.need(*n) < Permille::new(500);
+            let wants: Vec<Need> = Need::ALL.into_iter().filter(wants).collect();
+            if let (Some(want), Some(every), true) = (wants.first(), t.newcomer_every(), t.beds() > t.population())
+                && Mood::at(t.happiness()) < Mood::Content
+            {
+                let names: Vec<String> = wants.iter().map(|n| need_name(*n).to_lowercase()).collect();
+                let sooner = NEWCOMER_EVERY[1].1;
+                let hint = format!("Somebody comes every {every} days. See to any one of these and it is every {sooner}");
+                note(need_icon(*want), format!("Few move in, as people here miss {}", in_a_row(&names)), &hint);
             }
         }
         if t.idle() > 0 && !kept(Duty::Work) {

@@ -16,6 +16,7 @@ use sim::town::hall::Hall;
 use sim::town::loyalty::Rank;
 use sim::town::market::{Books, COIN, FAIR_DAYS, MOST_PAY, POCKET, expects};
 use sim::town::merchants::{CARRIES, MERCHANTS_PURSE, Merchant};
+use sim::town::palace::Grade;
 use sim::town::requests::{MOST_ASKED, Request};
 use sim::town::roads::{CART_ROAD_CARRIES, CARTS_GO_FURTHER, BOAT_CARRIES, BOAT_DAYS, BOAT_LOADS_DAYS, BOAT_WOOD, ImproveError, MOST_BOATS, RoadKind, TRACK_CARRIES};
 use sim::town::lanes::BoatError;
@@ -34,17 +35,21 @@ mod hall;
 mod hand;
 mod ledger;
 mod loyalty;
+mod realm;
 mod reasons;
+mod regions;
+pub mod save;
 mod towns;
 mod turns;
 mod views;
 mod workplace;
 
-use crate::cdlod::settlement::{Behind, GOVERNORS_LEVEL, HALL_LEVEL, ParcelState, Purpose, Site, SiteKind};
+use crate::cdlod::settlement::{Behind, GOVERNORS_LEVEL, HALL_LEVEL, PALACE_LEVEL, ParcelState, Purpose, ROYAL_LEVEL, Site, SiteKind};
 use crate::cdlod::grounds::Fishing;
 use crate::cdlod::cargo_boats::{Ferry, Voyage};
 use crate::cdlod::{Caravan, Consignment, Folk, Freight, LEAST_FIELDS, LEAST_PLOTS, Lies, NoRoom, PlayedVillage, Trade, VillagePlace};
 use crate::climate::Climate;
+use crate::saves::Kept;
 use crate::style::{Dress, Face, NARROW, Pen, Tone};
 use crate::world::Terrain;
 pub use desk::{FAR_M, Land, Map, View};
@@ -332,7 +337,7 @@ impl Village {
 }
 
 /// Something that has happened.
-#[derive(Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Told {
     day: u64,
     text: String,
@@ -396,6 +401,12 @@ pub struct TownPlay {
     court: crown::Court,
     /// What the player's towns are together, as last told.
     rank: Rank,
+    /// Whether the game is being saved, and the one before it in a line (saves.rs).
+    pub kept: Kept,
+    pub before: Option<String>,
+    pub before_opens: bool,
+    /// The player has asked for a new game, and is asked if they are sure.
+    leaving: bool,
 }
 
 impl TownPlay {
@@ -415,9 +426,13 @@ impl TownPlay {
 
     fn with(mut town: Town, first: PlayedVillage) -> Self {
         town.set_waters(waters_of(&first));
+        Self::on(County::new(town), Village::new(0, first, None))
+    }
+
+    fn on(county: County, first: Village) -> Self {
         Self {
-            county: County::new(town),
-            villages: vec![Village::new(0, first, None)],
+            county,
+            villages: vec![first],
             here: 0,
             send_to: 1,
             search: Search::default(),
@@ -448,6 +463,10 @@ impl TownPlay {
             heard: loyalty::Heard::default(),
             court: crown::Court::default(),
             rank: Rank::default(),
+            kept: Kept::Yes,
+            before: None,
+            before_opens: false,
+            leaving: false,
         }
     }
 
@@ -867,6 +886,9 @@ impl TownPlay {
             for heard in news.heard {
                 self.council_heard(heard);
             }
+            for stir in news.stirs {
+                self.region_heard(stir);
+            }
             self.note_rank();
             self.judge_ambitions();
             if self.turn_is_over() || self.cards_wait() {
@@ -887,7 +909,7 @@ impl TownPlay {
                 let now = match town.building_on(p.id()) {
                     Some((_, b)) => {
                         let yard = town.yard_on(p.id()).and_then(yard_look);
-                        ParcelState { yard, ..look(&b, town.is_ruin(&b), town.hall().map_or((Permille::ZERO, Permille::ZERO), |h| (h.grown(), h.wing()))) }
+                        ParcelState { yard, ..look(&b, town.is_ruin(&b), town.hall()) }
                     }
                     None => ParcelState { level: 0, yard: None, ..p.shown },
                 };
@@ -970,6 +992,7 @@ impl TownPlay {
             Event::LeaderKeepsHall => (format!("The guild hall stands, and {} looks after everything here", self.keepers_name(village)), Tone::Good),
             Event::BecameMayor => (format!("{} is mayor, and the guild hall a town hall", self.keepers_name(village)), Tone::Good),
             Event::BecameGovernor => (format!("{} is governor, and has a say in other towns", self.keepers_name(village)), Tone::Good),
+            Event::HallRaised { grade } => (format!("Your capital has a {} now", realm::grade_name(grade)), Tone::Good),
             Event::HallGrewWing => ("The hall has a new range, for the towns that are governed from here".to_string(), Tone::Good),
         };
         self.write(village, text, tone);
@@ -1099,6 +1122,12 @@ impl TownPlay {
     }
 
     pub fn keys(&mut self, i: &egui::InputState) {
+        if self.has_moment() && !self.ambitions_wait() {
+            if i.key_pressed(egui::Key::Escape) {
+                self.end_moment();
+            }
+            return;
+        }
         if self.cards_wait() {
             if i.key_pressed(egui::Key::C) || i.key_pressed(egui::Key::Escape) {
                 self.put_ambitions_down();
@@ -1528,7 +1557,7 @@ fn yard_look(y: Yard) -> Option<(Behind, u8)> {
 /// How a building looks: what stands on its parcel, and how far it is built up.
 /// PLACEHOLDER: all of these are what the renderer happens to have; the art comes later.
 /// `grown` is how far the village's hall has come on the way to a town hall, and then to a governor's.
-fn look(b: &Building, ruin: bool, (grown, wing): (Permille, Permille)) -> ParcelState {
+fn look(b: &Building, ruin: bool, hall: Option<&Hall>) -> ParcelState {
     let (purpose, full) = match b.kind {
         // Further on a cottage makes way for a tall tiled house, which is no peasant's.
         BuildingKind::House => (Purpose::Residential, 45),
@@ -1555,9 +1584,20 @@ fn look(b: &Building, ruin: bool, (grown, wing): (Permille, Permille)) -> Parcel
         BuildingKind::GuildHall => (Purpose::Hall, u32::from(HALL_LEVEL)),
     };
     // A plot is pegged out as soon as it is taken.
-    let more = if b.kind == BuildingKind::GuildHall && b.is_finished() { grown.of(100 - full) + wing.of(u32::from(GOVERNORS_LEVEL) - 100) } else { 0 };
-    let level = 1 + b.progress().of(full - 1) + more;
+    let level = match hall.filter(|_| b.kind == BuildingKind::GuildHall && b.is_finished()) {
+        Some(h) => hall_level(h),
+        None => 1 + b.progress().of(full - 1),
+    };
     ParcelState { condition: if ruin { RUIN } else { 100 }, ..ParcelState::sound(purpose, level as u8) }
+}
+
+/// How far a finished guild hall has grown.
+fn hall_level(h: &Hall) -> u32 {
+    let of = |g: Grade| u32::from(if g == Grade::Royal { ROYAL_LEVEL } else { PALACE_LEVEL });
+    let first = u32::from(HALL_LEVEL);
+    let plain = first + h.grown().of(100 - first) + h.wing().of(u32::from(GOVERNORS_LEVEL) - 100);
+    let level = h.grade().map_or(plain, of);
+    h.grade_under_way().map_or(level, |(g, share)| level + share.of(of(g) - level))
 }
 
 /// How long a road is (m).
@@ -1852,7 +1892,7 @@ pub(crate) mod tests {
     use crate::style::{Look, Style};
 
     /// Six plots in a row, then three fields behind them.
-    fn villages() -> (PlayedVillage, PlayedVillage) {
+    pub(super) fn villages() -> (PlayedVillage, PlayedVillage) {
         let site = |parcel: usize| {
             let kind = if parcel > 6 { SiteKind::Field } else { SiteKind::Plot };
             let c = DVec2::new(parcel as f64 * 20.0, if kind == SiteKind::Field { 100.0 } else { 0.0 });
@@ -1918,6 +1958,26 @@ pub(crate) mod tests {
 
     fn wait(p: &mut TownPlay, seconds: u32) {
         (0..seconds * 10).for_each(|_| p.advance(0.1));
+    }
+
+    #[test]
+    fn it_says_what_would_bring_more_people_in() {
+        let mut p = play();
+        let few = |p: &mut TownPlay| p.needs().into_iter().map(|n| n.1.text).find(|t| t.starts_with("Few move in"));
+        for kind in [BuildingKind::House, BuildingKind::WoodcuttersHut] {
+            let plot = p.plots().iter().map(|q| q.id()).find(|q| p.town().can_build(*q, kind).is_ok()).expect("a plot");
+            p.order(Command::Build { plot, kind });
+        }
+        for (job, count) in [(Job::Builder, 2), (Job::Woodcutter, 2), (Job::Farmer, 4)] {
+            p.order(Command::SetPosts { job, count });
+        }
+        assert_eq!(few(&mut p), None, "they come in good spirits");
+        p.paused = false;
+        let said = (0..60).find_map(|_| {
+            pass(&mut p, 1);
+            few(&mut p)
+        });
+        assert!(said.as_ref().is_some_and(|t| t.contains("community") && t.contains("connection")), "{said:?}");
     }
 
     #[test]
@@ -2296,7 +2356,7 @@ pub(crate) mod tests {
         assert!(read_ledger(&mut p).contains("ready in "));
         assert_eq!(p.cart_roads().len(), 1);
         p.go_on(0);
-        (0..road.days_to_make()).for_each(|_| p.advance(REAL_DAY_S));
+        pass(&mut p, road.days_to_make());
         assert_eq!(p.cart_roads()[0].1, 1.0);
         let text = read_ledger(&mut p);
         assert!(text.contains("Cart road, "), "{text}");
@@ -2328,21 +2388,21 @@ pub(crate) mod tests {
             p.county.towns[k] = t;
         }
         p.go_on(0);
-        p.advance(REAL_DAY_S);
+        pass(&mut p, 1);
         let mut desk = Desk::new(890.0, 1_800.0);
         let text = read_ledger(&mut p);
         assert!(text.contains("No boat yet"), "{text}");
         desk.click(&mut p, "Build a boat", 0.0);
         assert!(read_ledger(&mut p).contains("boat in "));
         p.go_on(0);
-        (0..BOAT_DAYS).for_each(|_| p.advance(REAL_DAY_S));
+        pass(&mut p, BOAT_DAYS);
         assert!(p.log.iter().any(|t| t.text.contains("A new boat sails between")));
         let [f] = &p.ferries()[..] else { panic!("one lane") };
         assert_eq!((&f.boats[..], f.docks[0].1), (&[Voyage { from: 0, gone: None, aboard: None }][..], 77));
         p.county.send(0, 1, Good::Grain, 20).expect("by boat");
         let boat = |p: &TownPlay| p.ferries()[0].boats[0].clone();
         assert_eq!((boat(&p).gone, boat(&p).aboard), (None, Some("20 grain to Millbrook, 7 days".into())));
-        (0..3).for_each(|_| p.advance(REAL_DAY_S));
+        pass(&mut p, 3);
         p.advance(REAL_DAY_S / 2.0);
         assert_eq!((boat(&p).gone, boat(&p).aboard), (Some((2.5 / 6.0, 6)), Some("20 grain to Millbrook, 4 days".into())));
         assert!(read_ledger(&mut p).contains("1 at sea"));
@@ -2492,7 +2552,10 @@ pub(crate) mod tests {
     }
 
     fn pass(p: &mut TownPlay, days: u32) {
-        (0..days).for_each(|_| p.advance(REAL_DAY_S));
+        for _ in 0..days {
+            p.advance(REAL_DAY_S);
+            p.end_moment();
+        }
     }
 
     #[test]
@@ -2723,6 +2786,11 @@ pub(crate) mod tests {
         let aim = |p: &TownPlay| p.county.towns[0].hall().and_then(Hall::aim);
         // The books lie over it, until their tab puts them away.
         desk.click(&mut p, "Balance sheet", 0.0);
+        // The aims are below what is there of the realm and the decrees.
+        let page = desk.frame(&mut p, Vec::new()).into_iter().find(|t| t.0 == "What you decree").expect("the page of the halls").1;
+        let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -400.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: egui::Modifiers::default() };
+        desk.frame(&mut p, vec![egui::Event::PointerMoved(page), wheel]);
+        desk.settle(&mut p);
         desk.click(&mut p, "Goods", 0.0);
         assert_eq!(aim(&p), Some(sim::town::hall::Aim::Goods));
 
@@ -3475,8 +3543,13 @@ pub(crate) mod tests {
 
     /// Five towns, each with a hall, and mayors who speak for them in a council.
     pub(super) fn play_five() -> TownPlay {
+        play_many(5)
+    }
+
+    /// As many towns of the player's, and the village that is not.
+    fn play_many(towns: usize) -> TownPlay {
         let mut p = play_towns();
-        for n in p.villages.len()..6 {
+        for n in p.villages.len()..=towns {
             p.county.towns.push(Town::with(n as u64, plots_of(&villages().0, |_| 1.0), 12, Stock::new(900, 900, 0)));
             let new = PlayedVillage { settlement: 7 + n, ..villages().0 };
             p.villages.push(Village::new(n, new, None));
@@ -3495,9 +3568,87 @@ pub(crate) mod tests {
         p
     }
 
+    /// The same, on the day that they hear of the crown.
+    fn play_offered() -> TownPlay {
+        let mut p = play_five();
+        p.paused = false;
+        p.court.crown_told = false;
+        p.advance(REAL_DAY_S);
+        p
+    }
+
     fn told(desk: &mut Desk, p: &mut TownPlay) -> String {
         desk.frame(p, Vec::new());
         desk.frame(p, Vec::new()).into_iter().map(|t| t.0 + "\n").collect()
+    }
+
+    /// The window of a phone and of a computer.
+    const WINDOWS: [(f32, f32); 2] = [(390.0, 844.0), (1_600.0, 900.0)];
+
+    #[test]
+    fn a_new_rank_fills_the_window_and_the_game_waits() {
+        for (width, height) in WINDOWS {
+            let mut p = play_towns();
+            // As it is by default: on a phone the ledger lies over most cards.
+            (p.open, p.paused, p.rank) = (true, false, Rank::Town);
+            p.advance(REAL_DAY_S);
+            let day = p.today();
+            p.advance(REAL_DAY_S);
+            assert_eq!(p.today(), day, "no day passes behind it");
+            let mut desk = Desk::new(width, height);
+            let screen = told(&mut desk, &mut p);
+            for what in ["You lead a confederation", "Kingdom", "Dues", "Food in store", "A kingdom takes"] {
+                assert!(screen.contains(what), "{what} in {screen}");
+            }
+            assert!(!screen.contains("Small matters"), "there is no council");
+            desk.click(&mut p, "Heavy", 0.0);
+            desk.click(&mut p, "Shared", 0.0);
+            let agreed = p.county.charter();
+            assert_eq!((agreed.dues, agreed.stores), (sim::town::charter::Dues::Heavy, sim::town::charter::Stores::Shared));
+            desk.click(&mut p, "Carry on", 0.0);
+            assert!(!told(&mut desk, &mut p).contains("You lead a confederation"));
+            p.advance(REAL_DAY_S);
+            assert!(p.today() > day && !p.has_moment(), "it is shown once");
+        }
+    }
+
+    #[test]
+    fn a_crown_is_offered_over_an_open_ledger() {
+        for (width, height) in WINDOWS {
+            let mut p = play_five();
+            (p.open, p.paused, p.court.crown_told) = (true, false, false);
+            p.advance(REAL_DAY_S);
+            let mut desk = Desk::new(width, height);
+            assert!(told(&mut desk, &mut p).contains("Will you wear a crown?"));
+            desk.click(&mut p, "Raise the crown", 0.0);
+            let screen = told(&mut desk, &mut p);
+            for what in ["The kingdom of ", "Small matters", "The border"] {
+                assert!(screen.contains(what), "{what} in {screen}");
+            }
+            desk.click(&mut p, "They decide", 0.0);
+            assert!(p.county.charter().council_settles);
+        }
+    }
+
+    #[test]
+    fn settings_say_what_the_next_rank_takes_and_which_version_it_is() {
+        for (width, height) in WINDOWS {
+            let mut p = play_five();
+            for t in p.county.towns.iter_mut() {
+                t.halls = Default::default();
+            }
+            p.settings = true;
+            let mut desk = Desk::new(width, height);
+            let card = told(&mut desk, &mut p);
+            for what in ["needs a finished guild", "Version ", "Choices for your confederation"] {
+                assert!(card.contains(what), "{what} in {card}");
+            }
+            desk.click(&mut p, "Choices for your confederation", 0.0);
+            assert!(p.has_moment() && !p.settings);
+        }
+        let mut one = play_busy();
+        one.settings = true;
+        assert!(told(&mut Desk::new(390.0, 844.0), &mut one).contains("With a second town"));
     }
 
     #[test]
@@ -3507,22 +3658,21 @@ pub(crate) mod tests {
         few.look_at(over(500.0, 250.0, 2_000.0));
         few.open_page(Page::Hall);
         let page = told(&mut desk, &mut few);
-        assert!(page.contains("What you decree") && !page.contains("crown") && !page.contains("council"), "{page}");
+        assert!(page.contains("What you decree") && page.contains("A kingdom takes") && !page.contains("crown") && !page.contains("council"), "{page}");
 
         let mut desk = Desk::new(1_600.0, 900.0);
-        let mut p = play_five();
-        assert!(told(&mut desk, &mut p).contains("Raise a crown"));
-        let mut later = play_five();
+        let mut p = play_offered();
+        assert!(told(&mut desk, &mut p).contains("Raise the crown"));
+        let mut later = play_offered();
         desk.click(&mut later, "Not now", 0.0);
-        assert!(!told(&mut desk, &mut later).contains("Raise a crown"));
+        assert!(!told(&mut desk, &mut later).contains("Raise the crown"));
+        later.advance(REAL_DAY_S);
+        assert!(!later.has_moment(), "it is offered once");
 
         desk.click(&mut p, "Raise the crown", 0.0);
         assert_eq!(p.county.rank(), Rank::Kingdom);
         assert_eq!(p.realm_name(), p.villages[0].name);
         assert!(p.log.iter().any(|l| l.text.starts_with("Your confederation is a kingdom now")));
-        p.look_at(over(500.0, 250.0, 2_000.0));
-        p.open_page(Page::Hall);
-        assert!(told(&mut desk, &mut p).contains("The border of the kingdom"));
         desk.click(&mut p, "Tolled", 0.0);
         assert_eq!(p.county.border(), sim::town::crown::Border::Toll);
     }
@@ -3539,6 +3689,110 @@ pub(crate) mod tests {
         }
         assert!(!p.county.matters().is_empty());
         p
+    }
+
+    /// The same, with each town founded from the first.
+    pub(super) fn play_kingdom_with_roads() -> TownPlay {
+        let mut p = play_kingdom();
+        for v in p.villages.iter_mut().skip(1) {
+            v.from.get_or_insert((0, vec![DVec2::ZERO, DVec2::X * 500.0]));
+        }
+        p
+    }
+
+    /// A kingdom on the day that it hears of regions.
+    fn play_ten() -> TownPlay {
+        let mut p = play_many(10);
+        for k in p.our_numbers().into_iter().skip(1) {
+            let t = &mut p.county.towns[k];
+            t.step(&sim::town::hall::Duty::ALL.map(|duty| Command::HandOver { duty, on: true }));
+            for _ in 0..=sim::town::hall::ROOM_DAYS {
+                for (_, v) in t.village.iter_mut() {
+                    v.stock = Stock::new(900, 900, 0);
+                }
+                t.step(&[]);
+            }
+        }
+        let tick = p.county.towns[1].tick;
+        for t in &mut p.county.towns {
+            t.tick = tick;
+        }
+        p.county.raise_crown("Westmark", 1, 0).expect("towns enough");
+        p.paused = false;
+        p.advance(REAL_DAY_S);
+        // The kingdom has its own screen first.
+        p.end_moment();
+        p.advance(REAL_DAY_S);
+        p
+    }
+
+    #[test]
+    fn regions_are_drawn_up_and_ruled_from_their_screen() {
+        for (width, height) in WINDOWS {
+            let mut p = play_ten();
+            let mut desk = Desk::new(width, height);
+            let screen = told(&mut desk, &mut p);
+            assert!(screen.contains("Your kingdom has regions"), "{screen}");
+            desk.click(&mut p, "Draw them up for me", 0.0);
+            assert!(!p.county.regions().is_empty());
+            p.show_moment(realm::Moment::Regions);
+            let screen = told(&mut desk, &mut p);
+            for what in ["The regions", "The lands of ", "How it is ruled", "a day"] {
+                assert!(screen.contains(what), "{what} in {screen}");
+            }
+            desk.click(&mut p, "Home rule", 0.0);
+            assert_eq!(p.county.regions().iter().filter(|r| r.rule == sim::town::region::Rule::Home).count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_region_that_rises_fills_the_window_and_its_towns_are_gone() {
+        for (width, height) in WINDOWS {
+            let mut p = play_ten();
+            p.end_moment();
+            p.county.draw_regions().expect("mayors enough");
+            let seat = p.county.regions()[0].seat;
+            p.county.name_region(seat, "Northfold");
+            let ours = p.our_numbers().len();
+            for _ in 0..200 {
+                for k in p.county.region_towns(seat) {
+                    p.county.stir(k, -1_000);
+                }
+                p.county.stir_region(seat, 20);
+                if p.court.risen.is_some() {
+                    break;
+                }
+                if p.county.region(seat).is_some_and(|r| r.is_stirring()) {
+                    assert!(p.needs().iter().any(|(_, n)| n.text.contains("Northfold is restless")));
+                }
+                pass(&mut p, 1);
+            }
+            assert!(p.our_numbers().len() < ours);
+            p.show_moment(realm::Moment::Rose);
+            let screen = told(&mut Desk::new(width, height), &mut p);
+            assert!(screen.contains("Northfold breaks away") && screen.contains("You have lost"), "{screen}");
+        }
+    }
+
+    #[test]
+    fn a_royal_hall_goes_up_and_then_a_palace() {
+        let mut p = play_ten();
+        p.end_moment();
+        let seat = p.county.seat();
+        let mut levels = Vec::new();
+        for want in [ROYAL_LEVEL, PALACE_LEVEL] {
+            for (_, v) in p.county.towns[seat].village.iter_mut() {
+                v.stock = v.stock.with(Good::Wood, 500).with(Good::Stone, 500);
+                v.treasury = 5_000 * COIN;
+            }
+            let grade = p.county.raise_hall().expect("a kingdom with regions");
+            for _ in 0..=grade.days() {
+                levels.push(hall_level(p.county.towns[seat].hall().expect("one")));
+                p.county.step();
+            }
+            assert_eq!(hall_level(p.county.towns[seat].hall().expect("one")), u32::from(want));
+        }
+        assert!(levels.is_sorted(), "{levels:?}");
     }
 
     #[test]
@@ -3707,9 +3961,36 @@ pub(crate) mod tests {
                     p.heard.away_with(3);
                     shoot(&mut p, &format!("pc-{name}-page"), usual, PC);
                 }
-                let mut p = play_five();
+                let mut p = play_offered();
                 shoot(&mut p, "pc-crown", usual, PC);
                 shoot(&mut p, "phone-crown", usual, PHONE);
+                shoot(&mut p, "phone-crown-sideways", usual, [844, 390]);
+                p.wear_crown();
+                shoot(&mut p, "pc-new-kingdom", usual, PC);
+                shoot(&mut p, "phone-new-kingdom", usual, PHONE);
+                let mut p = play_towns();
+                p.show_moment(realm::Moment::Became(Rank::Confederation));
+                shoot(&mut p, "pc-new-confederation", usual, PC);
+                shoot(&mut p, "phone-new-confederation", usual, PHONE);
+                p.end_moment();
+                p.settings = true;
+                shoot(&mut p, "phone-settings", usual, PHONE);
+                shoot(&mut p, "pc-settings", usual, PC);
+                let mut p = play_ten();
+                for (size, on) in [(PC, "pc"), (PHONE, "phone")] {
+                    p.show_moment(realm::Moment::NewRegions);
+                    shoot(&mut p, &format!("{on}-new-regions"), usual, size);
+                }
+                p.county.draw_regions().expect("mayors enough");
+                let seat = p.county.regions()[0].seat;
+                p.county.stir_region(seat, 550);
+                p.court.risen = Some(("Northfold".into(), p.county.region_towns(seat)));
+                for (size, on) in [(PC, "pc"), (PHONE, "phone")] {
+                    for (m, name) in [(realm::Moment::Regions, "regions"), (realm::Moment::Choices, "choices"), (realm::Moment::Rose, "rising")] {
+                        p.show_moment(m);
+                        shoot(&mut p, &format!("{on}-{name}"), usual, size);
+                    }
+                }
                 let mut p = play_kingdom();
                 shoot(&mut p, "pc-council", usual, PC);
                 shoot(&mut p, "phone-council", usual, PHONE);
@@ -3949,6 +4230,7 @@ pub(crate) mod tests {
         let mut shares = Vec::new();
         for _ in 0..1_000 {
             p.advance(0.1);
+            p.end_moment();
             shares.push(p.merchants()[0].share);
         }
         assert!(shares.iter().any(|s| *s > 0.0 && *s < 1.0), "it never left");
@@ -4092,7 +4374,7 @@ pub(crate) mod tests {
         for (_, g) in p.county.towns[0].groups.iter_mut() {
             g.amount = 0;
         }
-        assert!(read_ledger(&mut p).contains("Everybody has left. End the demo"));
+        assert!(read_ledger(&mut p).contains("Everybody has left. Start a new game"));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Villages that found villages. When a town has no plot left, its mayor looks for a place next
+//! Villages that found villages. When a town has no plot left or is [`CROWDED`], its mayor looks for a place next
 //! door and says some days before that settlers will go there ([`Party`]). The player can refuse,
 //! which is respected for a while, or send them off at once.
 //!
@@ -8,6 +8,8 @@
 //!
 //! The rules do not know the land. The presentation finds a place for a party that is
 //! [looking](County::looking) for one, and lays it out when they [set off](County::sets_off).
+
+use serde::{Deserialize, Serialize};
 
 pub use super::balance::settlers::*;
 use super::county::{County, FOUNDING_GOODS, FoundError};
@@ -41,7 +43,7 @@ const GO_FIRST: [Job; 17] = [
 ];
 
 /// Settlers whom a mayor means to send.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Party {
     /// The tick they go on, once there is a place for them.
     goes: Option<u64>,
@@ -55,7 +57,8 @@ impl Party {
 }
 
 /// What a village has to do with settlers, on the entity of the village.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settlers {
     /// Whoever led the settlers here, until there is a hall for them.
     leader: Option<Person>,
@@ -178,7 +181,7 @@ impl Town {
 }
 
 impl County {
-    /// Mayors of full towns think of sending settlers, and those who are mayor no longer do not.
+    /// Mayors of full or crowded towns think of sending settlers, and those who are mayor no longer do not.
     pub(super) fn think_of_settlers(&mut self) {
         for k in self.share_with(self.seat()) {
             let t = &self.towns[k];
@@ -191,7 +194,7 @@ impl County {
                 None if goes
                     && t.tick >= rests
                     && t.population() >= LEAST_PEOPLE
-                    && t.is_full() =>
+                    && (t.is_full() || t.population() >= CROWDED) =>
                 {
                     Some(Party { goes: None })
                 }
@@ -325,4 +328,4 @@ impl StateHash for Settlers {
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::town) mod tests;

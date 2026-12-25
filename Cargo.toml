@@ -50,7 +50,7 @@ protox = "0.10.0"
 # crate must appear here. `external` (sim only) lists the third-party crates it
 # may use; crates without `external` are unrestricted.
 [workspace.metadata.architecture]
-sim = { deps = [], external = [] }
+sim = { deps = [], external = ["serde"] }
 protocol = { deps = [] }
 transport = { deps = [] }
 transport-native = { deps = ["transport"] }

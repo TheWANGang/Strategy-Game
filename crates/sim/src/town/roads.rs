@@ -3,14 +3,17 @@
 //! That takes some days, in which goods go on as before; afterwards they go by ox cart, further
 //! in a day and many more of them ([`super::transport`]).
 
+use serde::{Deserialize, Serialize};
+
 use super::Good;
 pub use super::balance::roads::*;
 use super::county::{County, METRES_A_DAY};
 use super::lanes::Boat;
+use super::saved::row;
 use crate::ecs::{Fnv, StateHash};
 
 /// What a road is made for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RoadKind {
     #[default]
     Track,
@@ -20,7 +23,8 @@ pub enum RoadKind {
 }
 
 /// A road, from the village that founded another to that one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default = "Road::plain")]
 pub struct Road {
     /// The numbers of the villages it joins.
     pub ends: [usize; 2],
@@ -33,6 +37,7 @@ pub struct Road {
     /// How many boats sail it, if it is a lane.
     pub boats: u32,
     /// Where each of them is. The rest of the places are for boats still to be built.
+    #[serde(with = "row")]
     pub(super) fleet: [Boat; MOST_BOATS as usize],
     /// Whether both ends of a lane have a dock. Roads are always open.
     pub open: bool,
@@ -54,6 +59,11 @@ pub enum ImproveError {
 }
 
 impl Road {
+    /// What a save says nothing of is as in a track.
+    const fn plain() -> Self {
+        Self::new([0, 0], 0)
+    }
+
     pub(super) const fn new(ends: [usize; 2], metres: u32) -> Self {
         Self {
             ends,

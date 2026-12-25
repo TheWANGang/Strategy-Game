@@ -13,6 +13,8 @@
 //! Whatever else can change who holds a town, such as a battle, does so through
 //! [`County::let_go`] and [`County::take`], and changes what a town thinks with [`County::stir`].
 
+use serde::{Deserialize, Serialize};
+
 pub use super::balance::loyalty::*;
 use super::council::{HELD_DAYS, Matter};
 use super::county::County;
@@ -23,7 +25,7 @@ use super::{Class, Good, Need, Town};
 use crate::ecs::{Fnv, Permille, StateHash};
 
 /// What the player's towns are together.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Rank {
     #[default]
     Town,
@@ -34,7 +36,7 @@ pub enum Rank {
 }
 
 /// How a town stands to the player, the worst first.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Faith {
     /// It will leave unless something changes.
     Leaving,
@@ -64,6 +66,14 @@ pub enum Reason {
     OthersLives,
     /// What the council decided.
     Council,
+    /// What the player's towns pay into their treasury.
+    Dues,
+    /// Food that goes from towns with plenty to those that are short of it.
+    Stores,
+    /// How closely the crown rules the region that the town is in.
+    Rule,
+    /// A capital with more than a town hall.
+    Court,
     /// A border that keeps the merchants of a village that has left out, or tolls them.
     Border,
 }
@@ -89,7 +99,7 @@ pub enum Change {
 
 /// What a town and the player are to each other. The seat has none, nor does a neighbour who was
 /// never the player's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Tie {
     town: usize,
     loyalty: Permille,
@@ -266,7 +276,12 @@ impl County {
             } else {
                 -tax * PER_TAX_BELOW
             };
+            let (dues, stores) = self.for_charter(town);
             vec![
+                (Reason::Dues, dues),
+                (Reason::Stores, stores),
+                (Reason::Rule, self.for_rule(town)),
+                (Reason::Court, self.for_court()),
                 (Reason::Needs, needs),
                 (
                     Reason::Happiness,
@@ -334,7 +349,9 @@ impl County {
             let far = metres.saturating_sub(NEAR_M).saturating_mul(PER_KM) / 1000;
             i32::try_from(far).unwrap_or(MOST_FOR_DISTANCE)
         };
-        let governed = self.governed_from(town).map(|seat| cost(from(seat)) / 2);
+        // A regional capital is nearer still.
+        let part = if self.region_of(town).is_some() { 4 } else { 2 };
+        let governed = self.governed_from(town).map(|seat| cost(from(seat)) / part);
         let far = cost(from(self.seat()));
         governed.map_or(far, |g| g.min(far)).min(MOST_FOR_DISTANCE)
     }

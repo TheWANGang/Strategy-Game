@@ -5,6 +5,8 @@
 //! An experiment for the village demo. It departs from ADR 0021 (Proposed), which has no winner.
 //! Most cards wait for rules that do not exist yet ([`Ambition::waits_for`]).
 
+use serde::{Deserialize, Serialize};
+
 use crate::ecs::{Entity, Fnv, Permille, Rng};
 use crate::town::county::County;
 use crate::town::{BuildingKind, Good, Town, YEAR_DAYS};
@@ -35,7 +37,7 @@ impl Suit {
     pub const ALL: [Self; 3] = [Self::Hearth, Self::Town, Self::Realm];
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Ambition {
     /// Every town eats well through three winters running.
     FullLarder,
@@ -141,7 +143,8 @@ fn today(county: &County) -> u64 {
 }
 
 /// What a seat holds, as far as its ambitions ask.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Realm {
     /// The numbers of its towns in [`County::towns`].
     pub towns: Vec<usize>,
@@ -151,7 +154,7 @@ pub struct Realm {
 }
 
 /// A stretch of days in which the player places nothing.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Quiet {
     since: u64,
     /// The towns there were on the first day, and their people.
@@ -226,21 +229,21 @@ pub enum KeepError {
 }
 
 /// A card that was kept.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Card {
     pub ambition: Ambition,
     /// It stays so, whatever happens later.
     pub fulfilled: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Hand {
     Dealt([Ambition; DEALT]),
     Kept([Card; KEPT]),
 }
 
 /// How a game ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ending {
     /// Somebody fulfilled all they kept.
     Fulfilled,
@@ -249,7 +252,7 @@ pub enum Ending {
 }
 
 /// The cards on the table, one hand to each seat.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ambitions {
     hands: Vec<Hand>,
     ending: Option<Ending>,

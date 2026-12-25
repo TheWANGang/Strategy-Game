@@ -10,6 +10,8 @@
 //! Where there is a way for boats, and how long it is, comes from outside
 //! ([`County::add_lane`]), as roads do.
 
+use serde::{Deserialize, Serialize};
+
 use super::county::{County, Shipment};
 use super::roads::{
     BOAT_CARRIES, BOAT_DAYS, BOAT_LOADS_DAYS, BOAT_WOOD, BOATS_GO_FURTHER, LEAST_AT_SEA_DAYS,
@@ -19,7 +21,8 @@ use super::{BuildingKind, Good, PlotId, Town};
 use crate::ecs::Fnv;
 
 /// A boat on a lane.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Boat {
     /// Which end of the lane it lies at, or has sailed from: 0 or 1 ([`Road::ends`]).
     pub from: usize,
@@ -62,7 +65,7 @@ impl Boat {
 
 /// Which boat takes some goods: the lane, by its number in [`County::roads`], the boat's place in
 /// [`Road::fleet`], and on which of its crossings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Aboard {
     pub lane: usize,
     pub boat: usize,
@@ -292,4 +295,4 @@ impl County {
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::town) mod tests;
