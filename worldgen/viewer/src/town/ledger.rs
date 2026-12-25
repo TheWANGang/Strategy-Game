@@ -1017,7 +1017,9 @@ impl TownPlay {
             row.icon(0.0, good_icon(r.good));
             let name = |k: usize| self.villages[k].name.trim_end_matches(NEIGHBOUR);
             let good = good_name(r.good).to_lowercase();
-            two_lines(&mut row, pen, format!("{}: {} days of {good}", name(r.to), r.days), format!("from {}, {}", name(r.from), going(r.going)));
+            let should = self.county.should_have(&r);
+            let there = self.county.towns[r.to].stock().get(r.good);
+            two_lines(&mut row, pen, format!("{}: {} days of {good}", name(r.to), r.days), format!("from {}, {there} of {should}, {}", name(r.from), going(r.going)));
             let button = |text| Button::new(pen.rich(text, Face::Text, 18.0));
             if r.going == Going::Stopped {
                 let can = self.county.is_players(r.from) && self.county.is_players(r.to);
@@ -1026,9 +1028,8 @@ impl TownPlay {
                     change = Some((r, r.days));
                 }
             } else {
-                let should = self.county.should_have(&r);
                 let whose = if r.by_keeper { format!("{} set it up. Change it and it is yours. ", self.keepers_name(r.from)) } else { String::new() };
-                let hint = format!("{whose}With the way there, that is {should} {good} at the most");
+                let hint = format!("{whose}{there} {good} are there, and with the days of the way it wants {should}");
                 let less = r.days.saturating_sub(DAYS_STEP).max(LEAST_DAYS);
                 let more = (r.days + DAYS_STEP).min(MOST_KEPT);
                 for (at, text, days) in [(130.0, "-", less), (95.0, "+", more)] {
@@ -1066,7 +1067,7 @@ impl TownPlay {
             let a_day = self.county.carries(l.from, l.to).unwrap_or(0);
             two_lines(&mut row, pen, format!("{} {} to {}", l.amount, good_name(l.good).to_lowercase(), name(l.to)), format!("in {}, {a_day} a day at most", name(l.from)));
             if self.county.is_players(l.from) {
-                let button = Button::new(pen.rich("Keep it", Face::Text, 18.0));
+                let button = Button::new(pen.rich("Call off", Face::Text, 18.0));
                 if row.put_if(true, end - 92.0, vec2(92.0, 32.0), button).on_hover_text("It goes back to the stock").clicked() {
                     keep = Some(k);
                 }
@@ -1534,7 +1535,7 @@ const fn going(g: Going) -> &'static str {
         Going::Stocked => "well stocked",
         Going::Filling => "on its way",
         Going::NoneToSpare => "none to spare",
-        Going::RoadFull => "the road is full",
+        Going::RoadFull => "road full",
         Going::NoPost => "no trading post",
         Going::NoWay => "no way there",
         Going::NoUse => "nobody needs it",

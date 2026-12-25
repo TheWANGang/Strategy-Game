@@ -2133,7 +2133,7 @@ pub(crate) mod tests {
         assert!(text.contains("Waiting for the road") && text.contains("20 grain to Millbrook"), "{text}");
         assert!(text.contains("30 a day, full today"), "{text}");
         let had = p.county.towns[0].stock().get(Good::Grain);
-        desk.click(&mut p, "Keep it", 0.0);
+        desk.click(&mut p, "Call off", 0.0);
         assert_eq!((p.county.waiting().len(), p.county.towns[0].stock().get(Good::Grain)), (0, had + 20));
     }
 
@@ -2201,7 +2201,7 @@ pub(crate) mod tests {
         let r = p.county.routes()[0];
         assert_eq!((r.from, r.to, r.good, r.days, r.by_keeper), (0, 1, Good::Grain, USUAL_DAYS, false));
         let text = read_ledger(&mut p);
-        assert!(text.contains("Of standing routes") && text.contains("Millbrook: 30 days of grain"), "{text}");
+        assert!(text.contains("Of standing routes") && text.contains("Millbrook: 30 days of grain") && text.contains("from "), "{text}");
         desk.click(&mut p, "+", 0.0);
         assert_eq!((p.refusal.clone(), p.county.routes()[0].days), (None, 40));
         p.county.end_route(0);

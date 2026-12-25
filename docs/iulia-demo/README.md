@@ -118,7 +118,7 @@ on one page, once you have two.
   sell it where it is dear, so let each village make what its land is good for.
 - **To send goods** yourself to another village, build a trading post, then use the buttons on the
   page Merchants. They leave at once and arrive some days later. Only the sender needs a trading post. A road carries
-  only so much a day: the rest waits, and you can keep it after all.
+  only so much a day: the rest waits, and you can call it off.
 - **To keep a village stocked,** press Keep beside a good. What is lacking there then leaves every morning, as far as
   you can spare it. Press + or - to keep more or fewer days' worth. Whoever keeps your page Merchants sets up such routes too.
 - **To have goods brought,** ask for them on the page Merchants, whether your village has any or not. The next merchant who can
@@ -559,7 +559,7 @@ to stay behind. A road is laid between the two.
 
 Goods cover 200 m of road a day, by the quickest way, through other villages if need be. Sending them takes no people and
 costs nothing. A track carries 30 goods a day, both ways together. What is more than that waits in the village that
-sends it, and goes on the next days, the first sent first. The Merchants page lists what waits and lets you keep it.
+sends it, and goes on the next days, the first sent first. The Merchants page lists what waits and lets you call it off.
 Merchants carry their own goods, which do not count. Labels show how far goods have come, and traders walk the road behind them. The
 traders are only for show: goods travel much faster than anybody walks.
 
