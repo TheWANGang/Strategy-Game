@@ -364,7 +364,7 @@ pub struct TownPlay {
     /// Where boats have goods aboard, and what, for the labels.
     pub at_sea: Vec<(DVec2, String)>,
     /// The course of each boat, and how many of its points it has passed.
-    pub courses: Vec<(Vec<DVec2>, usize)>,
+    pub courses: Vec<(std::rc::Rc<[DVec2]>, usize)>,
     /// The plot of the building whose card is open.
     picked: Option<PlotId>,
     tool: Option<Tool>,
