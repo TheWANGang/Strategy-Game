@@ -17,6 +17,8 @@
 
 pub mod components;
 pub mod county;
+pub mod decrees;
+pub mod governor;
 pub mod hall;
 mod keeper;
 pub mod market;
@@ -83,6 +85,7 @@ crate::define_world! {
         halls: hall::Hall,
         yards: yard::Yard,
         settlers: settlers::Settlers,
+        words: decrees::Word,
     }
 }
 
@@ -233,6 +236,10 @@ pub enum Event {
         duty: hall::Duty,
     },
     BecameMayor,
+    /// The mayor looks after other towns too.
+    BecameGovernor,
+    /// The hall has grown a wing, for the other towns.
+    HallGrewWing,
     /// Whoever led the settlers here has a hall, and looks after everything in it.
     LeaderKeepsHall,
 }

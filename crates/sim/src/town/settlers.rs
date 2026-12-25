@@ -10,6 +10,7 @@
 //! [looking](County::looking) for one, and lays it out when they [set off](County::sets_off).
 
 use super::county::{County, FOUNDING_GOODS, FoundError};
+use super::decrees::Decree;
 use super::hall::{Aim, Person, Title};
 use super::{
     BuildingKind, CommandError, FIRST_PEOPLE, Good, Ground, Job, KEPT_DAYS, Plot, Resource,
@@ -111,7 +112,8 @@ impl Town {
     /// Whether nothing more can be built by a street, and no lane can be laid now to change that.
     #[must_use]
     pub fn is_full(&self) -> bool {
-        let lane = |p: &Plot| self.can_build(p.id, BuildingKind::Urban).is_ok();
+        let lanes = !self.is_decreed(Decree::KeepFields);
+        let lane = |p: &Plot| lanes && self.can_build(p.id, BuildingKind::Urban).is_ok();
         let free = |p: &Plot| {
             p.ground == Ground::Village && self.is_open(p) && self.building_on(p.id).is_none()
         };
@@ -183,11 +185,12 @@ impl County {
         for k in self.share_with(0) {
             let t = &self.towns[k];
             let is_mayor = t.hall().and_then(super::hall::Hall::title) == Some(Title::Mayor);
+            let goes = is_mayor && !t.is_decreed(Decree::StayHome);
             let rests = t.settlers().map_or(0, |s| s.rests);
             let party = match t.party() {
-                Some(_) if is_mayor => continue,
+                Some(_) if goes => continue,
                 Some(_) => None,
-                None if is_mayor
+                None if goes
                     && t.tick >= rests
                     && t.population() >= LEAST_PEOPLE
                     && t.is_full() =>
@@ -304,6 +307,7 @@ impl County {
         if let Some(Ok(at)) = at {
             new.start(at, hall);
         }
+        self.joins_province(to, from);
         Ok(to)
     }
 }

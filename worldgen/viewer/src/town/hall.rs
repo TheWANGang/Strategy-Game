@@ -4,6 +4,7 @@
 use eframe::egui::{Button, Rect, Ui, vec2};
 use sim::town::hall::{Aim, Duty, LET_BE_DAYS, NAMES as PEOPLE, Order, Person, ROOM_DAYS, Title, Trait, Why};
 
+use super::decrees::decree_name;
 use super::ledger::{many, plaque};
 use super::*;
 use crate::style::{Icon, Part};
@@ -23,10 +24,11 @@ pub(super) fn title_name(t: Title) -> &'static str {
         Title::Keeper => "Keeper",
         Title::Steward => "Steward",
         Title::Mayor => "Mayor",
+        Title::Governor => "Governor",
     }
 }
 
-fn trait_name(t: Trait) -> &'static str {
+pub(super) fn trait_name(t: Trait) -> &'static str {
     match t {
         Trait::Thrifty => "Thrifty",
         Trait::Mason => "Stone-minded",
@@ -111,6 +113,7 @@ fn because(why: Why) -> String {
         Why::Plenty(g) => format!("There is far more {} than anybody needs", good(g)),
         Why::Habit(t) => habit(t).into(),
         Why::Asked(a) => format!("You asked for {}", aim_looks(a).1.to_lowercase()),
+        Why::Decreed(d) => format!("You decreed it: {}", lower_first(&decree_name(d))),
         Why::Room => "Newcomers would have nowhere to live".into(),
         Why::Rising => "There are peasants ready to become townsfolk".into(),
         Why::Places(j) => format!("There is room for more {}", job(j)),
@@ -250,11 +253,12 @@ impl TownPlay {
             pen.band(ui, "Settlers", Part::Building);
         }
         let mut did = self.settlers_on_page(ui, pen, self.here).map(Did::Order);
-        let title = h.title().map_or("", title_name);
+        let title = self.title_of(self.here).map_or("", title_name);
         pen.band(ui, "Who keeps the hall", Part::Hall);
         if person(ui, pen, who, &format!("{title} {}", called(who)), "Let them go") {
             did = Some(Did::Order(Command::Dismiss));
         }
+        self.of_governors(ui, pen, self.here);
         pen.band(ui, "What they should work towards", Part::Hall)
             .on_hover_text("It counts on every page they look after, along with what they are like. People are kept warm and fed first");
         pen.space(ui, 4.0);

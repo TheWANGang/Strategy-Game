@@ -12,6 +12,7 @@
 //! People are still counted in groups. A keeper is one of them who also has a name: they keep
 //! their job, their purse and their place in their group.
 
+use super::decrees::Decree;
 use super::{Building, BuildingKind, Class, Command, CommandError, Event, Good, Job, PlotId, Town};
 use crate::ecs::{Entity, Fnv, Permille, StateHash};
 
@@ -139,6 +140,8 @@ pub enum Title {
     Steward,
     /// Keeps every page, in a town hall.
     Mayor,
+    /// A mayor who was given other towns as well ([`super::governor`]).
+    Governor,
 }
 
 /// What a keeper can do.
@@ -204,6 +207,8 @@ pub enum Why {
     Habit(Trait),
     /// The player asked for it.
     Asked(Aim),
+    /// The player wants it of all towns.
+    Decreed(Decree),
     /// Newcomers would have nowhere to live.
     Room,
     /// There are peasants ready to become townsfolk.
@@ -276,6 +281,9 @@ pub struct Hall {
     was_mayor: bool,
     /// The player's, so it stays when the keeper goes.
     aim: Option<Aim>,
+    /// Days that other towns have been looked after from here, up to [`super::governor::WING_DAYS`].
+    pub(super) governed: u32,
+    pub(super) was_governor: bool,
 }
 
 impl Hall {
@@ -291,6 +299,8 @@ impl Hall {
             let_be: Vec::new(),
             was_mayor: false,
             aim: None,
+            governed: 0,
+            was_governor: false,
         }
     }
 
@@ -355,6 +365,11 @@ impl Hall {
         })
     }
 
+    pub(super) fn means_to_build(&self, what: BuildingKind) -> bool {
+        let plan = self.plan(Duty::Building).map(|p| p.order);
+        matches!(plan, Some(Order::Build { kind, .. }) if kind == what)
+    }
+
     pub(super) fn may(&self, about: Matter) -> bool {
         self.let_be.iter().all(|(m, _)| *m != about)
     }
@@ -374,8 +389,8 @@ impl Hall {
     }
 
     /// The plan for a page is done with, whether it came to anything or not.
-    pub(super) fn is_done(&mut self, duty: Duty, now: u64) {
-        let rests = if self.room(duty) == Permille::ONE {
+    pub(super) fn is_done(&mut self, duty: Duty, now: u64, well_governed: bool) {
+        let rests = if well_governed || self.room(duty) == Permille::ONE {
             RESTS_DAYS_IN_ROOM
         } else {
             RESTS_DAYS
@@ -618,8 +633,9 @@ impl Town {
                 return;
             }
             let done = order.command().is_some_and(|c| self.carry_out(c).is_ok());
+            let governed = self.is_well_governed();
             if let Some(h) = self.hall_mut() {
-                h.is_done(duty, now);
+                h.is_done(duty, now, governed);
             }
             if done {
                 events.push(Event::Kept { order, why });
@@ -664,6 +680,9 @@ impl StateHash for Plan {
     fn hash_into(&self, h: &mut Fnv) {
         self.order.hash_into(h);
         h.write_u64(self.due);
+        if let Why::Decreed(d) = self.why {
+            d.hash_into(h);
+        }
         let (tag, what) = match self.why {
             Why::Lack(n) => (0, n as u8),
             Why::Short(g) => (1, g as u8),
@@ -681,6 +700,7 @@ impl StateHash for Plan {
             Why::ShortThere(g) => (13, g as u8),
             Why::NoSchool => (14, 0),
             Why::Asked(a) => (15, a as u8),
+            Why::Decreed(_) => (16, 0),
         };
         h.write_u8(tag);
         h.write_u8(what);
@@ -713,6 +733,8 @@ impl StateHash for Hall {
         }
         self.was_mayor.hash_into(h);
         h.write_u8(self.aim.map_or(0, |a| a as u8 + 1));
+        h.write_u32(self.governed);
+        self.was_governor.hash_into(h);
     }
 }
 
