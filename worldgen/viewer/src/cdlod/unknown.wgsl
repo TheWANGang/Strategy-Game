@@ -50,31 +50,35 @@ fn place_at(px: vec2<f32>, y: f32) -> vec2<f32> {
     return p.xz + u.eye.xz * up + u.origin.xz;
 }
 
-// Round heaps of one size, 0 to 1 high.
-fn heaps(q0: vec2<f32>, salt: u32) -> f32 {
+// Round heaps of one size, 0 to 1 high (x), and how they rise along each axis (yz).
+fn heaps(q0: vec2<f32>, salt: u32) -> vec3<f32> {
     let q = q0 + (vec2<f32>(vnoise(q0 * 1.7, salt + 5u), vnoise(q0 * 1.7, salt + 6u)) - 0.5) * 0.3;
     let i = vec2<i32>(floor(q));
     var top = 0.0;
+    var rise = vec2<f32>(0.0);
     for (var k = 0; k < 9; k++) {
         let c = i + vec2<i32>(k % 3 - 1, k / 3 - 1);
         let o = vec2<f32>(hash2(c, salt), hash2(c, salt + 1u)) * 0.8 + 0.1;
         let r = 0.5 + 0.45 * hash2(c, salt + 4u);
         let v = vec2<f32>(c) + o - q;
-        let z = sqrt(max(1.0 - dot(v, v) / (r * r), 0.0)) * r;
+        let z = sqrt(max(r * r - dot(v, v), 0.0));
+        if z > top {
+            rise = v / max(z, 0.12);
+        }
         // They run into each other where they meet.
         let m = max(0.12 - abs(top - z), 0.0) / 0.12;
         top = max(top, z) + m * m * 0.03;
     }
-    return clamp(top, 0.0, 1.0);
+    return vec3<f32>(clamp(top, 0.0, 1.0), rise);
 }
 
 struct BankAt {
-    y: f32,    // how high it stands (m)
-    high: f32, // 0 in a fold, 1 on a crown
+    rise: vec2<f32>, // along x and z
+    high: f32,       // 0 in a fold, 1 on a crown
 }
 
 fn bank_at(xz: vec2<f32>, d: f32, finest: f32) -> BankAt {
-    var y = 0.0;
+    var rise = vec2<f32>(0.0);
     var high = 0.0;
     var all = 0.0;
     for (var k = 0; k < BANK_SIZES; k++) {
@@ -84,12 +88,12 @@ fn bank_at(xz: vec2<f32>, d: f32, finest: f32) -> BankAt {
             continue;
         }
         let h = heaps((xz - BANK_WIND * bank.grid.w) / wide, 821u + u32(k) * 7u);
-        y += h * BANK_TALL[k] * stands;
+        rise += h.yz * (BANK_TALL[k] * stands / wide);
         let w = stands / (1.0 + 0.004 * wide);
-        high += h * w;
+        high += h.x * w;
         all += w;
     }
-    return BankAt(y, high / max(all, 1e-3));
+    return BankAt(rise, high / max(all, 1e-3));
 }
 
 @fragment
@@ -121,10 +125,7 @@ fn fs_unknown(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     if cover <= 0.0 || here.high < 0.62 * (1.0 - cover) {
         return vec4<f32>(BANK_SHADOW, bank_shadow(d));
     }
-    let e = max(px_m * 1.5, 6.0);
-    let hx = bank_at(xz + vec2<f32>(e, 0.0), d, finest).y - here.y;
-    let hz = bank_at(xz + vec2<f32>(0.0, e), d, finest).y - here.y;
-    let n = normalize(vec3<f32>(-hx, e, -hz));
+    let n = normalize(vec3<f32>(-here.rise.x, 1.0, -here.rise.y));
     let shade = clamp(floor(bank_shade(dot(n, u.sun.xyz) - u.sun.y, here.high, d) + 0.5), 0.0, 5.0);
     return vec4<f32>(textureLoad(palette, vec2<i32>(i32(shade), i32(MAT_CLOUDBANK) - 1), 0).rgb, 1.0);
 }
