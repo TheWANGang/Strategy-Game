@@ -6,7 +6,8 @@ members = [
     "crates/host",
     "crates/lobby",
     "crates/sim",
-    "crates/networking/transport",
+    "crates/networking/transport-rtc",
+    "crates/networking/transport-ws",
 ]
 # The game is a workspace of its own (apps/game/README.md). The others were built on
 # the deleted networking v2 crates and are parked until networking v3 replaces what
@@ -26,7 +27,8 @@ publish = false
 
 [workspace.dependencies]
 sim = { path = "crates/sim" }
-transport = { path = "crates/networking/transport" }
+transport-rtc = { path = "crates/networking/transport-rtc" }
+transport-ws = { path = "crates/networking/transport-ws" }
 lobby = { path = "crates/lobby" }
 host = { path = "crates/host" }
 
@@ -39,11 +41,12 @@ host = { path = "crates/host" }
 # may use; crates without `external` are unrestricted.
 [workspace.metadata.architecture]
 sim = { deps = [], external = ["serde"] }
-transport = { deps = [] }
+transport-rtc = { deps = [] }
+transport-ws = { deps = [] }
 lobby = { deps = [] }
 host = { deps = ["sim"] }
-web = { deps = ["sim", "transport"] }
-native = { deps = ["sim", "transport"] }
+web = { deps = ["sim", "transport-rtc"] }
+native = { deps = ["sim", "transport-rtc"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

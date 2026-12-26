@@ -1,0 +1,35 @@
+//! The interface both backends implement.
+
+mod config;
+mod error;
+mod socket;
+
+pub use config::SocketConfig;
+pub use error::{Error, Result};
+pub use socket::{Socket, SocketHandler};
+
+/// `Send` natively, and no requirement on `wasm32`, where browser objects belong to
+/// one thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub trait MaybeSend: Send {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Send + ?Sized> MaybeSend for T {}
+
+/// `Send` natively, and no requirement on `wasm32`, where browser objects belong to
+/// one thread.
+#[cfg(target_arch = "wasm32")]
+pub trait MaybeSend {}
+#[cfg(target_arch = "wasm32")]
+impl<T: ?Sized> MaybeSend for T {}
+
+/// `Sync` natively, and no requirement on `wasm32`.
+#[cfg(not(target_arch = "wasm32"))]
+pub trait MaybeSync: Sync {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Sync + ?Sized> MaybeSync for T {}
+
+/// `Sync` natively, and no requirement on `wasm32`.
+#[cfg(target_arch = "wasm32")]
+pub trait MaybeSync {}
+#[cfg(target_arch = "wasm32")]
+impl<T: ?Sized> MaybeSync for T {}

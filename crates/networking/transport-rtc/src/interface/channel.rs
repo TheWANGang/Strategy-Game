@@ -31,7 +31,7 @@ pub enum Reliability {
 /// Settings for a data channel. Both peers must use the same.
 ///
 /// ```
-/// use transport::{ChannelConfig, Reliability};
+/// use transport_rtc::{ChannelConfig, Reliability};
 ///
 /// const TURNS: ChannelConfig = ChannelConfig::reliable(1, "turns");
 /// const CURSORS: ChannelConfig =

@@ -1863,7 +1863,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "transport"
+name = "transport-rtc"
 version = "0.1.0"
 dependencies = [
  "async-trait",
@@ -1877,6 +1877,14 @@ dependencies = [
  "wasm-bindgen-test",
  "web-sys",
  "webrtc",
+]
+
+[[package]]
+name = "transport-ws"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "tokio",
 ]
 
 [[package]]

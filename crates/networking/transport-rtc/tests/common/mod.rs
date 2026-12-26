@@ -9,7 +9,7 @@ use std::fmt::Debug;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use bytes::Bytes;
-use transport::{
+use transport_rtc::{
     Channel, ChannelConfig, ChannelHandler, DataChannel, Error, IceCandidate, MAX_CHANNEL_ID,
     MAX_MESSAGE_BYTES, Peer, PeerConfig, PeerConnection, PeerHandler, PeerState, Reliability,
     SessionDescription,

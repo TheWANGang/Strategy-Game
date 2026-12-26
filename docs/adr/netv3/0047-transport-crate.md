@@ -17,7 +17,7 @@ support many channels on one connection.
 
 ## Decision
 
-- **One crate, `transport`,** holds the interface and both backends. The target chooses
+- **One crate, `transport-rtc`,** holds the interface and both backends. The target chooses
   the backend, so nothing above has to.
 - **Events arrive on handler traits,** `PeerHandler` and `ChannelHandler`. Calls that set
   a connection up are async and return their result. `send` is neither: it queues the
@@ -26,10 +26,10 @@ support many channels on one connection.
 - **Both peers declare the same channels, with fixed ids** (WebRTC calls them
   "negotiated"), before the offer or answer. Each handler is in place before a message
   can arrive, and it does not matter who offers.
-- **Transport does not signal.** It produces and accepts offers, answers and candidates;
+- **It does not signal.** It produces and accepts offers, answers and candidates;
   carrying them is another layer's work.
 
-The exact rules are in the [crate's README](../../../crates/networking/transport/README.md).
+The exact rules are in the [crate's README](../../../crates/networking/transport-rtc/README.md).
 
 ## Consequences
 

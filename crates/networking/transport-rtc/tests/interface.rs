@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use transport::{
+use transport_rtc::{
     ChannelConfig, ChannelHandler, DataChannel, Error, IceCandidate, PeerConfig, PeerConnection,
     PeerHandler, PeerState, Result, SessionDescription,
 };
@@ -120,7 +120,7 @@ async fn a_fake_can_stand_in() {
 
 #[tokio::test]
 async fn the_real_peer_fits_the_same_code() {
-    let result = tokio::spawn(greet::<transport::Peer>(Received::default())).await;
+    let result = tokio::spawn(greet::<transport_rtc::Peer>(Received::default())).await;
     // Its channel is not open yet, so the greeting is refused.
     assert!(matches!(
         result.unwrap().map(|_| ()),

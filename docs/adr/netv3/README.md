@@ -10,9 +10,12 @@ stand until a record here replaces them.
 ## Records
 
 - [0047: Transport: one crate, handler traits, declared channels](0047-transport-crate.md)
+- [0048: WebSocket transport: a crate of its own](0048-websocket-transport-crate.md)
 
 ## Open questions
 
+- Does `transport-ws` also accept connections for the signaling server, or only make them?
+- What are the size limits of a WebSocket message and its send buffer?
 - What do signaling messages look like, and does the server keep its version 2 design?
 - Who offers when two peers want to connect at the same time?
 - What happens when a connection fails: restart ICE, or connect anew?

@@ -1,6 +1,6 @@
 //! The native half of the check that native and browser peers work together.
 //!
-//! `tests/interop.rs` is the browser half. `scripts/test-transport-web.sh` runs both.
+//! `tests/interop.rs` is the browser half. `scripts/test-transport-rtc-web.sh` runs both.
 //!
 //! Each WebSocket connection gets a native peer that echoes every message. The path
 //! `/native-offers` makes the native peer send the offer; otherwise it waits for one.
@@ -25,7 +25,7 @@ mod native {
     use tokio::sync::mpsc;
     use tokio_tungstenite::tungstenite::Message;
     use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
-    use transport::{
+    use transport_rtc::{
         Channel, ChannelConfig, ChannelHandler, DataChannel, IceCandidate, Peer, PeerConfig,
         PeerConnection, PeerHandler, PeerState, Reliability, SessionDescription,
     };

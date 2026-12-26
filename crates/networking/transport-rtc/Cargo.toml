@@ -1,5 +1,5 @@
 [package]
-name = "transport"
+name = "transport-rtc"
 description = "WebRTC peer connections and data channels, with one interface for native and web."
 version.workspace = true
 edition.workspace = true

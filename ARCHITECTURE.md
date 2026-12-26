@@ -5,7 +5,8 @@ work on different parts at the same time without breaking each other.
 
 Status: the crate boundaries are **proposed** in [ADR 0005](docs/adr/architecture/0005-crate-boundaries.md).
 Networking is being rebuilt as version 3 ([ADR 0047](docs/adr/netv3/0047-transport-crate.md)).
-Only its lowest layer, `transport`, exists. The version 2 crates are deleted.
+Only its lowest layer exists: `transport-rtc`, and a skeleton of `transport-ws`
+([ADR 0048](docs/adr/netv3/0048-websocket-transport-crate.md)). The version 2 crates are deleted.
 `client`, `signaling` and `networking-demo` were built on them: their source is still
 here, but they are outside the workspace and do not build. The old specification is in
 [docs/net-old](docs/net-old/README.md).
@@ -17,11 +18,12 @@ Most of what crosses those boundaries is not decided yet; see the
 ```
 layer 2   apps         web    native
 layer 1   roles        lobby  host
-layer 0   foundation   sim    transport
+layer 0   foundation   sim    transport-rtc    transport-ws
 ```
 
 A crate may depend only on crates in lower layers, and only on the specific crates
-the table below allows. `sim` and `transport` are independent of each other.
+the table below allows. The crates in layer 0 are
+independent of each other.
 
 The allowed edges are listed in `[workspace.metadata.architecture]` in the root
 `Cargo.toml`, and CI fails on any other edge (`scripts/check-architecture.sh`).
@@ -29,11 +31,12 @@ The allowed edges are listed in `[workspace.metadata.architecture]` in the root
 | Crate | May depend on | Owns |
 |-------|---------------|------|
 | `sim` | nothing (no external crates without an allowlist entry) | Game rules, full game state, each player's view of it, deterministic randomness. |
-| `transport` | nothing in the workspace | WebRTC peer connections and data channels, with one interface for native and web. Knows nothing about signaling or the game. |
+| `transport-rtc` | nothing in the workspace | WebRTC peer connections and data channels, with one interface for native and web. Knows nothing about signaling or the game. |
+| `transport-ws` | nothing in the workspace | A WebSocket connection to a server, with one interface for native and web. A skeleton: it cannot connect yet. |
 | `lobby` | nothing yet | Finding peers and handing out the resulting connections. Empty until networking v3 reaches it. |
 | `host` | `sim` | Retired as a separate role. Empty. |
-| `web` | `sim`, `transport` | Browser presentation and input. |
-| `native` | `sim`, `transport` | Native presentation and input. |
+| `web` | `sim`, `transport-rtc` | Browser presentation and input. |
+| `native` | `sim`, `transport-rtc` | Native presentation and input. |
 
 The playable game is [`apps/game`](apps/game/README.md): one crate for the browser and the desktop,
 which draws the world and runs the interface on top of `sim`. It is a Cargo workspace of its own, so it
@@ -54,7 +57,7 @@ the code, plus a few that sit outside it:
 | protocol | `protocol` |
 | net | superseded by netv2 |
 | netv2 | being replaced by netv3; its decisions above the transport still stand |
-| netv3 | `transport` |
+| netv3 | `transport-rtc`, `transport-ws` |
 | multiplayer | superseded by netv2 |
 | presentation | `native` |
 | architecture, process | everything |
@@ -64,8 +67,8 @@ the code, plus a few that sit outside it:
 1. **`sim` is pure.** No IO, clock, threads, floats, or iteration over hashed
    collections. The compiler and clippy enforce what they can (`crates/sim/clippy.toml`).
    Anything `sim` needs from outside arrives as data.
-2. **Networking is game-agnostic.** `transport` moves opaque bytes. Whether it runs
-   natively or in a browser must not show above it.
+2. **Networking is game-agnostic.** The transport crates move opaque bytes. Whether they
+   run natively or in a browser must not show above them.
 3. **Subsystems do not share a data channel.** Each declares its own, with a fixed id.
 4. **Each crate can be tested on its own.** Where a crate needs a lower layer at test
    time, it uses a fake (for example an in-memory transport) rather than the real thing.

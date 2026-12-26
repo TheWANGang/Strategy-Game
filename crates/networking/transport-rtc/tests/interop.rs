@@ -1,7 +1,7 @@
 //! The browser half of the check that native and browser peers work together.
 //!
 //! Ignored unless asked for, as it needs `examples/interop.rs` running.
-//! `scripts/test-transport-web.sh` runs both.
+//! `scripts/test-transport-rtc-web.sh` runs both.
 #![cfg(target_arch = "wasm32")]
 #![allow(clippy::unwrap_used)]
 
@@ -9,7 +9,7 @@ mod common;
 
 use bytes::Bytes;
 use common::{ChannelEvent, Log, PeerEvent, Side, until};
-use transport::{
+use transport_rtc::{
     ChannelConfig, DataChannel, IceCandidate, MAX_MESSAGE_BYTES, PeerConnection, PeerState,
     Reliability, SessionDescription,
 };
