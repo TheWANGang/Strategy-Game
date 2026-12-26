@@ -330,9 +330,38 @@ fn bolt_seen(air: vec2<f32>, ground: vec3<f32>) -> f32 {
 // --- Wet ground and settled snow ---
 const WET_DROP: f32 = 0.6;
 
+// Winter's own snow (season.rs) lies by how cold the place is then: none over the first of
+// these (°C), and as much as there ever is under the second. Warmer than real snow, on purpose:
+// villages lie where the coldest month has 4 to 8 °C, and their winter should show.
+const SNOW_FROM_C: f32 = 10.0;
+const SNOW_FULL_C: f32 = 0.0;
+const SNOW_MOST: f32 = 0.8; // paths and fields still show through
+
+// A cell's coldest month (°C), as season.rs `cold_byte` packs it.
+fn cold_c(byte: u32) -> f32 {
+    return f32(byte) * 0.25 - 32.0;
+}
+
+// Whether winter can lay snow at all, wherever it is coldest: else the cold needs no looking up.
+fn is_frosty() -> bool {
+    return u.screen.w < 50.0;
+}
+
+// The coldest month between four cells: `row0` and `row1` hold their bytes, `f` how far it is from
+// the first to the next.
+fn cold_between(row0: vec2<u32>, row1: vec2<u32>, f: vec2<f32>) -> f32 {
+    return mix(mix(cold_c(row0.x), cold_c(row0.y), f.x), mix(cold_c(row1.x), cold_c(row1.y), f.x), f.y);
+}
+
+// How much snow the season lays where the coldest month has `cold` °C.
+fn winter_snow(cold: f32) -> f32 {
+    return SNOW_MOST * (1.0 - smoothstep(SNOW_FULL_C, SNOW_FROM_C, cold + u.screen.w));
+}
+
 // Whether settled snow covers this spot: flat ground first, in world-fixed drifts.
-fn snow_covers(n: vec3<f32>, xz: vec2<f32>, art: f32) -> bool {
-    let amount = u.weather_ground.y;
+// `winter`: how much of it the season lays here (`winter_snow`).
+fn snow_covers(n: vec3<f32>, xz: vec2<f32>, art: f32, winter: f32) -> bool {
+    let amount = max(u.weather_ground.y, winter);
     if amount <= 0.0 {
         return false;
     }

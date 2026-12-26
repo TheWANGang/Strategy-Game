@@ -69,28 +69,73 @@ impl Resource {
     pub const ALL: [Self; 5] = [Self::Fish, Self::Hunt, Self::Fruit, Self::Stone, Self::Iron];
 }
 
-/// Which resources a parcel has.
+/// How good the land of a parcel is for growing things. Unlike a [`Resource`], every parcel has some.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum Soil {
+    Poor,
+    #[default]
+    Fair,
+    Rich,
+}
+
+impl Soil {
+    pub const ALL: [Self; 3] = [Self::Poor, Self::Fair, Self::Rich];
+
+    /// What farms and vegetable gardens give, in thousandths of what they do on fair soil.
+    #[must_use]
+    pub const fn grows(self) -> u32 {
+        super::balance::soil::GROWS[self as usize]
+    }
+
+    /// What comes of `n` that would grow on fair soil.
+    pub(super) fn of(self, n: u32) -> u32 {
+        let n = u64::from(n) * u64::from(self.grows()) / 1000;
+        u32::try_from(n).unwrap_or(u32::MAX)
+    }
+}
+
+/// What a parcel has by nature: which resources, and how good its soil is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Resources(#[serde(with = "By::<Resource>")] [bool; Resource::ALL.len()]);
+pub struct Resources {
+    #[serde(flatten, with = "By::<Resource>")]
+    has: [bool; Resource::ALL.len()],
+    /// Not in saves from before there was any difference.
+    #[serde(default)]
+    soil: Soil,
+}
 
 impl Resources {
     /// These and one more.
     #[must_use]
     pub const fn and(mut self, r: Resource) -> Self {
-        self.0[r as usize] = true;
+        self.has[r as usize] = true;
         self
     }
 
     /// These but for one.
     #[must_use]
     pub const fn without(mut self, r: Resource) -> Self {
-        self.0[r as usize] = false;
+        self.has[r as usize] = false;
         self
     }
 
     #[must_use]
     pub const fn has(self, r: Resource) -> bool {
-        self.0[r as usize]
+        self.has[r as usize]
+    }
+
+    /// The same on other soil.
+    #[must_use]
+    pub const fn on(mut self, soil: Soil) -> Self {
+        self.soil = soil;
+        self
+    }
+
+    #[must_use]
+    pub const fn soil(self) -> Soil {
+        self.soil
     }
 }
 
@@ -1007,9 +1052,10 @@ impl StateHash for Village {
         for n in self.stock.0 {
             h.write_u32(n);
         }
-        for r in self.resources.0 {
+        for r in self.resources.has {
             r.hash_into(h);
         }
+        h.write_u8(self.resources.soil as u8);
         h.write_u32(self.hunt);
         h.write_u32(self.since_arrival);
         for s in self.enough {

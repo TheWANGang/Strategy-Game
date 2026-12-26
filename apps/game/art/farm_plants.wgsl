@@ -199,7 +199,7 @@ fn grown_paint(q: vec3<f32>, n: vec3<f32>, part: u32, h: HouseF, st: HouseStyle,
             o.mat = leaf[sorts];
             let s = season();
             let dot_ = leaf_cell(q, max(0.42, px), salt + 3u);
-            if s == 3 && own > 0.3 {
+            if s == 3 && season_third() > 0 && own > 0.3 {
                 o.mat = select(MAT_LINEN, MAT_FAIR, sorts == 0u && own > 0.75); // in blossom
                 o.tone = 0.1 + (own - 0.6) * 1.2;
             } else if s == 2 {

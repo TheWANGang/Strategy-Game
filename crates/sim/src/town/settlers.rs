@@ -12,6 +12,7 @@
 use serde::{Deserialize, Serialize};
 
 pub use super::balance::settlers::*;
+use super::balance::soil::LIKED;
 use super::county::{County, FOUNDING_GOODS, FoundError};
 use super::decrees::Decree;
 use super::hall::{Aim, Person, Title};
@@ -247,7 +248,7 @@ impl County {
     }
 
     /// How good a place is for settlers from a village: what its land has that none of the player's
-    /// does counts for most, then room, then a short road.
+    /// does counts for most, then room, then good soil and a short road.
     #[must_use]
     pub fn likes(&self, has: Resources, plots: u32, road_m: u32) -> u32 {
         let own = self.share_with(self.seat());
@@ -257,7 +258,7 @@ impl County {
         });
         let new = u32::try_from(new.count()).unwrap_or(0);
         let near = 5_000u32.saturating_sub(road_m) / 100;
-        new * 40 + plots.min(60) + near
+        new * 40 + plots.min(60) + LIKED[has.soil() as usize] + near
     }
 
     /// Founds a village as [`County::found`] does, with the settlers a mayor has sent: those who

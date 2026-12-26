@@ -130,6 +130,15 @@ pub mod season {
     pub(in crate::town) const GROWS: [u32; 4] = [1000, 1000, 1500, 500];
 }
 
+/// What the soil of a parcel changes, from poor to rich.
+pub mod soil {
+    /// What farms and vegetable gardens give, in thousandths.
+    pub(in crate::town) const GROWS: [u32; 3] = [600, 1000, 1400];
+    /// How much settlers think of it when they look for a place. A resource that none of the
+    /// player's towns has counts for 40.
+    pub(in crate::town) const LIKED: [u32; 3] = [0, 20, 40];
+}
+
 /// What goods give, and what makes people happy.
 pub mod people {
     use super::*;

@@ -22,6 +22,7 @@
 //   then per parcel: region slot | water << 8.
 @group(0) @binding(8) var parcel_map: texture_2d<u32>;
 @group(0) @binding(9) var<storage, read> borders: array<u32>;
+@group(0) @binding(10) var land_cover: texture_2d<u32>; // cover.wgsl `cover_tex`
 const PARCEL_ID: u32 = 0x0fffffffu; // the rest: how far the cells round it are its own (borders.rs)
 const B_HEADER: u32 = 8u;
 // The things atlas (things.wgsl), and its dabs' colours once lit.
@@ -447,6 +448,24 @@ fn light_px(px: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     return light_thing(albedo_at(px, size), normal_at(px, size), light_pos, lp, size);
 }
 
+fn cold_byte_at(c: vec2<i32>, dim: vec2<i32>) -> u32 {
+    let x = ((c.x % dim.x) + dim.x) % dim.x; // worlds wrap east-west
+    return textureLoad(land_cover, vec2<i32>(x, clamp(c.y, 0, dim.y - 1)), 0).a >> 8u;
+}
+
+// How much snow the season lays at a world point (art/weather.wgsl `winter_snow`).
+fn winter_at(xz: vec2<f32>) -> f32 {
+    if !is_frosty() {
+        return 0.0;
+    }
+    let dim = vec2<i32>(textureDimensions(land_cover));
+    let q = xz / (u.world.y / f32(dim.x)) - 0.5;
+    let c = vec2<i32>(floor(q));
+    let row0 = vec2<u32>(cold_byte_at(c, dim), cold_byte_at(c + vec2<i32>(1, 0), dim));
+    let row1 = vec2<u32>(cold_byte_at(c + vec2<i32>(0, 1), dim), cold_byte_at(c + vec2<i32>(1, 1), dim));
+    return winter_snow(cold_between(row0, row1, fract(q)));
+}
+
 fn light_thing(g: vec4<f32>, nk: vec4<f32>, light_pos: vec3<f32>, lp: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     var id = u32(round(g.r * 255.0));
     let tone = (g.g - 0.5) * 8.0;
@@ -462,7 +481,7 @@ fn light_thing(g: vec4<f32>, nk: vec4<f32>, light_pos: vec3<f32>, lp: vec2<i32>,
     let n = normalize(nk.xyz * 2.0 - 1.0);
     let ltone = tone;
     let world = light_pos + u.origin.xyz;
-    if id != MAT_SMOKE && snow_covers(n, world.xz, u.eye.w) {
+    if id != MAT_SMOKE && snow_covers(n, world.xz, u.eye.w, winter_at(world.xz)) {
         id = MAT_SNOW;
     }
     let contact = clamp(g.a, 0.0, 0.48);
