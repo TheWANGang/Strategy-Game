@@ -38,8 +38,8 @@ fn into_unknown(world_xz: vec2<f32>) -> f32 {
         let q = clamp(i + vec2<i32>(k % 3 - 1, k / 3 - 1), vec2<i32>(0), last);
         sum += textureLoad(into_map, q, 0).r * wx[k % 3] * wz[k / 3];
     }
-    let off = max(max(-world_xz, world_xz - u.world.yz), vec2<f32>(0.0));
-    return sum + length(off);
+    let off = length(max(max(-world_xz, world_xz - vec2<f32>(last + 1) * bank.world.x), vec2<f32>(0.0)));
+    return select(sum, max(sum, off), off > 0.0);
 }
 
 // The world place (m) that a pixel shows at a height over the sea.
