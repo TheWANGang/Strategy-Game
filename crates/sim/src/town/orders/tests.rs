@@ -161,7 +161,7 @@ fn any_rule(r: &mut Rng, c: &County, town: usize, to: usize) -> Order {
         3 => Decree::Tax(Permille::new(300)),
         _ => Decree::Firewood,
     };
-    match r.below(14) {
+    match r.below(15) {
         0 if on => Order::Decree(decree),
         0 => Order::Repeal(decree),
         1 if on => Order::Give { town, governor: to },
@@ -211,6 +211,11 @@ fn any_rule(r: &mut Rng, c: &County, town: usize, to: usize) -> Order {
                 rule: pick(r, &Rule::ALL),
             },
         },
+        13 if on => Order::Meet {
+            party: c.refugees().first().map_or(1, |p| p.id),
+            welcome: pick(r, &[Welcome::TakeIn, Welcome::Feed, Welcome::TurnAway]),
+        },
+        13 => Order::SetGates(pick(r, &[Gates::Ask, Gates::Beds, Gates::Shut])),
         _ => match r.below(4) {
             0 => Order::CallRegion {
                 seat: town,

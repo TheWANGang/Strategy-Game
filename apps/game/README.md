@@ -161,7 +161,13 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   find their way by what has been seen, and each evening go round what turned out to be in it. The rules are
   `sim::town::scouts`, the rest `src/town/scouts.rs`. A band sees the land in the same way before it settles, and parties on
   foot share their controls (`src/lead.rs`). The more land has been seen, the further out the view goes (`Camera::stay_near`). Off unless asked for.
-- Not shared in multiplayer.
+- Friends can run one realm together (`src/town/shared.rs`): connect to a room under Multiplayer in the World panel, or open
+  its invite link. The first in the room hosts and begins the game, and the others are given it as it is, whenever they come.
+  Everybody can do everything and pause or speed up the one clock, and nothing is hidden. The host's copy counts: what
+  guests want done goes there, and what was done goes to all, in one order. Each has their own view, and the host keeps the
+  save. When the host leaves, the others go on alone from there. The ambition cards are the host's, a band is not shared until
+  it settles, and all need the same build. Anything new that a player can decide has to be an `Order` given by
+  `TownPlay::bid`, and what comes of it goes in `TownPlay::carry_out`, or the others will not see it.
 - It saves itself every few seconds and when the page is left or covered, in the browser's storage for this page (natively
   in the app's folder), and opens again paused where it was. Settings has a new game, which keeps the last one, and the way
   back to it. A save holds the state and not the orders (`src/town/save.rs`, `src/saves.rs`), so later rules go on with

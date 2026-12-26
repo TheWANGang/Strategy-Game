@@ -36,11 +36,10 @@ impl TownPlay {
         let said = self.says_of(&order);
         let ashore = self.county.lands();
         let founded = self.county.obey(&order)?;
-        if let Some((text, tone)) = said {
-            match order {
-                Order::Embark { from, .. } | Order::TurnBack { from } => self.write(from, text, tone),
-                _ => self.tell(self.today(), text, tone),
-            }
+        match said {
+            Some((Some(village), text, tone)) => self.write(village, text, tone),
+            Some((None, text, tone)) => self.tell(self.today(), text, tone),
+            None => {}
         }
         match &order {
             Order::Embark { .. } => self.bound.extend(bound),
@@ -61,9 +60,15 @@ impl TownPlay {
         Ok(founded)
     }
 
-    /// What the log says of an order, as things stand before it.
-    fn says_of(&self, order: &Order) -> Option<(String, Tone)> {
-        Some(match order {
+    /// What the log says of an order, as things stand before it, and in which village it is.
+    fn says_of(&self, order: &Order) -> Option<(Option<usize>, String, Tone)> {
+        let village = match order {
+            Order::Embark { from, .. } | Order::TurnBack { from } => Some(*from),
+            Order::Meet { party, .. } => self.gates_of(*party).map(|g| g.0),
+            _ => None,
+        };
+        let (text, tone) = match order {
+            Order::Meet { party, welcome } => refugees::met(self.gates_of(*party)?.1, *welcome),
             Order::Answer { matter, answer } => (self.decided(*matter, *answer), Tone::Good),
             Order::MakeLaw(law) => (format!("A new law holds in your kingdom: {}", hall::lower_first(laws::law_name(*law))), Tone::Good),
             Order::UnmakeLaw(law) => (format!("You took a law back: {}", hall::lower_first(laws::law_name(*law))), Tone::Fair),
@@ -74,7 +79,8 @@ impl TownPlay {
             }
             Order::TurnBack { .. } => ("The settlers found no land to live on, and have come home".into(), Tone::Poor),
             _ => return None,
-        })
+        };
+        Some((village, text, tone))
     }
 
     /// Gives an order, and tells the player if it is refused.
