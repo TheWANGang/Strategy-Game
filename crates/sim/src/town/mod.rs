@@ -37,6 +37,7 @@ pub mod market;
 pub mod merchants;
 pub mod orders;
 pub mod palace;
+pub mod refugees;
 pub mod region;
 pub mod requests;
 pub mod roads;

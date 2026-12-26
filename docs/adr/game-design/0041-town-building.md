@@ -331,7 +331,7 @@ These need an answer before this record is accepted. None is decided here.
 ## Open questions
 
 1. What are **shenanigans**, and how likely are they?
-2. What happens to **refugees**: where do they go, and can other towns take them in?
+2. What happens to **refugees**: where do they go, and can other towns take them in? The demo has a first answer (see "Refugees" in its README).
 3. How does **disobedience** to decrees work?
 4. Which decrees and laws are there?
 5. What else does a **house** do, besides housing a family and what its yard or workshop gives?

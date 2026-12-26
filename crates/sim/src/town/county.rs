@@ -23,6 +23,7 @@ use super::lanes::Aboard;
 use super::laws::Laws;
 use super::loyalty::{Change, Tie};
 use super::merchants::{Deal, Merchant};
+use super::refugees::{Refuge, Trek};
 use super::region::{Regions, Stir};
 use super::requests::Request;
 use super::roads::{Road, RoadKind};
@@ -123,6 +124,8 @@ pub struct News {
     pub works: Vec<Wrought>,
     /// Of the scouts.
     pub scouts: Vec<ScoutNews>,
+    /// Of those who have left their homes.
+    pub refugees: Vec<Trek>,
 }
 
 /// The villages and what is on the roads between them.
@@ -169,6 +172,8 @@ pub struct County {
     pub(super) scouts: Vec<Scouts>,
     #[serde(default)]
     pub(super) voyages: Vec<Voyage>,
+    #[serde(default)]
+    pub(super) refuge: Refuge,
 }
 
 impl County {
@@ -200,6 +205,7 @@ impl County {
             known: None,
             scouts: Vec::new(),
             voyages: Vec::new(),
+            refuge: Refuge::default(),
         }
     }
 
@@ -500,6 +506,7 @@ impl County {
         changed.extend(left.into_iter().map(|k| (k, Change::Left)));
         let roads = self.work_on_roads();
         let scouts = self.scouts_go_on();
+        let refugees = self.refugees_go_on();
         News {
             events,
             delivered,
@@ -512,6 +519,7 @@ impl County {
             stirs,
             works,
             scouts,
+            refugees,
         }
     }
 
@@ -587,6 +595,7 @@ impl County {
         }
         self.known.hash_into(&mut h);
         self.scouts.hash_into(&mut h);
+        self.refuge.hash_into(&mut h);
         h.finish()
     }
 }

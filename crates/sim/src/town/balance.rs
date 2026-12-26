@@ -275,6 +275,39 @@ pub mod scouts {
     pub const MOST_SIGHT_M: u32 = 3_000;
 }
 
+/// People who have left their homes, and those who come from afar.
+pub mod refugees {
+    use super::*;
+
+    /// Those who leave a town within so many days go on together.
+    pub const GATHER_DAYS: u32 = 6;
+    /// How long they wait at a town for an answer.
+    pub const WAITS_AT_GATE_DAYS: u32 = 12;
+    /// Food for the way, for each of them.
+    pub const FOOD_FOR_THE_WAY: u32 = 5;
+    /// How well what they need has been met on the way. They want for everything else.
+    pub(in crate::town) const WEARY: Permille = Permille::new(500);
+    /// A free bed counts as much as so many thousandths of happiness when they choose where to go, up to
+    /// so many beds, and a day's walk against it.
+    pub(in crate::town) const PER_BED: u32 = 20;
+    pub(in crate::town) const MOST_BEDS: u32 = 10;
+    pub(in crate::town) const PER_DAY: u32 = 15;
+
+    /// How much less every town thinks of the player when some are turned away, in thousandths, and
+    /// how much less the town they are from.
+    pub const TURNED_AWAY: i32 = 20;
+    pub const OWN_TURNED_AWAY: i32 = 50;
+
+    /// The year in which people may first come from afar, once the winter is over, from 0. Later
+    /// more of them do, up to a most.
+    pub const FIRST_FROM_AFAR: u64 = 2;
+    pub(in crate::town) const HARD_WINTER: Permille = Permille::new(600);
+    pub(in crate::town) const FEW_FROM_AFAR: u32 = 3;
+    pub const MOST_FROM_AFAR: u32 = 12;
+    /// They have little left.
+    pub(in crate::town) const THEIR_POCKET: u32 = 5 * COIN;
+}
+
 /// Cart roads.
 pub mod roads {
     use super::*;
