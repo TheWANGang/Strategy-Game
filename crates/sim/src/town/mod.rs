@@ -34,6 +34,7 @@ pub mod laws;
 pub mod loyalty;
 pub mod market;
 pub mod merchants;
+pub mod orders;
 pub mod palace;
 pub mod region;
 pub mod requests;
@@ -76,7 +77,7 @@ crate::define_world! {
 }
 
 /// What the player asks for. The only way anything outside the sim changes the state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
     /// Start a building on a free plot. Builders do the rest. A townhouse is made out of a
     /// finished house instead, for peasants who can read and are happy ([`Town::rising`]).
@@ -516,7 +517,8 @@ impl Town {
         self.set_posts(job, count);
         let now = self.workers(job);
         self.lay_off(job, now.saturating_sub(count));
-        for _ in now..count {
+        // However many are wanted, no more than those without a job can take it.
+        for _ in now..count.min(now.saturating_add(self.idle())) {
             self.fill(job, 1);
         }
         Ok(())
