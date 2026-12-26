@@ -346,8 +346,28 @@ pub struct VillagePlace {
     pub plan: settlement::Plan,
     /// How long the road to it would be (m), once that is known.
     pub road_m: Option<f64>,
+    /// Or how settlers would sail there.
+    pub passage: Option<Passage>,
     /// It lies by a stream.
     pub by_stream: bool,
+}
+
+/// The way by sea from a dock to a shore where there could be a village.
+#[cfg_attr(not(feature = "ui"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Passage {
+    pub metres: f64,
+    /// Where they land: the first place there for a dock, and which way it goes from the shore.
+    pub at: glam::DVec2,
+    pub yaw: f64,
+}
+
+/// How people would get to a village.
+#[cfg_attr(not(feature = "ui"), allow(dead_code))]
+pub enum WayThere {
+    /// By road, so long (m).
+    Road(f64),
+    Boat(Passage),
 }
 
 /// A village that the player is trying out.
@@ -442,8 +462,13 @@ pub struct CdlodRenderer {
     offers: Vec<neighbour::Offer>,
     /// The one the player is trying out: laid out, and then with its road (`try_village`).
     trial: Option<Trial>,
-    /// The parcels next door that are free.
+    /// The parcels where a village can be tried: those next door that are free, then those on
+    /// shores that boats get to (`shores_across`).
     free_parcels: Vec<u32>,
+    /// How many of them are next door.
+    next_door: usize,
+    /// Where settlers are bound for by sea, so that nobody else goes there meanwhile (hearths, m).
+    pub claims: Vec<glam::DVec2>,
     /// The search for one more, and the rivers round there.
     look: Option<neighbour::Look>,
     offer_rivers: Vec<RiverSegment>,
@@ -806,6 +831,8 @@ impl CdlodRenderer {
             offers: Vec::new(),
             trial: None,
             free_parcels: Vec::new(),
+            next_door: 0,
+            claims: Vec::new(),
             look: None,
             offer_rivers: Vec::new(),
             g_size: [0, 0],
@@ -947,6 +974,7 @@ impl CdlodRenderer {
     pub fn try_settling(&mut self, world: &World, at: glam::DVec2) -> (Option<VillagePlace>, Option<neighbour::NoRoom>, Vec<(glam::DVec2, neighbour::Lies)>) {
         let parcel: Vec<(u32, glam::DVec2)> = neighbour::parcel_at(world, self.scale.cell_m, at).map(|p| (p, at / self.scale.cell_m)).into_iter().collect();
         self.free_parcels = parcel.iter().map(|p| p.0).collect();
+        self.next_door = self.free_parcels.len();
         self.offer_rivers = neighbour::rivers_near(&self.river_segs[..self.river_count as usize], self.scale.cell_m, at, &parcel);
         let (place, why) = self.try_village(world, at);
         (place, why, self.ratings(world, &parcel))
@@ -1003,8 +1031,10 @@ impl CdlodRenderer {
         self.look = None;
         self.trial = None;
         let cell_m = self.scale.cell_m;
-        let parcels = neighbour::next_door(world, cell_m, &self.settlements, settlement);
+        let mut parcels = neighbour::next_door(world, cell_m, &self.settlements, settlement);
+        parcels.retain(|p| !self.is_claimed(world, p.0));
         self.free_parcels = parcels.iter().map(|p| p.0).collect();
+        self.next_door = parcels.len();
         let all = &self.river_segs[..self.river_count as usize];
         let home = self.settlements.get(settlement).map_or(glam::DVec2::ZERO, |s| s.hearth);
         self.offer_rivers = neighbour::rivers_near(all, cell_m, home, &parcels);
@@ -1025,6 +1055,11 @@ impl CdlodRenderer {
                 Looked::More
             }
             neighbour::Step::Done => Looked::Done,
+            // Settlers at sea are bound for a place right beside it.
+            neighbour::Step::Found(o) if !self.is_clear(o.settlement.hearth) => {
+                self.look = Some(look);
+                Looked::More
+            }
             neighbour::Step::Found(o) => {
                 let place = VillagePlace { road_m: Some(o.road.length()), ..self.place_of(world, &o.settlement) };
                 self.offers.push(*o);
@@ -1040,6 +1075,7 @@ impl CdlodRenderer {
             hearth: st.hearth,
             parcel: neighbour::parcel_at(world, self.scale.cell_m, st.hearth),
             road_m: None,
+            passage: None,
             by_stream: neighbour::by_stream(&self.offer_rivers, st.hearth),
             plan,
         }
@@ -1051,21 +1087,87 @@ impl CdlodRenderer {
         neighbour::ratings(world, self.scale.cell_m, &self.settlements, parcels)
     }
 
+    fn is_claimed(&self, world: &World, parcel: u32) -> bool {
+        self.claims.iter().any(|at| neighbour::parcel_at(world, self.scale.cell_m, *at) == Some(parcel))
+    }
+
+    /// Whether a place is well away from where settlers at sea are bound for.
+    fn is_clear(&self, at: glam::DVec2) -> bool {
+        self.claims.iter().all(|c| c.distance(at) >= neighbour::CLEAR_M)
+    }
+
+    /// The shores that boats get to from a dock (a settlement, and the parcel of its dock), further
+    /// off than the parcels next door. After `parcels_next_door`, to which they are added.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn shores_across(&mut self, world: &World, dock: (usize, usize)) -> overseas::Shores {
+        let Some((at, _)) = self.stage(dock) else { return Default::default() };
+        let ways = self.waters(world);
+        let on = neighbour::Ground { world, scale: &self.scale, rivers: &[], kept: &[], found: &[] };
+        let claimed: Vec<u32> = self.claims.iter().filter_map(|c| neighbour::parcel_at(world, self.scale.cell_m, *c)).collect();
+        let not = [&self.free_parcels[..], &claimed].concat();
+        let shores = overseas::shores(&on, &self.settlements, &ways.waters, at, &not);
+        self.free_parcels.extend(&shores.parcels);
+        shores
+    }
+
+    /// The middle of a landing stage and which way it goes, built or not.
+    fn stage(&self, (settlement, parcel): (usize, usize)) -> Option<(glam::DVec2, f64)> {
+        self.settlements.get(settlement)?.parcels().get(parcel)?.dock
+    }
+
     /// The village there would be at a place in one of those parcels, as far as there would be one,
     /// and why it cannot be founded, if it cannot. Its road takes longer (`try_road`).
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
     pub fn try_village(&mut self, world: &World, at: glam::DVec2) -> (Option<VillagePlace>, Option<neighbour::NoRoom>) {
-        let kept: Vec<&roads::Road> = self.played_roads.iter().filter_map(|k| self.roads.get(*k)).collect();
-        let on = neighbour::Ground { world, scale: &self.scale, rivers: &self.offer_rivers, kept: &kept, found: &[] };
-        let (st, why) = neighbour::lay_at(&on, &self.settlements, &self.free_parcels, at);
+        let (st, why) = self.lay_at(world, at);
         let place = st.as_ref().map(|st| self.place_of(world, st));
         self.trial = st.filter(|_| why.is_none()).map(Trial::Laid);
         (place, why)
     }
 
-    /// Finds the road from a village to the one just tried: how long it is (m), if there can be one.
+    /// Where the village there would have its hearth and how far it is by boat from `dock` (m), if
+    /// it can be founded that way. What was tried last stays as it is.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
-    pub fn try_road(&mut self, world: &World, settlement: usize) -> Option<f64> {
+    pub fn sails_to(&self, world: &World, dock: (usize, usize), at: glam::DVec2) -> Option<(glam::DVec2, f64)> {
+        let (Some(st), None) = self.lay_at(world, at) else { return None };
+        let (from, _) = self.stage(dock)?;
+        let way = overseas::passage(world, self.scale.cell_m, &self.waters(world).waters, from, &st)?;
+        Some((st.hearth, way.metres))
+    }
+
+    fn lay_at(&self, world: &World, at: glam::DVec2) -> (Option<Box<settlement::Settlement>>, Option<neighbour::NoRoom>) {
+        let kept: Vec<&roads::Road> = self.played_roads.iter().filter_map(|k| self.roads.get(*k)).collect();
+        // Of those across the water only what is near by was not gone through before.
+        let far = neighbour::parcel_at(world, self.scale.cell_m, at).is_some_and(|p| self.free_parcels.iter().skip(self.next_door).any(|f| *f == p));
+        let rivers = if far { neighbour::rivers_near(&self.river_segs[..self.river_count as usize], self.scale.cell_m, at, &[]) } else { Vec::new() };
+        let on = neighbour::Ground { world, scale: &self.scale, rivers: if far { &rivers } else { &self.offer_rivers }, kept: &kept, found: &[] };
+        let (st, why) = neighbour::lay_at(&on, &self.settlements, &self.free_parcels, at);
+        let why = why.or_else(|| st.as_ref().filter(|s| !self.is_clear(s.hearth)).map(|_| neighbour::NoRoom::Near));
+        (st, why)
+    }
+
+    /// Finds how people would get from a village to the one just tried: by road if it is next door
+    /// and there can be one, or else by boat from `dock` (as for `shores_across`). One that
+    /// takes a road can then be founded by `found_tried`.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn try_way(&mut self, world: &World, settlement: usize, dock: Option<(usize, usize)>) -> Option<WayThere> {
+        let Some(Trial::Laid(st)) = &self.trial else { return None };
+        let parcel = neighbour::parcel_at(world, self.scale.cell_m, st.hearth)?;
+        let next_door = self.free_parcels.iter().take(self.next_door).any(|p| *p == parcel);
+        let passage = || {
+            let (from, _) = self.stage(dock?)?;
+            overseas::passage(world, self.scale.cell_m, &self.waters(world).waters, from, st)
+        };
+        // A road is dearer to look for, but better to have.
+        let by_sea = passage();
+        if let Some(metres) = next_door.then(|| self.try_road(world, settlement)).flatten() {
+            return Some(WayThere::Road(metres));
+        }
+        by_sea.map(WayThere::Boat)
+    }
+
+    /// Finds the road from a village to the one just tried: how long it is (m), if there can be one.
+    fn try_road(&mut self, world: &World, settlement: usize) -> Option<f64> {
         let Some(Trial::Laid(st)) = self.trial.take() else { return None };
         let on = neighbour::Ground { world, scale: &self.scale, rivers: &self.offer_rivers, kept: &[], found: &[] };
         let offer = neighbour::with_road(&on, &mut self.settlements, settlement, *st).ok()?;
@@ -1253,7 +1355,10 @@ impl CdlodRenderer {
         };
         let floats = &floats;
         self.ferries.set(all, |docks| {
-            let stage = |(s, p): (usize, usize)| settlements.get(s)?.parcels().get(p)?.dock;
+            let stage = |s| match s {
+                cargo_boats::Mooring::Dock(s, p) => settlements.get(s)?.parcels().get(p)?.dock,
+                cargo_boats::Mooring::Shore(at, yaw) => Some((at, yaw)),
+            };
             let [a, b] = docks.map(stage);
             let (a, b) = (a?, b?);
             let long = settlement::DOCK_LONG_M;

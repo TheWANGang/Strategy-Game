@@ -32,7 +32,7 @@ struct Runs {
     width: u32,
     height: u32,
     cell_m: u32,
-    runs: Vec<u32>,
+    cells: Vec<u32>,
 }
 
 impl From<Known> for Runs {
@@ -51,7 +51,7 @@ impl From<Known> for Runs {
             width: k.width,
             height: k.height,
             cell_m: k.cell_m,
-            runs,
+            cells: runs,
         }
     }
 }
@@ -61,12 +61,12 @@ impl TryFrom<Runs> for Known {
 
     fn try_from(r: Runs) -> Result<Self, Self::Error> {
         let cells = u64::from(r.width) * u64::from(r.height);
-        if r.runs.iter().map(|n| u64::from(*n)).sum::<u64>() != cells || r.cell_m == 0 {
+        if r.cells.iter().map(|n| u64::from(*n)).sum::<u64>() != cells || r.cell_m == 0 {
             return Err("what is known of the land does not fit it");
         }
         let mut known = Self::nothing(r.width, r.height, r.cell_m);
         known.seen.clear();
-        for (k, n) in r.runs.iter().enumerate() {
+        for (k, n) in r.cells.iter().enumerate() {
             let to = known.seen.len() + *n as usize;
             known.seen.resize(to, k % 2 == 1);
         }
@@ -254,7 +254,7 @@ impl County {
         t.idle_leave(SCOUTS);
         let party = Band::party(at, SCOUTS, stock, SCOUTS_PACE, t.tick);
         let out = |id: &u32| self.scouts.iter().any(|s| s.id == *id);
-        let id = (1..).find(|id| !out(id)).unwrap_or(0);
+        let id = (1..=u32::MAX).find(|id| !out(id)).unwrap_or(0);
         self.scouts.push(Scouts {
             id,
             from,
@@ -394,8 +394,11 @@ mod tests {
         let mut k = Known::nothing(60, 40, 100);
         k.see((0, 0), 700);
         k.see((3_000, 2_000), 900);
-        let text = serde_json::to_string(&k).unwrap();
-        assert_eq!(serde_json::from_str::<Known>(&text).unwrap(), k);
+        let text = serde_json::to_string(&k).expect("it can be written");
+        assert_eq!(
+            serde_json::from_str::<Known>(&text).expect("it can be read"),
+            k
+        );
         assert!(text.len() < 400, "{}", text.len());
         let cut = text.replacen("\"width\":60", "\"width\":61", 1);
         assert!(serde_json::from_str::<Known>(&cut).is_err());
@@ -415,7 +418,7 @@ mod tests {
     fn scouts_leave_the_village_with_food_and_come_back_to_it() {
         let mut c = county();
         let (people, food) = (c.towns[0].population(), all_food(&c));
-        let id = c.send_scouts(0, (1_000, 1_000)).unwrap();
+        let id = c.send_scouts(0, (1_000, 1_000)).expect("they can go");
         assert_eq!(c.can_send_scouts(0), Err(ScoutError::AlreadyOut));
         assert_eq!(c.towns[0].population(), people - SCOUTS);
         assert_eq!(all_food(&c), food - SCOUTS * PROVISIONS_DAYS);
@@ -439,7 +442,7 @@ mod tests {
     #[test]
     fn scouts_called_back_before_they_have_gone_are_home_the_same_day() {
         let mut c = county();
-        let id = c.send_scouts(0, (1_000, 1_000)).unwrap();
+        let id = c.send_scouts(0, (1_000, 1_000)).expect("they can go");
         c.order_scouts(id, [], true);
         assert_eq!(c.scouts_go_on(), [ScoutNews::Home { id, town: 0 }]);
     }
@@ -449,7 +452,7 @@ mod tests {
         let mut c = county();
         let other = c.towns[0].clone();
         c.towns.push(other);
-        let id = c.send_scouts(1, (0, 0)).unwrap();
+        let id = c.send_scouts(1, (0, 0)).expect("they can go");
         let had = c.towns[0].population();
         c.set_neighbour(1, true);
         c.order_scouts(id, [], true);
@@ -460,7 +463,7 @@ mod tests {
     #[test]
     fn hungry_scouts_go_slower_but_nobody_is_lost() {
         let mut c = county();
-        let id = c.send_scouts(0, (0, 0)).unwrap();
+        let id = c.send_scouts(0, (0, 0)).expect("they can go");
         c.order_scouts(id, [leg(1_000_000, 0, 1_000_000)], false);
         let news: Vec<_> = (0..100).flat_map(|_| c.scouts_go_on()).collect();
         assert_eq!(news, [ScoutNews::Hungry { id }]);
@@ -473,13 +476,16 @@ mod tests {
         let mut hashes = vec![c.state_hash()];
         c.see((500, 500), 300);
         hashes.push(c.state_hash());
-        let id = c.send_scouts(0, (0, 0)).unwrap();
+        let id = c.send_scouts(0, (0, 0)).expect("they can go");
         hashes.push(c.state_hash());
         c.order_scouts(id, [leg(100, 0, 100)], false);
         hashes.push(c.state_hash());
         hashes.dedup();
         assert_eq!(hashes.len(), 4);
-        let text = serde_json::to_string(&c).unwrap();
-        assert_eq!(serde_json::from_str::<County>(&text).unwrap(), c);
+        let text = serde_json::to_string(&c).expect("it can be written");
+        assert_eq!(
+            serde_json::from_str::<County>(&text).expect("it can be read"),
+            c
+        );
     }
 }

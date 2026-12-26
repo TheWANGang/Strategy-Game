@@ -183,7 +183,9 @@ The clerics' buildings will be described later.
 
 ### 10. New villages are founded where the player chooses
 
-- A village can found another in a parcel next door, for the goods and 8 people it takes to start one.
+- A village can found another in a parcel next door, for the goods and 8 people it takes to start one. From a dock it can
+  also found one on a shore across the water: the settlers build a boat for it (60 wood) and sail there
+  ([ADR 0045](0045-trade-routes-by-land-and-water.md)).
 - **The player picks the spot within the parcel.** The parcel shows how good the ground is, and the streets, plots and
   fields there would be, before anything is paid.
 - **Villages are laid out to fit the land.** Streets follow the contours of hills and stop where it is too steep. By

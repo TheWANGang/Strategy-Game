@@ -75,7 +75,7 @@ pub struct Led<'a> {
 pub enum Away {
     Change(Change),
     Halt,
-    PutAway,
+    LetBe,
 }
 
 #[derive(Default)]
@@ -261,7 +261,7 @@ impl Lead {
                 self.over = Over::Ground;
                 if self.journey.stops().len() == 1 { Away::Halt } else { Away::Change(Change::Drop(k)) }
             }
-            _ => Away::PutAway,
+            _ => Away::LetBe,
         }
     }
 

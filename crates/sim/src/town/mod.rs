@@ -45,6 +45,7 @@ pub mod settled;
 pub mod settlers;
 pub mod systems;
 pub mod transport;
+pub mod voyage;
 pub mod wishes;
 pub mod works;
 pub mod yard;

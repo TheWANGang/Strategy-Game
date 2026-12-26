@@ -419,7 +419,7 @@ impl BandPlay {
         match self.lead.click_away() {
             Away::Change(change) => self.change(change),
             Away::Halt => self.halt(),
-            Away::PutAway => self.put_away(),
+            Away::LetBe => self.put_away(),
         }
     }
 

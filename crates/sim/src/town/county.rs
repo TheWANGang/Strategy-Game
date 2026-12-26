@@ -29,6 +29,7 @@ use super::roads::{Road, RoadKind};
 use super::routes::Route;
 use super::scouts::{Known, ScoutNews, Scouts};
 use super::transport::Load;
+use super::voyage::Voyage;
 use super::wishes::Courtier;
 use super::works::{Works, Wrought};
 use super::{BuildingKind, FIRST_PEOPLE, Good, Plot, Resources, Stock, Town};
@@ -89,6 +90,8 @@ pub enum FoundError {
     },
     /// Nobody would be left behind.
     NobodyLeft,
+    /// Nobody sails from a village without a finished dock.
+    NoDock,
     NotEnough {
         good: Good,
         needs: u32,
@@ -159,6 +162,8 @@ pub struct County {
     pub(super) known: Option<Known>,
     #[serde(default)]
     pub(super) scouts: Vec<Scouts>,
+    #[serde(default)]
+    pub(super) voyages: Vec<Voyage>,
 }
 
 impl County {
@@ -188,6 +193,7 @@ impl County {
             laws: Laws::default(),
             known: None,
             scouts: Vec::new(),
+            voyages: Vec::new(),
         }
     }
 
@@ -455,6 +461,7 @@ impl County {
         }
         self.see_to_docks();
         self.new_day_on_roads();
+        self.sail_on();
         events.extend(self.keepers_send());
         self.run_routes();
         let asked = self.review_requests();
@@ -556,6 +563,7 @@ impl County {
         self.regions.hash_into(&mut h);
         self.works.hash_into(&mut h);
         self.laws.hash_into(&mut h);
+        self.hash_voyages(&mut h);
         for c in &self.courtiers {
             c.hash_into(&mut h);
         }

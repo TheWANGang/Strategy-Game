@@ -3,7 +3,7 @@ use super::super::transport::tests::towns;
 use super::super::{Building, PlotId};
 use super::*;
 
-fn dock(t: &mut Town) {
+pub(in crate::town) fn dock(t: &mut Town) {
     let kind = BuildingKind::Dock;
     let plot = t.plot(PlotId(20)).expect("there").0;
     let (b, work) = (t.spawn(), kind.labour());

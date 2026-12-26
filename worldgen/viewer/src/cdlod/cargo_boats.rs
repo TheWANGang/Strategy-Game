@@ -60,6 +60,24 @@ const ASIDE_EACH_M: f64 = 10.0;
 /// From one point of a course to the next, as it is drawn (m).
 const POINTS_M: f64 = 5.0;
 
+/// What a boat lies by.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mooring {
+    /// A dock, or a place for one: its settlement and parcel.
+    Dock(usize, usize),
+    /// A shore where nobody lives yet: the middle of the dock there would be, and which way that goes.
+    Shore(DVec2, f64),
+}
+
+impl Mooring {
+    fn seed(self) -> usize {
+        match self {
+            Self::Dock(settlement, _) => settlement,
+            Self::Shore(at, _) => at.x.abs() as usize,
+        }
+    }
+}
+
 /// A boat as the rules have it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Voyage {
@@ -67,15 +85,16 @@ pub struct Voyage {
     pub from: usize,
     /// What part of the way it has come, and how many days that takes in all. None in a dock.
     pub gone: Option<(f64, u32)>,
-    /// The goods aboard, to be read on the map.
+    /// The goods or people aboard, to be read on the map.
     pub aboard: Option<String>,
+    /// How many settlers there are aboard, with the two who sail it.
+    pub settlers: u32,
 }
 
 /// The boats between two docks, as told by the game each frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ferry {
-    /// Each dock by its settlement and parcel.
-    pub docks: [(usize, usize); 2],
+    pub docks: [Mooring; 2],
     pub boats: Vec<Voyage>,
 }
 
@@ -306,7 +325,7 @@ pub struct CargoBoats {
 impl CargoBoats {
     /// Says what boats there are and where, every frame. `way` finds the ways between two docks,
     /// once for each two.
-    pub fn set(&mut self, all: &[Ferry], mut way: impl FnMut([(usize, usize); 2]) -> Option<[Way; 2]>) {
+    pub fn set(&mut self, all: &[Ferry], mut way: impl FnMut([Mooring; 2]) -> Option<[Way; 2]>) {
         let mut before = std::mem::take(&mut self.courses);
         for ferry in all {
             let known = before.iter().position(|c| c.ferry.docks == ferry.docks);
@@ -406,9 +425,10 @@ impl Course {
     }
 
     fn rig(&self, k: usize, ground: &GroundHeights, at: DVec2) -> Option<Rig> {
-        let seed = mix(mix(0xCA60, (self.ferry.docks[0].0 * 64 + self.ferry.docks[1].0) as u32), k as u32);
-        let full = self.ferry.boats[k].aboard.is_some();
-        Some(Rig { seed, size: SIZE, water_y: ground.at(at)?, cargo: Some(full) })
+        let seed = mix(mix(0xCA60, (self.ferry.docks[0].seed() * 64 + self.ferry.docks[1].seed()) as u32), k as u32);
+        let v = &self.ferry.boats[k];
+        let full = v.aboard.is_some() && v.settlers == 0;
+        Some(Rig { seed, size: SIZE, water_y: ground.at(at)?, cargo: Some(full), settlers: v.settlers.saturating_sub(2) })
     }
 }
 
@@ -418,7 +438,7 @@ mod tests {
 
     fn boats(n: usize) -> CargoBoats {
         let mut b = CargoBoats::default();
-        let ferry = Ferry { docks: [(0, 3), (1, 5)], boats: vec![Voyage { from: 0, gone: None, aboard: None }; n] };
+        let ferry = Ferry { docks: [Mooring::Dock(0, 3), Mooring::Dock(1, 5)], boats: vec![Voyage { from: 0, gone: None, aboard: None, settlers: 0 }; n] };
         let mut asked = 0;
         for _ in 0..2 {
             b.set(std::slice::from_ref(&ferry), |_| {
@@ -443,7 +463,7 @@ mod tests {
     /// There in four days, a day in the dock, back in four and a day there.
     fn at_day(day: f64) -> Voyage {
         let (n, day) = ((day / 5.0) as usize, day % 5.0);
-        Voyage { from: n % 2, gone: (day >= 1.0).then(|| ((day - 1.0) / 4.0, 4)), aboard: (n % 2 == 0).then(|| "5 grain".into()) }
+        Voyage { from: n % 2, gone: (day >= 1.0).then(|| ((day - 1.0) / 4.0, 4)), aboard: (n % 2 == 0).then(|| "5 grain".into()), settlers: 0 }
     }
 
     #[test]
@@ -479,15 +499,15 @@ mod tests {
             b.courses[0].ferry.boats = vec![v];
             (b.site(0).unwrap(), b.goods(), b.courses().len())
         };
-        let (lies, goods, courses) = at(&mut b, Voyage { from: 0, gone: None, aboard: None });
+        let (lies, goods, courses) = at(&mut b, Voyage { from: 0, gone: None, aboard: None, settlers: 0 });
         assert_eq!((goods, courses), (vec![], 0), "nothing to do");
         let grain = Some("5 grain".to_string());
-        assert_eq!(at(&mut b, Voyage { from: 0, gone: None, aboard: grain.clone() }), (lies, vec![(lies, "5 grain".into())], 1));
-        assert_eq!(at(&mut b, Voyage { from: 0, gone: Some((0.0, 4)), aboard: grain.clone() }).0, lies);
-        let (sea, goods, _) = at(&mut b, Voyage { from: 0, gone: Some((0.5, 4)), aboard: grain });
+        assert_eq!(at(&mut b, Voyage { from: 0, gone: None, aboard: grain.clone(), settlers: 0 }), (lies, vec![(lies, "5 grain".into())], 1));
+        assert_eq!(at(&mut b, Voyage { from: 0, gone: Some((0.0, 4)), aboard: grain.clone(), settlers: 0 }).0, lies);
+        let (sea, goods, _) = at(&mut b, Voyage { from: 0, gone: Some((0.5, 4)), aboard: grain, settlers: 0 });
         assert!(goods[0].0 == sea && sea.distance(lies) > 200.0, "the label is on the boat");
-        let came = at(&mut b, Voyage { from: 0, gone: Some((1.0, 4)), aboard: None }).0;
-        assert!(came.distance(at(&mut b, Voyage { from: 1, gone: None, aboard: None }).0) < 0.01);
+        let came = at(&mut b, Voyage { from: 0, gone: Some((1.0, 4)), aboard: None, settlers: 0 }).0;
+        assert!(came.distance(at(&mut b, Voyage { from: 1, gone: None, aboard: None, settlers: 0 }).0) < 0.01);
     }
 
     #[test]

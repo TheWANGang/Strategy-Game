@@ -751,7 +751,7 @@ impl TownPlay {
             }
             for (tool, icon, name, hint) in [
                 (Tool::Demolish, Icon::Pick, "Demolish", "Take a building down".to_string()),
-                (Tool::Found, Icon::Connection, "Found a town", format!("In a parcel next to this one. {} go there, and build a new life with 2 houses and no meat", founding_cost())),
+                (Tool::Found, Icon::Connection, "Found a town", format!("In a parcel next to this one, or by boat on a far shore if there is a dock here. {} go there, and build a new life with 2 houses and no meat. A boat takes {BOAT_WOOD} wood more", founding_cost())),
             ] {
                 let galley = painter.layout_no_wrap(name.into(), pen.font(Face::Bold, 16.5), THREAD);
                 let wide = galley.size().x + 42.0 * k;

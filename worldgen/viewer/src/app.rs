@@ -696,10 +696,23 @@ impl ViewerApp {
                 cam.half_m = view::HOME_HALF_W_M;
             }
         }
+        self.cdlod.claims = town.claims();
+        if let Some(hearth) = town.comes_ashore() {
+            let village = self.cdlod.village_again(world, false, hearth, None).map(|v| v.0);
+            let parcel = village.as_ref().and_then(|v| v.parcel);
+            let has = parcel.map_or_else(Default::default, |p| resources::of_parcel(world, p));
+            let climate = parcel.map_or_else(Climate::default, |p| Climate::of_parcel(world, p));
+            let trees = |at| crate::town::trees_round(&world.terrain, ScaleConfig::default().cell_m, at);
+            town.landed(self.request.seed, village, has, climate, trees);
+            return;
+        }
         if let Some(settlement) = town.wants_parcels() {
             let parcels = self.cdlod.parcels_next_door(world, settlement);
-            let ratings = self.cdlod.ratings(world, &parcels);
+            let mut ratings = self.cdlod.ratings(world, &parcels);
+            let across = town.port().map(|dock| self.cdlod.shores_across(world, dock)).unwrap_or_default();
+            ratings.extend(across.ratings);
             town.look_in(parcels, ratings);
+            town.look_across(across.likely);
             // The parcels next door reach further than a village is usually seen from.
             if let Some(cam) = &mut self.cam {
                 cam.half_m = cam.half_m.max(LOOK_HALF_W_M);
@@ -726,13 +739,19 @@ impl ViewerApp {
             let (place, why) = self.cdlod.try_village(world, at);
             town.tried(at, place.map(spot), why);
         } else if let Some(settlement) = town.wants_road() {
-            town.road_tried(self.cdlod.try_road(world, settlement));
+            match self.cdlod.try_way(world, settlement, town.port()) {
+                Some(cdlod::WayThere::Boat(p)) => town.passage_tried(p),
+                Some(cdlod::WayThere::Road(m)) => town.road_tried(Some(m)),
+                None => town.road_tried(None),
+            }
         } else if let Some((settlement, parcel)) = town.next_parcel() {
             match self.cdlod.village_place(world, settlement, parcel) {
                 Looked::More => {}
                 Looked::Found(place) => town.add_spot(spot(place)),
                 Looked::Done => town.parcel_done(),
             }
+        } else if let Some((dock, at)) = town.next_shore() {
+            town.shore_tried(self.cdlod.sails_to(world, dock, at));
         }
     }
 
