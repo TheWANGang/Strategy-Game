@@ -5,7 +5,7 @@ work on different parts at the same time without breaking each other.
 
 Status: the crate boundaries are **proposed** in [ADR 0005](docs/adr/architecture/0005-crate-boundaries.md).
 Networking is being rebuilt as version 3 ([ADR 0047](docs/adr/netv3/0047-transport-crate.md)).
-Only its lowest layer exists: `transport-rtc`, and a skeleton of `transport-ws`
+Only its lowest layer exists: `transport-rtc`, and `transport-ws`
 ([ADR 0048](docs/adr/netv3/0048-websocket-transport-crate.md)). The version 2 crates are deleted.
 `client`, `signaling` and `networking-demo` were built on them: their source is still
 here, but they are outside the workspace and do not build. The old specification is in
@@ -32,7 +32,7 @@ The allowed edges are listed in `[workspace.metadata.architecture]` in the root
 |-------|---------------|------|
 | `sim` | nothing (no external crates without an allowlist entry) | Game rules, full game state, each player's view of it, deterministic randomness. |
 | `transport-rtc` | nothing in the workspace | WebRTC peer connections and data channels, with one interface for native and web. Knows nothing about signaling or the game. |
-| `transport-ws` | nothing in the workspace | A WebSocket connection to a server, with one interface for native and web. A skeleton: it cannot connect yet. |
+| `transport-ws` | nothing in the workspace | A WebSocket connection to a server, with one interface for native and web. A client only. |
 | `lobby` | nothing yet | Finding peers and handing out the resulting connections. Empty until networking v3 reaches it. |
 | `host` | `sim` | Retired as a separate role. Empty. |
 | `web` | `sim`, `transport-rtc` | Browser presentation and input. |

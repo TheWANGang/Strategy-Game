@@ -85,8 +85,9 @@ cargo test --workspace
 ./scripts/check-architecture.sh
 ```
 
-CI also tests the `transport-rtc` crate in a browser. If your change reaches it, run
-`./scripts/test-transport-rtc-web.sh`, which says what it needs.
+CI also tests the transport crates in a browser. If your change reaches them, run
+`./scripts/test-transport-rtc-web.sh` or `./scripts/test-transport-ws-web.sh`. The first
+says what they need.
 
 The game is a workspace of its own. CI runs its tests too, so if your change
 reaches it, run them in `apps/game`:
