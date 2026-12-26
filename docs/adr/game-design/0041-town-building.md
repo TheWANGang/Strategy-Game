@@ -239,7 +239,14 @@ The clerics' buildings will be described later.
 - On screen, little pops run around doing their jobs. They are **eye candy** and don't stand
   for particular simulated pops, but their number should roughly match the population.
 
-### 14. Scope of the first demo
+### 14. Winter is harder than summer
+
+- **Homes burn twice the wood in winter** and half in summer and autumn. **Fields, orchards and gardens give half in winter**
+  and half as much again in autumn. Seasons are those of [ADR 0026](0026-scale-time-and-units.md), 12 days each.
+- **Over a year both come to the same** as without seasons, so that they ask for foresight and not for more of everything.
+- **Whoever plans for the player looks ahead:** keepers, merchants, routes and prices go by the weeks to come.
+
+### 15. Scope of the first demo
 
 - It is a demo, not a finished product.
 - It covers the peasant and townsfolk tiers, several villages, and trade between them.

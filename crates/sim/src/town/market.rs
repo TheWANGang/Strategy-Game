@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 pub use super::balance::market::*;
 use super::loyalty::KEEPS_BACK;
+use super::season::Season;
 use super::{
     BuildingKind, Class, Education, Event, Good, Group, Job, Kind, Need, Stock, Town, met,
     share_by_price,
@@ -226,8 +227,7 @@ impl Town {
         let second = sell(&mut all, meal, &mut food, |s| {
             s.each(!s.gathers && in_town(s) && kinds > 1)
         });
-        let (warm, wood, wood_wanted) =
-            Self::sell_wood(&mut all, self.price(Good::Wood), stock.get(Good::Wood));
+        let (warm, wood, wood_wanted) = self.sell_wood(&mut all, stock.get(Good::Wood));
         // One kind more than they have already, and nobody asks for more than there are.
         let more = sell(&mut all, meal, &mut food, |s| {
             let kinds = if s.gathers { but_grain + 1 } else { kinds };
@@ -299,20 +299,23 @@ impl Town {
         (most, there)
     }
 
-    /// Wood is sold by the fire, which as many share as share a home, each paying their part.
+    /// Wood is sold by the fire, which as many share as share a home, each paying their part. How
+    /// much wood a fire takes is up to the season.
     /// Returns the share of each group that is warm, the wood it takes, and what would be bought.
-    fn sell_wood(all: &mut [Shopper], a_fire: u32, stock: u32) -> (Vec<Permille>, u32, u32) {
+    fn sell_wood(&self, all: &mut [Shopper], stock: u32) -> (Vec<Permille>, u32, u32) {
+        let halves = self.season().fires();
+        let a_fire = self.price(Good::Wood) * halves / 2;
         let (mut warm, mut left, mut wanted) = (vec![Permille::ZERO; all.len()], stock, 0);
         for class in Class::ALL.into_iter().rev() {
             let share = class.share_a_home();
-            let price = a_fire / share;
+            let price = (a_fire / share).max(1);
             let asks = |s: &Shopper| s.each(s.kind.class == class && !s.gathers);
             let can = |s: &Shopper| asks(s).min(s.purse / price);
             let homes = all.iter().map(can).sum::<u32>().div_ceil(share);
-            wanted += homes;
-            let burnt = homes.min(left);
-            left -= burnt;
-            let sold = sell(all, price, &mut (burnt * share), asks);
+            wanted += (homes * halves).div_ceil(2);
+            let warm_homes = homes.min(left * 2 / halves);
+            left -= (warm_homes * halves).div_ceil(2);
+            let sold = sell(all, price, &mut (warm_homes * share), asks);
             let shares = warm.iter_mut().zip(sold.share);
             shares.for_each(|(w, n)| *w = n.max(*w));
         }
@@ -331,11 +334,16 @@ impl Town {
     /// their share of a fire.
     #[must_use]
     pub fn living(&self) -> [u32; Class::ALL.len()] {
+        self.living_with(self.season().fires())
+    }
+
+    /// The same where a home burns so many halves of wood a day.
+    fn living_with(&self, halves: u32) -> [u32; Class::ALL.len()] {
         // With what is made today: a little of something dear makes a meal dearer for all, though
         // it is all eaten by the evening.
         let (_, there) = self.food_for_sale(&self.day().stock);
         let meal = blend(self.population(), there, Good::FOOD.map(|g| self.price(g)));
-        let fire = self.price(Good::Wood);
+        let fire = self.price(Good::Wood) * halves / 2;
         Class::ALL.map(|c| c.asks(Need::Food) * meal + fire / c.share_a_home())
     }
 
@@ -376,11 +384,12 @@ impl Town {
                 Good::Grain => Class::ALL.map(gather).iter().sum(),
                 Good::Wood => {
                     let fires = Class::ALL.map(|c| gather(c).div_ceil(c.share_a_home()));
-                    fires.iter().sum()
+                    self.wood_ahead(fires.iter().sum(), 1)
                 }
                 _ => 0,
             };
-            shopping.wanted(g) + gathered + used[g as usize]
+            let bought = shopping.wanted(g) + gathered;
+            self.burns_ahead(g, bought, FAIR_DAYS) + used[g as usize]
         })
     }
 
@@ -496,7 +505,10 @@ impl Town {
     /// is at its first price, and more or less as that changes, but always the least they will
     /// work for. Only that while there is no money for more.
     fn fair_salary(&self, job: Job) -> u32 {
-        let living = self.living().map(|n| n + n.div_ceil(SLACK));
+        // It has to do until salaries change again, and winter may come before that.
+        let next = Season::of(self.tick + PAY_DAYS - 1);
+        let halves = self.season().fires().max(next.fires());
+        let living = self.living_with(halves).map(|n| n + n.div_ceil(SLACK));
         let least = expects(&self.typical(job), living);
         let makes = job.workplace().and_then(BuildingKind::makes);
         let fair = makes.map_or(service_salary(job), |good| {

@@ -40,6 +40,7 @@ mod realm;
 mod reasons;
 mod regions;
 pub mod save;
+mod seasons;
 mod towns;
 mod turns;
 mod views;
@@ -1860,7 +1861,7 @@ fn need_hint(class: Class, n: Need) -> String {
     let several = if asks > 1 { format!(" {asks} different ones, or it is met in part.") } else { String::new() };
     let hint = match n {
         Need::Food => format!("One a day each of grain, fruit or meat.{several} People without work gather their own, others buy it"),
-        Need::Warmth => format!("One wood a day for every home of {}; people without work gather their own. If there is too little, townsfolk get theirs first", class.share_a_home()),
+        Need::Warmth => format!("One wood a day for every home of {}, twice that in winter and half in summer and autumn; people without work gather their own. If there is too little, townsfolk get theirs first", class.share_a_home()),
         Need::Shelter => "A bed in a finished house".to_string(),
         Need::Variety => "One more food a day each, of a kind they have not had: grain, fruit or meat".to_string(),
         Need::Community => {
@@ -1973,6 +1974,17 @@ pub(crate) mod tests {
         let mut p = TownPlay::new(1, v, Resources::default(), |_| 1.0);
         p.set_tempo(Tempo::RealTime);
         p.county.towns[0] = town;
+        p
+    }
+
+    /// A village on a day of its first year with so much wood, in which everybody has a job.
+    fn play_on(day: u64, wood: u32) -> TownPlay {
+        let mut p = play();
+        let mut t = Town::with(1, plots_of(&villages().0, |_| 1.0), 8, Stock::new(2_000, wood, 0));
+        t.apply(&Command::SetPosts { job: Job::Builder, count: 8 }).expect("allowed");
+        t.tick = day - 1;
+        t.step(&[]);
+        p.county.towns[0] = t;
         p
     }
 
@@ -2125,6 +2137,21 @@ pub(crate) mod tests {
         assert_eq!(span(0, 48), "Year 1");
         assert_eq!(span(0, 96), "Years 1 to 2");
         assert_eq!(span(8, 24), "Spring 9 to summer 12, year 1");
+    }
+
+    #[test]
+    fn from_autumn_on_a_note_says_if_stores_run_out_before_spring() {
+        let warns = |day, wood| {
+            let p = play_on(day, wood);
+            p.notes().into_iter().find(|n| n.text.contains("winter")).map(|n| (n.text, n.tone))
+        };
+        let (autumn, winter) = (2 * SEASON_DAYS, 3 * SEASON_DAYS);
+        // Two homes: 1 a day in autumn and 4 in winter, so 60 to come through both.
+        assert_eq!(warns(autumn, 100), None);
+        let says = |days| format!("Firewood runs out in {days} days, before the winter is over");
+        assert_eq!(warns(autumn + 2, 31), Some((says(15), Tone::Fair)));
+        assert_eq!(warns(winter + 2, 24), Some((says(5), Tone::Poor)));
+        assert_eq!(warns(autumn - 6, 31), None, "summer is too early to tell");
     }
 
     #[test]
@@ -4052,6 +4079,16 @@ pub(crate) mod tests {
                 p.put_tool_away();
                 p.go_to(1);
                 shoot(&mut p, "pc-neighbour", usual, PC);
+            });
+            s.spawn(move || {
+                let mut p = play_on(3 * SEASON_DAYS - 13, 60);
+                p.set_tempo(Tempo::default());
+                p.go_on(0);
+                (0..200).for_each(|_| p.advance(0.5));
+                shoot(&mut p, "pc-winter-report", usual, PC);
+                shoot(&mut p, "phone-winter-report", usual, PHONE);
+                p.turn_report();
+                shoot(&mut p, "pc-winter", usual, PC);
             });
             s.spawn(move || {
                 let mut p = play_asked();

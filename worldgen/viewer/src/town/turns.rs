@@ -5,6 +5,7 @@
 use eframe::egui::{self, Align2, Button, Context, Painter, Rect, ScrollArea, Stroke, Ui, vec2};
 use sim::town::NEWCOMER_EVERY;
 use sim::town::hall::Duty;
+use sim::town::season::Season;
 
 use super::desk::{capital, is_phone, under_clock};
 use super::ledger::{Note, card, heading, in_a_row, many, need_icon};
@@ -313,7 +314,8 @@ impl TownPlay {
 
     /// What the clock says when pointed at.
     pub(super) fn day_hint(&self) -> String {
-        let day = format!("Day {}. A season has {SEASON_DAYS} days", self.today() + 1);
+        let now = Season::of(self.today());
+        let day = format!("Day {}. A season has {SEASON_DAYS} days\n{}", self.today() + 1, seasons::says(now));
         match self.turns.tempo.speed() {
             Some(s) => {
                 let again = if self.turns.report.is_some() { "\nClick for the report on the last turn" } else { "" };

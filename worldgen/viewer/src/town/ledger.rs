@@ -587,6 +587,9 @@ impl TownPlay {
                 } else if is_hard(t) {
                     note(Tone::Poor, Icon::Shelter, format!("Life is too hard in {name}"), "Turn to it to see who goes short of what");
                 }
+                if let Some(n) = self.winter_note(k) {
+                    note(n.tone, n.icon, format!("{name}: {}", n.text), &n.hint);
+                }
                 if t.hall().is_some_and(|h| h.keeper().is_none() && !h.candidates().is_empty()) {
                     note(Tone::Good, Icon::Hall, format!("Nobody keeps the guild hall in {name}"), "Turn to it to choose somebody");
                 }
@@ -641,6 +644,9 @@ impl TownPlay {
             let leave = leave.map_or(String::new(), |days| format!(" and leave in {}", many(days, "day", "days")));
             let text = format!("{who} go short of {}{leave}", in_a_row(&what));
             note(Tone::Poor, need_icon(lacks[0]), text, "People without work gather their own food and wood");
+        }
+        if let Some(n) = self.winter_note(self.here) {
+            note(n.tone, n.icon, n.text, &n.hint);
         }
         if let Some(days) = t.hunt_lasts() {
             let hint = "With fewer hunters the game grows back, fastest when half of it is left. Once it is gone it never does";
