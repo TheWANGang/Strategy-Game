@@ -409,7 +409,7 @@ impl TownPlay {
         if !self.county.has_council() {
             pen.words(ui, "The council has no house: the capital needs a guild hall.", Face::Text, 17.0, p.tone(Tone::Poor));
         } else if self.county.matters().is_empty() {
-            pen.words(ui, format!("Nothing waits. The council sits in {}, once a turn.", self.plain_name(self.county.seat())), Face::Italic, 17.0, p.dim);
+            pen.words(ui, format!("Nothing waits. The council sits in {}, once a {}.", self.plain_name(self.county.seat()), if self.is_by_turns() { "turn" } else { "season" }), Face::Italic, 17.0, p.dim);
         }
         pen.space(ui, 6.0);
         self.all_courtiers(ui, pen);
