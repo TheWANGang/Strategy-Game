@@ -186,7 +186,7 @@ impl TownPlay {
     /// The pointer is here, seen from too far off for plots.
     pub(super) fn point_at_towns(&mut self, at: Option<DVec2>) {
         let half = self.desk.view.map_or(0.0, |v| v.half_m);
-        let towns = self.villages.iter().enumerate();
+        let towns = self.villages.iter().enumerate().filter(|(_, v)| self.knows(v.hearth));
         let near = at.filter(|_| self.desk.away && self.tool.is_none()).and_then(|at| {
             let all = towns.map(|(k, v)| (k, v.hearth.distance(at)));
             all.min_by(|a, b| a.1.total_cmp(&b.1)).filter(|t| t.1 <= half * CLICKED)
@@ -255,7 +255,8 @@ impl TownPlay {
             ledger::Asks::default()
         };
         self.order_card(ctx, pen);
-        if self.desk.away {
+        if self.scouts_card(ctx, pen) {
+        } else if self.desk.away {
             self.land_card(ctx, pen);
         } else {
             self.building_card(ctx, pen);
@@ -738,6 +739,7 @@ impl TownPlay {
         let body = if self.desk.folded { 0.0 } else { cell * if two { 2.0 } else { 1.0 } };
         let size = vec2(PANEL, HEAD + FRAME + body) * k;
         let mut pick = None;
+        let mut scouts = false;
         fixed(ctx, "drawer", Align2::LEFT_BOTTOM, screen.left_bottom(), size, |ui, rect| {
             let painter = ui.painter().clone();
             let past = FRAME * k;
@@ -757,6 +759,17 @@ impl TownPlay {
             }
             // Always at hand, also while it is folded.
             let mut x = fold.left() - 10.0 * k;
+            if self.has_scouts() {
+                let (name, hint) = self.scouts_hint();
+                let galley = painter.layout_no_wrap(name.into(), pen.font(Face::Bold, 16.5), THREAD);
+                let wide = galley.size().x + 16.0 * k;
+                let at = Rect::from_min_size(pos2(x - wide, y - 15.0 * k), vec2(wide, 30.0 * k));
+                let response = ui.interact(at, ui.scope_id().with("scouts"), Sense::click()).on_hover_text(hint);
+                chip(&painter, pen, at, response.hovered());
+                painter.galley(pos2(at.left() + 8.0 * k, y - galley.size().y / 2.0), galley, THREAD);
+                scouts = response.clicked();
+                x = at.left() - 8.0 * k;
+            }
             for (tool, icon, name, hint) in [
                 (Tool::Demolish, Icon::Pick, "Demolish", "Take a building down".to_string()),
                 (Tool::Found, Icon::Connection, "Found a town", format!("In a parcel next to this one, or by boat on a far shore if there is a dock here. {} go there, and build a new life with 2 houses and no meat. A boat takes {BOAT_WOOD} wood more", founding_cost())),
@@ -785,7 +798,11 @@ impl TownPlay {
                 });
             }
         });
+        if scouts {
+            self.send_or_find_scouts();
+        }
         if let Some(tool) = pick {
+            self.put_scouts_away();
             self.pick_up(tool);
         }
         screen.bottom() - size.y
@@ -884,6 +901,15 @@ impl TownPlay {
     fn land_card(&mut self, ctx: &Context, pen: Pen) {
         let Some(land) = self.desk.land.as_ref().filter(|_| self.over_land().is_some()) else { return };
         let p = pen.p;
+        if self.desk.view.is_some_and(|v| !self.knows(v.middle)) {
+            card(ctx, pen, "unseen", Align2::RIGHT_BOTTOM, vec2(-EDGE, -(MAP + 2.0 * EDGE)), 340.0, |ui| {
+                heading(ui, pen, "", "Unknown land", p.ink);
+                pen.space(ui, 8.0);
+                pen.words(ui, "Nobody of yours has been here. Scouts can go and see what there is: a town sends them from the bar with its buildings.", Face::Text, 18.0, p.ink);
+                pen.space(ui, 12.0);
+            });
+            return;
+        }
         let village = |settlement: &usize| self.villages.iter().position(|v| v.settlement == *settlement);
         let beside: Vec<usize> = land.beside.iter().filter_map(village).collect();
         let title = match land.town.as_ref().and_then(village) {
@@ -959,6 +985,7 @@ impl TownPlay {
 
     /// The whole world, with the towns and what the camera shows. A click goes there.
     fn minimap(&mut self, ctx: &Context, pen: Pen) {
+        let veil = self.veil(ctx);
         let Some(map) = &self.desk.map else { return };
         let k = pen.k;
         let screen = ctx.content_rect();
@@ -972,7 +999,13 @@ impl TownPlay {
             let at = |p: DVec2| inside.min + vec2((p.x / map.size_m.x) as f32 * inside.width(), (p.y / map.size_m.y) as f32 * inside.height());
             let painter = painter.with_clip_rect(inside);
             self.view_on_map(&painter, inside, at);
-            for (n, v) in self.villages.iter().enumerate() {
+            if let Some(veil) = veil {
+                painter.image(veil, inside, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+            }
+            for p in self.scouts_at() {
+                painter.circle(at(p), 3.5 * k, Color32::from_rgb(250, 235, 180), Stroke::new(1.0, Color32::BLACK));
+            }
+            for (n, v) in self.villages.iter().enumerate().filter(|(_, v)| self.knows(v.hearth)) {
                 let (at, on) = (at(v.hearth), !self.desk.away && n == self.here);
                 let cloth = v.dress.palette().banner.fill;
                 let size = if on { 1.3 } else { 1.0 };

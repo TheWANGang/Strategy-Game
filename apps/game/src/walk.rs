@@ -43,7 +43,7 @@ pub enum Barrier {
 }
 
 /// What people look for in a way.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum How {
     #[default]
     Quickest,
@@ -61,7 +61,7 @@ impl How {
 }
 
 /// A way to somewhere.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Route {
     pub legs: Vec<Leg>,
     /// Where each river that has to be waded is left again: each is the end of a leg.
@@ -92,6 +92,9 @@ pub struct Land {
     height: Vec<f32>,
     canopy: Vec<u8>,
     dry: Vec<bool>,
+    /// The cells that nobody has seen, which people take for level open ground until they have.
+    /// Empty if there are none.
+    unseen: Vec<bool>,
     passes: Vec<DVec2>,
     reaches: Vec<Reach>,
     /// Which reaches touch each cell.
@@ -138,6 +141,7 @@ impl Land {
             height: (0..n).map(|i| t.surface_m(i)).collect(),
             canopy: t.canopy.clone(),
             dry: (0..n).map(|i| !open_water(t, i)).collect(),
+            unseen: Vec::new(),
             passes: Vec::new(),
             reaches,
             near: Vec::new(),
@@ -186,7 +190,54 @@ impl Land {
     }
 
     fn is_dry(&self, c: (i64, i64)) -> bool {
-        self.index(c).is_some_and(|i| self.dry[i])
+        self.index(c).is_some_and(|i| self.dry_at(i))
+    }
+
+    fn is_unseen(&self, i: usize) -> bool {
+        self.unseen.get(i).copied().unwrap_or(false)
+    }
+
+    fn dry_at(&self, i: usize) -> bool {
+        self.dry[i] || self.is_unseen(i)
+    }
+
+    /// The reaches in a cell, as far as anybody knows.
+    fn rivers_in(&self, i: usize) -> &[u32] {
+        if self.is_unseen(i) { &[] } else { &self.near[i] }
+    }
+
+    /// These cells have been seen, and no others: ways are found by what is known of them.
+    pub fn see(&mut self, cells: &[bool]) {
+        let n = self.dry.len();
+        if cells.len() != n {
+            return;
+        }
+        let was = std::mem::replace(&mut self.unseen, cells.iter().map(|c| !c).collect());
+        let mut again = vec![false; n];
+        for i in (0..n).filter(|i| was.get(*i).copied().unwrap_or(false) != self.unseen[*i]) {
+            // A step reads the land of the cells round both its ends.
+            let (x, y) = self.cell(i);
+            for k in (y - 2..=y + 2).flat_map(|y| (x - 2..=x + 2).map(move |x| (x, y))) {
+                if let Some(k) = self.index(k) {
+                    again[k] = true;
+                }
+            }
+        }
+        for i in (0..n).filter(|i| again[*i]) {
+            (self.steps[i], self.waded[i]) = self.steps_from(self.cell(i));
+        }
+    }
+
+    /// How the ground rises where it has been seen.
+    fn rise(&self, p: DVec2) -> DVec2 {
+        let (x, y) = self.cell_at(p - 0.5 * self.cell_m);
+        let unseen = !self.unseen.is_empty() && [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)].into_iter().any(|c| self.index(c).is_some_and(|i| self.is_unseen(i)));
+        if unseen { DVec2::ZERO } else { self.ground(p).1 }
+    }
+
+    /// How high the ground is (m), or the water where there is some.
+    pub fn height_m(&self, p: DVec2) -> f64 {
+        self.ground(p).0
     }
 
     /// The height of the ground (m), and how it rises to the east and to the south.
@@ -212,12 +263,12 @@ impl Land {
         let mut sum = 0.0;
         for k in 0..n {
             let p = a.lerp(b, (f64::from(k) + 0.5) / f64::from(n));
-            let i = self.index(self.cell_at(p)).filter(|i| self.dry[*i]).ok_or(Barrier::Water)?;
-            let (_, rise) = self.ground(p);
+            let i = self.index(self.cell_at(p)).filter(|i| self.dry_at(*i)).ok_or(Barrier::Water)?;
+            let rise = self.rise(p);
             if rise.length() > CLIFF {
                 return Err(Barrier::Cliff);
             }
-            let woods = 0.8 * f64::from(self.canopy[i]) / 255.0;
+            let woods = if self.is_unseen(i) { 0.0 } else { 0.8 * f64::from(self.canopy[i]) / 255.0 };
             // Walking along a slope is a little harder than on the level.
             let along = 0.5 * rise.perp_dot(ahead).abs();
             sum += climbing(rise.dot(ahead)) + woods + along;
@@ -234,7 +285,7 @@ impl Land {
             // (The line may clip the corner of a cell between two looks.)
             let (x, y) = self.cell_at(a.lerp(b, f64::from(k) / f64::from(n)));
             for (dx, dy) in ROUND.into_iter().chain([(0, 0)]) {
-                near.extend(self.index((x + dx, y + dy)).iter().flat_map(|i| &self.near[*i]));
+                near.extend(self.index((x + dx, y + dy)).iter().flat_map(|i| self.rivers_in(*i)));
             }
         }
         near.sort_unstable();
@@ -282,7 +333,7 @@ impl Land {
     /// How wide the river is that a place is in, if it has to be waded.
     fn river_at(&self, p: DVec2) -> Option<f64> {
         let i = self.index(self.cell_at(p))?;
-        let near = self.near[i].iter().map(|k| &self.reaches[*k as usize]);
+        let near = self.rivers_in(i).iter().map(|k| &self.reaches[*k as usize]);
         // (Not right at the bank, where people come out of it.)
         let within = near.filter(|r| off_line(p, r.a, r.b) < 0.4 * r.width[0]).map(|r| r.width[0]);
         within.filter(|w| *w >= STREAM_M).max_by(f64::total_cmp)
@@ -423,8 +474,9 @@ impl Land {
         if let (Some(width), Some(first)) = (self.river_at(points[0]), r.legs.first_mut()) {
             first.effort += (wading(width).unwrap_or(DAY_M) * 0.5) as u32;
         }
+        let known = |p: &&DVec2| self.index(self.cell_at(**p)).is_some_and(|i| !self.is_unseen(i));
         let by = |p: &&DVec2| points.windows(2).any(|ab| off_line(**p, ab[0], ab[1]) < PASS_M);
-        r.passes = self.passes.iter().filter(by).count();
+        r.passes = self.passes.iter().filter(known).filter(by).count();
         r
     }
 
@@ -500,7 +552,7 @@ impl Land {
             }
             let c = self.cell(i);
             for (k, (dx, dy)) in ROUND.into_iter().enumerate() {
-                let Some(n) = self.index((c.0 + dx, c.1 + dy)).filter(|n| self.dry[*n] && !seen[*n]) else { continue };
+                let Some(n) = self.index((c.0 + dx, c.1 + dy)).filter(|n| self.dry_at(*n) && !seen[*n]) else { continue };
                 let goes = self.steps[i][k] != NO_WAY || self.effort(self.middle(c), self.middle(self.cell(n))).is_err_and(|b| !stops(b));
                 if goes {
                     open.push(n);
@@ -574,6 +626,7 @@ pub mod tests {
             height: (0..n * n).map(|i| height(cell(i)) as f32).collect(),
             canopy: vec![0; (n * n) as usize],
             dry: vec![true; (n * n) as usize],
+            unseen: Vec::new(),
             passes: Vec::new(),
             reaches: reaches.collect(),
             near: Vec::new(),
@@ -716,5 +769,32 @@ pub mod tests {
         let from = (DVec2::new(f64::from(w.manifest.starts[0].x), f64::from(w.manifest.starts[0].y)) + 0.5) * CELL;
         assert_eq!(l.way(from, l.middle(l.cell(sea)), How::Quickest), Err(Barrier::Water));
         assert_eq!(l.way(from, DVec2::splat(-500.0), How::Quickest), Err(Barrier::Water));
+    }
+
+    #[test]
+    fn a_way_is_found_by_what_has_been_seen() {
+        // A lake lies across the straight line.
+        let lake = |p: DVec2| (p.x - 2_000.0).abs() < 300.0 && p.y > 600.0;
+        let mut l = land(|_| 0.0, &[]);
+        let n = l.dry.len();
+        for i in 0..n {
+            l.dry[i] = !lake(l.middle(l.cell(i)));
+        }
+        let mut l = l.surveyed(|_| false);
+        let (from, to) = (DVec2::new(850.0, 2_050.0), DVec2::new(3_250.0, 2_050.0));
+        let round = l.way(from, to, How::Quickest).unwrap();
+        assert!(round.legs.len() > 1);
+
+        let near = |l: &Land, r: f64| (0..n).map(|i| l.middle(l.cell(i)).distance(from) < r).collect::<Vec<_>>();
+        let seen = near(&l, 500.0);
+        l.see(&seen);
+        let effort = |r: Route| r.legs.iter().map(|l| l.effort).sum::<u32>();
+        assert!(effort(l.way(from, to, How::Quickest).unwrap()).abs_diff(2_400) < 5 && effort(round.clone()) > 3_000, "nobody knows of the lake");
+        assert!(l.way(from, DVec2::new(2_050.0, 2_050.0), How::Quickest).is_ok(), "nor that a place is in it");
+        let seen = near(&l, 1_500.0);
+        l.see(&seen);
+        assert_eq!(l.way(from, DVec2::new(2_050.0, 2_050.0), How::Quickest), Err(Barrier::Water));
+        l.see(&vec![true; n]);
+        assert_eq!(l.way(from, to, How::Quickest).unwrap(), round, "once all is seen it is as it was");
     }
 }

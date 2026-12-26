@@ -1,6 +1,6 @@
 //! A game of the demo as it is kept from one visit to the next: all that the rules know (`County`),
 //! where the villages and roads lie, and what the player has seen and chosen. What is only on the
-//! screen is not kept. The land is laid out anew from the world's recipe when it is opened.
+//! screen is not kept. Before there is a village it is the band (`band::Kept`). The land is laid out anew from the world's recipe when it is opened.
 //!
 //! Builds come out several times a day, and each has to read what those before it wrote. So
 //! everything goes by name, and a field added here needs `#[serde(default)]`.
@@ -12,6 +12,7 @@ use sim::town::council::Matter;
 use super::realm::{Moment, VERSION};
 use super::turns::Playing;
 use super::*;
+use crate::band;
 use crate::cdlod::RoadPlan;
 use crate::net::client::WorldSpec;
 
@@ -26,7 +27,11 @@ pub struct Save {
     pub world: WorldSpec,
     /// It began with a band, on land without any villages.
     pub wild: bool,
-    game: Game,
+    /// The game of the villages, or else the band that has not settled yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    game: Option<Game>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    band: Option<band::Kept>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -46,6 +51,9 @@ struct Game {
     tempo: String,
     playing: Option<Playing>,
     turns: u32,
+    /// Where scouts are going, by their numbers.
+    #[serde(default)]
+    journeys: Vec<(u32, crate::journey::Journey)>,
     table: Option<Cards>,
     seen: Seen,
     /// Where settlers at sea are bound for.
@@ -116,7 +124,11 @@ impl Save {
 
     /// Whether all that goes by number is there.
     fn check(&self) -> Result<(), &'static str> {
-        let g = &self.game;
+        let g = match (&self.game, &self.band) {
+            (Some(g), None) => g,
+            (None, Some(_)) => return Ok(()),
+            _ => return Err("it is not one game"),
+        };
         let n = g.villages.len();
         if n == 0 || n != g.county.towns.len() {
             return Err("its villages do not add up");
@@ -135,19 +147,35 @@ impl Save {
 
     pub fn villages(&self) -> Vec<Laid> {
         let lies = |p: &Place| Laid { hearth: DVec2::from_array(p.hearth), from: p.from.clone() };
-        self.game.villages.iter().map(lies).collect()
+        self.game.iter().flat_map(|g| &g.villages).map(lies).collect()
     }
 
     pub fn day(&self) -> u64 {
-        self.game.county.towns[0].tick
+        match (&self.game, &self.band) {
+            (Some(g), _) => g.county.towns[0].tick,
+            (None, band) => band.as_ref().map_or(0, band::Kept::day),
+        }
     }
 
     /// The game in a line.
     pub fn says(&self) -> String {
-        let c = &self.game.county;
+        let Some(g) = &self.game else { return format!("a band, {}", time_of_year(self.day()).to_lowercase()) };
+        let c = &g.county;
         let ours = (0..c.towns.len()).filter(|k| c.is_players(*k)).count();
-        let what = if ours == 1 { self.game.villages[0].name.clone() } else { format!("{} and {}", self.game.villages[c.seat().min(self.game.villages.len() - 1)].name, ledger::many(ours as u32 - 1, "other town", "other towns")) };
+        let what = if ours == 1 { g.villages[0].name.clone() } else { format!("{} and {}", g.villages[c.seat().min(g.villages.len() - 1)].name, ledger::many(ours as u32 - 1, "other town", "other towns")) };
         format!("{what}, {}", time_of_year(self.day()).to_lowercase())
+    }
+}
+
+impl Save {
+    /// The game before there is a village.
+    pub fn of_band(world: WorldSpec, band: band::Kept) -> Self {
+        Self { format: FORMAT, build: VERSION.into(), world, wild: true, game: None, band: Some(band) }
+    }
+
+    /// The band, if it has not settled yet.
+    pub fn band(&self) -> Option<&band::Kept> {
+        self.band.as_ref()
     }
 }
 
@@ -172,6 +200,7 @@ impl TownPlay {
             tempo: self.turns.tempo.name().into(),
             playing: self.turns.playing.clone(),
             turns: self.turns.ended,
+            journeys: self.journeys(),
             table: self.table.as_ref().map(cards),
             bound: self.bound.clone(),
             seen: Seen {
@@ -186,12 +215,13 @@ impl TownPlay {
                 leader: self.court.leader.clone(),
             },
         };
-        Save { format: FORMAT, build: VERSION.into(), world, wild, game }
+        Save { format: FORMAT, build: VERSION.into(), world, wild, game: Some(game), band: None }
     }
 
     /// Goes on with a saved game, paused, on its villages as the renderer has laid them out again.
-    pub fn go_on_with(save: Save, laid: Vec<(PlayedVillage, Vec<DVec2>, Climate)>, trees: impl Fn(DVec2) -> f64) -> Self {
-        let Game { mut county, villages, here, send_to, people_s, speed, labels, log, tempo, playing, turns, table, seen, bound } = save.game;
+    /// None if there are no villages in it yet.
+    pub fn go_on_with(save: Save, laid: Vec<(PlayedVillage, Vec<DVec2>, Climate)>, trees: impl Fn(DVec2) -> f64) -> Option<Self> {
+        let Game { mut county, villages, here, send_to, people_s, speed, labels, log, tempo, playing, turns, journeys, table, seen, bound } = save.game?;
         let mut moved = Vec::new();
         let mut out: Vec<Village> = Vec::new();
         for (k, ((mut laid, road, climate), was)) in laid.into_iter().zip(villages).enumerate() {
@@ -220,6 +250,7 @@ impl TownPlay {
         play.turns.ended = turns;
         play.bound = bound;
         play.speed = speed.min(play.speeds().len() - 1);
+        play.go_on_scouting(journeys);
         play.table = table.map(|t| ambitions::Table::again(t.game, t.realms, t.picked, t.goes_on));
         play.rank = seen.rank;
         play.heard.away = seen.towns_away;
@@ -230,7 +261,7 @@ impl TownPlay {
             let gone = if lost == 0 { String::new() } else { format!(", and {} found no room", ledger::many(lost, "building", "buildings")) };
             play.write(k, format!("The land is laid out anew in this version{gone}"), if lost == 0 { Tone::Plain } else { Tone::Poor });
         }
-        play
+        Some(play)
     }
 }
 
@@ -268,7 +299,7 @@ pub(crate) mod tests {
     pub(crate) fn open(save: Save, sites: impl Fn(usize) -> Vec<Site>) -> TownPlay {
         let laid = |(k, v): (usize, Laid)| (PlayedVillage { settlement: 20 + k, hearth: v.hearth, parcel: None, sites: sites(k), grounds: Vec::new(), lanes: if k == 1 { vec![(20, vec![DVec2::ZERO, DVec2::X * 900.0])] } else { Vec::new() } }, vec![DVec2::ZERO, v.hearth], Climate::default());
         let laid = save.villages().into_iter().enumerate().map(laid).collect();
-        TownPlay::go_on_with(save, laid, |_| 1.0)
+        TownPlay::go_on_with(save, laid, |_| 1.0).unwrap()
     }
 
     #[test]
