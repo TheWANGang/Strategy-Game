@@ -15,7 +15,6 @@ stand until a record here replaces them.
 
 ## Open questions
 
-- What are the size limits of a WebSocket message and its send buffer?
 - What do signaling messages look like, and does the server keep its version 2 design?
 - How are messages signed that other peers pass on, such as votes?
 - Who offers when two peers want to connect at the same time?
