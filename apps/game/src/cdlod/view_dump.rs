@@ -34,8 +34,7 @@ use super::*;
 pub const DUMP_VERSION: u32 = 1;
 pub const DUMP_FORMAT: &str = "worldgen-viewer/view-dump";
 
-/// Environment variables the renderer reads. A replay sets them as the dump recorded them
-/// (TREE_SEASON is read once per process, so before anything renders).
+/// Environment variables the renderer reads. A replay sets them as the dump recorded them.
 pub const RENDER_ENV: &[&str] = &[
     "TREE_SEASON",
     "VIEWER_WEATHER",
@@ -175,6 +174,9 @@ pub struct FrameRecord {
     pub time_fixed: bool,
     /// 0 summer, 1 autumn, 2 winter, 3 spring.
     pub season: i32,
+    /// 0 early, 1 the middle, 2 late (season.rs).
+    #[serde(default = "season::middle")]
+    pub season_third: i32,
     #[serde(default)]
     pub weather: weather::Weather,
     pub river_count: u32,
@@ -685,7 +687,8 @@ pub(super) fn record_frame(
         deco,
         time_s: asked.time_s,
         time_fixed,
-        season: season(),
+        season: r.season.of,
+        season_third: r.season.third,
         weather: r.weather,
         river_count: r.river_count,
         world_m: [ww, wh],
@@ -819,8 +822,7 @@ pub fn run_replay(args: &[String]) -> Result<(), String> {
     let mut gaps: Vec<String> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
 
-    // The process's environment as the frame saw it. TREE_SEASON is read once, so this goes
-    // before anything renders.
+    // The process's environment as the frame saw it, before anything renders.
     for k in RENDER_ENV {
         // SAFETY: single-threaded here: nothing else has started yet.
         unsafe {
@@ -921,6 +923,7 @@ pub fn run_replay(args: &[String]) -> Result<(), String> {
     let target = DVec3::from_array(f.target_m);
     renderer.time_override_s = Some(f.time_s);
     renderer.weather = f.weather;
+    renderer.season = season::Season { of: f.season, third: f.season_third };
     if !f.time_fixed {
         notes.push(format!(
             "the original frame ran on the wall clock; replayed at its recorded time {:.4} s",

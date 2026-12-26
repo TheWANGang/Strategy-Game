@@ -168,6 +168,7 @@ pub(super) struct ForestView {
     pub dab_px: u32,
     pub reach: ground::GroundReach,
     pub hearth: [f32; 4],
+    pub season: super::season::Season,
     pub marks: [u32; 3],
     pub has_cover: bool,
     pub focus_local: Vec3,
@@ -619,7 +620,7 @@ impl Forest {
             landmark_count as f32,
             if v.has_cover { 1.0 } else { 0.0 },
             side as f32,
-            season() as f32,
+            v.season.key(),
         ];
         let sites_changed = self.cached_parts_key[8..] != parts_key[8..]
             || self.cached_cell0 != cell0;

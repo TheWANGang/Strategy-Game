@@ -1,7 +1,7 @@
 // Land cover lookup, shared by the terrain and tree shaders (prepended to both in mod.rs).
 // The facts come from worldgen (`cover.rs`): one texel per 100 m cell,
 //   r: canopy | cover << 8, g: species_a | species_b << 8, b: species_mix | stand_age << 8,
-//   a: habitat (worldgen `landscape.rs` `Habitat`).
+//   a: habitat (worldgen `landscape.rs` `Habitat`) | coldest month << 8 (season.rs).
 // Between cells the lookup point is domain-warped, so stand edges and forest margins wander
 // organically instead of following the 100 m grid. Canopy is interpolated; the class and
 // species are taken from the cell under the warped point, so a stand boundary is a crisp,
@@ -197,18 +197,39 @@ fn settlement_keep(local_xz: vec2<f32>) -> f32 {
     return smoothstep(150.0, 260.0, r);
 }
 
-// The season (mod.rs `season`): 0 summer, 1 autumn, 2 winter, 3 spring.
+// The season (season.rs): 0 summer, 1 autumn, 2 winter, 3 spring.
 fn season() -> i32 {
     return i32(u.origin.w + 0.5);
+}
+
+// How far into it: 0 early, 1 the middle, 2 late.
+fn season_third() -> i32 {
+    return clamp(i32(u.screen.z + 0.5), 0, 2);
 }
 
 // How much leaf a deciduous tree or stand carries this season, 0 (bare) to 1 (full);
 // `jit` (-0.5..0.5) lets trees turn at their own pace.
 fn leaf_amount(jit: f32) -> f32 {
     switch season() {
-        case 1: { return clamp(0.75 + 0.4 * jit, 0.0, 1.0); }
+        case 1: {
+            var left = array<f32, 3>(1.0, 0.75, 0.3);
+            return clamp(left[season_third()] + 0.4 * jit, 0.0, 1.0);
+        }
         case 2: { return 0.0; }
-        case 3: { return clamp(0.5 + 0.5 * jit, 0.05, 1.0); }
+        case 3: {
+            var out = array<f32, 3>(0.25, 0.5, 0.85);
+            return clamp(out[season_third()] + 0.5 * jit, 0.05, 1.0);
+        }
         default: { return 1.0; }
     }
+}
+
+// Whether its leaves still have the light green they came out with: most do until late spring.
+fn is_fresh(own: f32) -> bool {
+    return season() == 3 && own < select(0.9, 0.35, season_third() == 2);
+}
+
+// Whether a deciduous tree has turned: in early autumn some have (`own`: 0..1, its own number).
+fn has_turned(own: f32) -> bool {
+    return season() == 1 && (season_third() > 0 || own < 0.35);
 }

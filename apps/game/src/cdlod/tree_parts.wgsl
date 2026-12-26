@@ -264,8 +264,10 @@ fn cs_tree_parts(@builtin(global_invocation_id) gid: vec3<u32>) {
     t.leaf = 1.0;
     if form != FORM_CONIFER && form != FORM_HIGH {
         t.leaf = leaf_amount(seed_rnd(seed, 10u) - 0.5);
-        if season() == 1 {
+        if has_turned(seed_rnd(seed, 15u)) {
             mat = MAT_AUTUMN;
+        } else if is_fresh(seed_rnd(seed, 15u)) {
+            mat = MAT_BIRCH;
         }
     }
     t.bark = select(MAT_BARK, MAT_BIRCHBARK, form == FORM_NARROW && u.eye.w < 3.0 + 4.0 * seed_rnd(t.seed, 77u));

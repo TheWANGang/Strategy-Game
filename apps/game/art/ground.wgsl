@@ -697,6 +697,39 @@ struct GroundLook {
 // `pick` jitters thresholds by world-fixed noise band-limited to the art pixel, so borders
 // interleave as tufts instead of blending colours, are ragged at two pixels and up, and stay
 // put as the camera turns or zooms.
+// What wild ground of a material shows at this time of year. Summer is as the habitats have it.
+// Growth fades in patches, not all at once, and it is another ramp, never a tint.
+fn ground_in_season(mat: u32, xz: vec2<f32>, own: f32) -> u32 {
+    let s = season();
+    if s == 0 {
+        return mat;
+    }
+    // Heather is in flower from high summer until autumn sets in.
+    if mat == MAT_LING && (s != 1 || season_third() > 0) {
+        return MAT_HEATHER;
+    }
+    if s == 3 {
+        return select(mat, MAT_LUSH, mat == MAT_GRASS && own < 0.35);
+    }
+    // How far the green has gone back: a little by late autumn, nearly all of it in winter.
+    var gone = array<f32, 3>(0.0, 0.18, 0.5);
+    let faded = select(gone[season_third()], 0.95, s == 2);
+    let patchy = 0.6 * vnoise(xz / 14.0, 351u) + 0.4 * own;
+    if faded <= 0.0 || patchy > 0.2 + 0.7 * faded {
+        return mat;
+    }
+    switch mat {
+        case MAT_GRASS, MAT_LUSH, MAT_BLOOM, MAT_WELD, MAT_MADDER: {
+            // Drab green, with last year's grass standing dead in it.
+            let dead = vnoise(xz / 6.0, 352u) + (own - 0.5) * 0.7;
+            return select(select(MAT_MARSH, MAT_LICHEN, dead > 0.55), MAT_MOOR, dead > 0.78);
+        }
+        case MAT_TURF: { return select(MAT_LICHEN, MAT_MOOR, own > 0.7); }
+        case MAT_FLOOR: { return select(MAT_FLOOR, MAT_LITTER, own < 0.6); }
+        default: { return mat; }
+    }
+}
+
 fn ground_material(g: GroundSite, l: LandSite, micro: MicroSample) -> GroundLook {
     var o: GroundLook;
     let micro_vis = micro_vis_at(g.art_px_m);
@@ -799,7 +832,7 @@ fn ground_material(g: GroundSite, l: LandSite, micro: MicroSample) -> GroundLook
                 // Under bare deciduous crowns in winter the floor shows only in patches.
                 let bare = species_is_deciduous(cv.sp_a) && cv.sp_a != SP_LARCH && leaf_amount(0.0) < 0.3;
                 if bare {
-                    o.mat = MAT_GRASS;
+                    o.mat = select(MAT_GRASS, MAT_LITTER, canopy > 0.25 + 0.5 * o.cell_seed);
                 }
                 if canopy + pick * 1.4 > select(0.5, 0.85, bare) {
                     // From far off the floor is only the shade at a wood's edge.
@@ -1391,6 +1424,9 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
     let tone = marks + rl.y + macro_patch * 1.1 + broad_patch * 0.6 + deco_tone + look.tone;
 
     var out: GOut;
+    if !on_canopy {
+        mat = ground_in_season(mat, xz, hash2(vec2<i32>(floor(xz / art_px_m)), 353u));
+    }
     out.albedo = gbuf(mat, tone, ao);
     if worked && mat != MAT_SNOW {
         let laid = normalize(vec3<f32>(n.x + tilt.x, n.y, n.z + tilt.y));

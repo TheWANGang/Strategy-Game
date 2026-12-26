@@ -880,6 +880,11 @@ impl TownPlay {
         self.county.towns[0].tick
     }
 
+    /// What the world round the towns shows of the year.
+    pub fn season(&self) -> crate::cdlod::season::Season {
+        crate::cdlod::season::Season::of_day(self.today(), SEASON_DAYS)
+    }
+
     /// Lets `dt` seconds pass.
     pub fn advance(&mut self, dt: f32) {
         let Some((days, pace)) = self.passing().filter(|_| !self.cards_wait()) else {
