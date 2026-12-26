@@ -7,8 +7,8 @@ Supports instant shader iteration via `VIEWER_SHADER_DIR`.
 ## Usage
 
 ```powershell
-worldgen/viewer/target/fast/worldgen-viewer.exe --visual-eval <out_dir> [preset=continents] [seed=4001] [w=640] [h=360]
-python worldgen/viewer/tools/visual_eval/report.py <out_dir>
+apps/game/target/fast/strategy-game.exe --visual-eval <out_dir> [preset=continents] [seed=4001] [w=640] [h=360]
+python apps/game/tools/visual_eval/report.py <out_dir>
 ```
 
 ## Key Metrics

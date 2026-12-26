@@ -1,4 +1,4 @@
-//! Frame cost and exactness bench: `worldgen-viewer --perf out.json [options]`.
+//! Frame cost and exactness bench: `strategy-game --perf out.json [options]`.
 //!
 //! Plays short camera moves (still, pan, zoom, turn) at each zoom over a few places, at a fixed
 //! clock, and writes each frame's GPU time per pass, its CPU time and a hash of its pixels.

@@ -41,7 +41,7 @@ Not defined yet. A proposed shape is in `src/ecs` (an entity-component table, se
 [ADR 0031](../../docs/adr/sim/0031-entity-component-state.md)) with a first template of rules
 in `src/realm`, which nothing depends on yet. `src/town` is the village demo of
 [ADR 0032](../../docs/adr/game-design/0032-core-gameplay-loop.md): an experiment on the same
-table, played in the world viewer (`Town::found`, `apply`, `step`). What a player decides there
+table, played in the game (`apps/game`) (`Town::found`, `apply`, `step`). What a player decides there
 is an `Order` (`src/town/orders.rs`), which can be written down and sent: `County::live` carries out a day's orders
 and lets the day pass, and copies that get the same orders stay the same. An order may come from anybody, so one that
 makes no sense is refused and changes nothing. `src/ambition.rs` is how that

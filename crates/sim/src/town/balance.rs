@@ -1,6 +1,6 @@
 //! The numbers of the town rules, all in one place so that they are easy to change. All of them are
 //! first guesses. How long a turn is and how fast days go by is up to the presentation
-//! (`town/turns.rs` in the world viewer).
+//! (`town/turns.rs` in `apps/game`).
 //!
 //! Each part is used by the module of the same name, which also exports what is public of it.
 

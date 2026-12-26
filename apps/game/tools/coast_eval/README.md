@@ -4,8 +4,8 @@ Renders coastlines of fresh worlds so we can judge them side by side.
 
 ```sh
 # headless GPU: apt-get install mesa-vulkan-drivers (lavapipe)
-cargo build --release   # in worldgen/viewer
-COAST_PER_KIND=1 target/release/worldgen-viewer --coast-eval out continents 4001 2 960 540
+cargo build --release   # in apps/game
+COAST_PER_KIND=1 target/release/strategy-game --coast-eval out continents 4001 2 960 540
 python3 tools/coast_eval/montage.py out sheets          # 2x2 per site + overview per seed
 ```
 

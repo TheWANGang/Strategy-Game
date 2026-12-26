@@ -67,9 +67,9 @@ EOF
   target="./$front_slug/"
   [ -d "$site/$front_slug" ] || target="./builds.html"
   cat > "$site/index.html" <<EOF
-<!doctype html><meta charset="utf-8"><title>World viewer</title>
+<!doctype html><meta charset="utf-8"><title>Strategy Game</title>
 <script>location.replace("$target" + location.search + location.hash)</script>
-<a href="$target">World viewer</a>
+<a href="$target">Strategy Game</a>
 EOF
   touch "$site/.nojekyll"
 

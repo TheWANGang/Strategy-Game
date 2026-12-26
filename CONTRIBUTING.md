@@ -85,8 +85,8 @@ cargo test --workspace
 ./scripts/check-architecture.sh
 ```
 
-The world viewer is a workspace of its own. CI runs its tests too, so if your change
-reaches it, run them in `worldgen/viewer`:
+The game is a workspace of its own. CI runs its tests too, so if your change
+reaches it, run them in `apps/game`:
 
 ```bash
 cargo test --release --locked

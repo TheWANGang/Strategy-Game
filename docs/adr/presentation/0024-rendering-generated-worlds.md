@@ -54,7 +54,7 @@ against the exported data format and doesn't couple to `worldgen` or `sim` inter
   WebAssembly. To keep [`worldgen/FORMAT.md`](../../../worldgen/FORMAT.md) the real contract,
   the viewer reads generated worlds through the exported format (in memory), never
   through `worldgen`'s internal types.
-- **Location:** `worldgen/viewer`, a separate crate with its own Cargo workspace, like
+- **Location:** `apps/game` (first `worldgen/viewer`), a separate crate with its own Cargo workspace, like
   `worldgen`, so the root workspace and CI stay untouched while experimenting.
 
 ### 3. Consume the exported files as read-only inputs

@@ -115,7 +115,7 @@ fn big_buffers(adapter: &wgpu::Adapter) -> wgpu::Limits {
 }
 
 /// CLI:
-/// `worldgen-viewer --visual-eval <out_dir> [preset=continents] [seed=4001] [w=640] [h=360]`
+/// `strategy-game --visual-eval <out_dir> [preset=continents] [seed=4001] [w=640] [h=360]`
 ///
 /// Env knobs:
 /// - `VISUAL_TAGS=ford,mouth,beach,peak,wood,plateau`
