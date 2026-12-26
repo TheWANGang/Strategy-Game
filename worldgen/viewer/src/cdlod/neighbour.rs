@@ -15,6 +15,8 @@ use super::hearth_site;
 /// How far from other villages to look (m): nearer by than the first of these they would run into
 /// each other. Where that finds no room, further off may.
 const APART_M: [f64; 3] = [900.0, 1_250.0, 1_600.0];
+/// Not to run into a village that is still to come (m).
+pub(super) const CLEAR_M: f64 = APART_M[1];
 /// How many places are tried for each of those: some have no room for a village on their slopes.
 const TRIES: usize = 3;
 /// No longer a road than this (m).
@@ -205,7 +207,7 @@ pub enum NoRoom {
     Cramped(usize, usize),
     /// The land of the village would lie over a road.
     Road,
-    /// No road can get there.
+    /// No road can get there, nor a boat from the dock, if there is one.
     Unreached,
 }
 

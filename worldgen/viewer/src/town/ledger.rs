@@ -1450,7 +1450,9 @@ impl TownPlay {
             Tool::Demolish => (String::new(), "Click the building.".into()),
             Tool::Fish => ("Boats go out from every dock here, and bring in less from further off".into(), "Click a marked stretch of sea.".into()),
             Tool::Found => {
-                let how = "Point at a place to see the village there would be. Green: room for one. Yellow: a tight fit. Red: hardly any. The rings are good places";
+                let sea = self.by_sea_hint();
+                let how = format!("Point at a place to see the village there would be. Green: room for one. Yellow: a tight fit. Red: hardly any. The rings are good places.{sea}");
+                let how = how.trim_end_matches('.');
                 match (&self.search.left, self.search.places.len()) {
                     (Some(left), 0) if left.is_empty() && self.search.ratings.is_empty() => (String::new(), "There is no free parcel next to this one.".into()),
                     (Some(_), _) => (how.into(), "Click a place to found it.".into()),

@@ -35,6 +35,11 @@ impl DockSite {
         self.stage.at
     }
 
+    /// The same, and which way it goes from the shore.
+    pub(in crate::cdlod) fn stage(&self) -> (DVec2, f64) {
+        (self.stage.at, self.stage.yaw)
+    }
+
     pub(in crate::cdlod) fn outline(&self) -> Vec<DVec2> {
         self.stage.rect(CLICK_HALF_M).corners().to_vec()
     }

@@ -43,13 +43,14 @@ pub mod save;
 mod towns;
 mod turns;
 mod views;
+mod voyages;
 mod workplace;
 mod wishes;
 mod works;
 
 use crate::cdlod::settlement::{Behind, GOVERNORS_LEVEL, HALL_LEVEL, PALACE_LEVEL, ParcelState, Purpose, ROYAL_LEVEL, Site, SiteKind};
 use crate::cdlod::grounds::Fishing;
-use crate::cdlod::cargo_boats::{Ferry, Voyage};
+use crate::cdlod::cargo_boats::{Ferry, Mooring, Voyage};
 use crate::cdlod::{Caravan, Consignment, Folk, Freight, LEAST_FIELDS, LEAST_PLOTS, Lies, NoRoom, PlayedVillage, Trade, VillagePlace};
 use crate::climate::Climate;
 use crate::saves::Kept;
@@ -146,8 +147,12 @@ impl Spot {
     }
 
     fn details(&self) -> String {
-        let road = self.place.road_m.map_or_else(|| "Looking for a road…".into(), |m| format!("{:.1} km by road", m / 1000.0));
-        format!("{} · {road}", self.land())
+        let way = match (self.place.road_m, &self.place.passage) {
+            (Some(m), _) => format!("{:.1} km by road", m / 1000.0),
+            (None, Some(p)) => voyages::sails(p),
+            (None, None) => "Looking for a way there…".into(),
+        };
+        format!("{} · {way}", self.land())
     }
 
     /// What there is, whatever the way there.
@@ -191,6 +196,10 @@ struct Search {
     chosen: Option<Chosen>,
     /// How well a village would lie at each cell of the parcels next door.
     ratings: Vec<(DVec2, Lies)>,
+    /// Good shores across the water, and how far they are by boat (m). And those still to be
+    /// looked at, the best last.
+    across: Vec<(DVec2, f64)>,
+    likely: Vec<DVec2>,
     /// Where the pointer is, in one of those, and for how many frames it has been.
     pointer: Option<DVec2>,
     rests: u32,
@@ -387,6 +396,8 @@ pub struct TownPlay {
     open: bool,
     /// It is open at all towns at once, and not at the one turned to.
     all: bool,
+    /// Where settlers at sea are bound for.
+    bound: Vec<voyages::Bound>,
     /// The place for settlers that a mayor wants to send, or the search for one.
     scout: Option<Scout>,
     /// The town whose settlers have just gone to found a village, and the neighbour they go past.
@@ -455,6 +466,7 @@ impl TownPlay {
             page: Page::Work,
             open: true,
             all: false,
+            bound: Vec::new(),
             scout: None,
             left: None,
             settings: false,
@@ -558,10 +570,11 @@ impl TownPlay {
         self.settle_on_trial();
     }
 
-    /// The settlement from which a road is wanted to the village tried. Answer with `road_tried`.
+    /// The settlement from which a way is wanted to the village tried. Answer with `road_tried` or
+    /// `passage_tried`.
     pub fn wants_road(&self) -> Option<usize> {
         let t = self.search.trial.as_ref()?;
-        let laid = t.why_not.is_none() && t.spot.as_ref().is_some_and(|s| s.place.road_m.is_none());
+        let laid = t.why_not.is_none() && t.spot.as_ref().is_some_and(|s| s.place.road_m.is_none() && s.place.passage.is_none());
         laid.then(|| self.villages[self.looks_from()].settlement)
     }
 
@@ -585,6 +598,10 @@ impl TownPlay {
         } else if t.spot.as_ref().is_some_and(|p| p.place.road_m.is_some()) {
             s.chosen = Some(Chosen::Tried);
             s.wanted = false;
+        } else if let Some((hearth, p)) = t.spot.as_ref().and_then(|p| Some((p.place.hearth, p.place.passage?))) {
+            s.wanted = false;
+            // Nothing is laid out before they are there, so it is no matter for the renderer yet.
+            self.embark(u64::from(hearth.x.to_bits() as u32 ^ hearth.y.to_bits() as u32), hearth, p);
         }
     }
 
@@ -725,8 +742,8 @@ impl TownPlay {
 
     /// The boats on the lanes: where each is and what it has aboard.
     pub fn ferries(&self) -> Vec<Ferry> {
-        let dock = |k: usize| Some((self.villages[k].settlement, self.county.towns[k].harbour()?.0 as usize));
-        let open = self.county.roads().iter().enumerate().filter(|(_, r)| r.kind == RoadKind::Lane && r.is_open());
+        // Also without a dock now: they lie on the shore until there is one.
+        let open = self.county.roads().iter().enumerate().filter(|(_, r)| r.kind == RoadKind::Lane && r.boats > 0);
         let now = f64::from(self.owed.clamp(0.0, 1.0));
         let of = |(lane, r): (usize, &sim::town::roads::Road)| {
             let boats = r.fleet().iter().enumerate().map(|(k, b)| {
@@ -739,11 +756,11 @@ impl TownPlay {
                 let days = if b.left > 0 { b.left } else { b.waits + r.at_sea() };
                 let to = self.villages[r.ends[1 - b.from]].name.trim_end_matches(NEIGHBOUR);
                 let aboard = (loaded && !all.is_empty()).then(|| format!("{} to {to}, {}", all.join(", "), ledger::many(days, "day", "days")));
-                Voyage { from: b.from, gone, aboard }
+                Voyage { from: b.from, gone, aboard, settlers: 0 }
             });
-            Some(Ferry { docks: [dock(r.ends[0])?, dock(r.ends[1])?], boats: boats.collect() })
+            Some(Ferry { docks: [self.mooring(r.ends[0])?, self.mooring(r.ends[1])?], boats: boats.collect() })
         };
-        open.filter_map(of).collect()
+        open.filter_map(of).chain(self.settlers_boats()).collect()
     }
 
     /// The roads that are cart roads or are being made into one: the settlements each joins, and
@@ -1267,15 +1284,20 @@ impl TownPlay {
             let to = |i: u32| at + DVec2::from_angle(f64::from(i) * std::f64::consts::TAU / 48.0) * r;
             (0..48).map(|i| to_screen(to(i))).collect::<Vec<_>>()
         };
-        let mark = |s: &Spot, width: f32, fill: f32| {
+        let mark = |at: DVec2, width: f32, fill: f32| {
             let stroke = egui::Stroke::new(width, FREE);
-            painter.add(egui::Shape::convex_polygon(ring(s.place.hearth, MARK_M), FREE.gamma_multiply(fill), stroke));
+            painter.add(egui::Shape::convex_polygon(ring(at, MARK_M), FREE.gamma_multiply(fill), stroke));
         };
         for (k, s) in self.search.places.iter().enumerate() {
             if self.search.hover != Some(k) {
-                mark(s, 1.5, 0.15);
+                mark(s.place.hearth, 1.5, 0.15);
                 label(painter, pen, to_screen(s.place.hearth), s.name(), Tone::Trade);
             }
+        }
+        // Until the pointer is there and it is known what the village would be like.
+        for (at, metres) in self.search.across.iter().filter(|a| self.search.pointer.is_none_or(|p| p.distance(a.0) > MARK_M)) {
+            mark(*at, 1.5, 0.15);
+            label(painter, pen, to_screen(*at), format!("By boat · {:.0} km", (metres / 1000.0).max(1.0)), Tone::Trade);
         }
         // Last, to lie over the others: the village there would be, and more about it.
         let over = |at: DVec2| to_screen(at) - egui::vec2(0.0, 46.0);
@@ -1295,6 +1317,7 @@ impl TownPlay {
         }
         if self.labels {
             self.settlers_mark(painter, pen, &to_screen);
+            self.bound_mark(painter, pen, &to_screen);
         }
         if far || !self.labels {
             return;
@@ -1464,12 +1487,12 @@ pub fn plan(painter: &egui::Painter, s: &Spot, can_be: bool, to_screen: impl Fn(
 
 pub fn no_room(why: NoRoom) -> String {
     match why {
-        NoRoom::Elsewhere => "Not in a parcel next door".into(),
+        NoRoom::Elsewhere => "Neither next door nor by water that boats get to".into(),
         NoRoom::Water => "Too wet here".into(),
         NoRoom::Near => "Too near another village".into(),
         NoRoom::Cramped(plots, fields) => format!("Too cramped: {plots} of the {LEAST_PLOTS} plots and {fields} of the {LEAST_FIELDS} fields it takes"),
         NoRoom::Road => "There is a road in the way".into(),
-        NoRoom::Unreached => "No road can get here".into(),
+        NoRoom::Unreached => "No road can get here, and no boat has a shore to land on".into(),
     }
 }
 
@@ -1499,6 +1522,7 @@ fn cannot_found(why: FoundError) -> String {
         FoundError::NotYours => "This village is not yours".into(),
         FoundError::TooFewPeople { needs } => format!("That takes {needs} people"),
         FoundError::TooFewIdle { needs } => format!("That takes {needs} idle people"),
+        FoundError::NoDock => "That takes a finished dock, for their boat".into(),
         FoundError::NobodyLeft => "Nobody would be left here: it takes one more person".into(),
         FoundError::NotEnough { good, needs } => format!("That takes {needs} {}", good_name(good).to_lowercase()),
     }
@@ -1936,6 +1960,19 @@ pub(crate) mod tests {
         p.founded(1, villages().1, road, Resources::default(), Climate::default(), |_| 1.0);
         assert_eq!((p.here, p.villages.len()), (1, 2), "it goes to the new one");
         p.go_to(0);
+        p
+    }
+
+    /// A village with a dock, and enough of everything to send settlers by sea.
+    pub(super) fn play_port() -> TownPlay {
+        let mut v = villages().0;
+        v.sites[5].kind = SiteKind::Shore;
+        let mut town = Town::with(1, plots_of(&v, |_| 1.0), 16, Stock::new(640, 480, 160));
+        town.apply(&Command::Build { plot: PlotId(6), kind: BuildingKind::Dock }).expect("room");
+        town.buildings.iter_mut().for_each(|(_, b)| b.work = b.kind.labour());
+        let mut p = TownPlay::new(1, v, Resources::default(), |_| 1.0);
+        p.set_tempo(Tempo::RealTime);
+        p.county.towns[0] = town;
         p
     }
 
@@ -2418,7 +2455,7 @@ pub(crate) mod tests {
         pass(&mut p, BOAT_DAYS);
         assert!(p.log.iter().any(|t| t.text.contains("A new boat sails between")));
         let [f] = &p.ferries()[..] else { panic!("one lane") };
-        assert_eq!((&f.boats[..], f.docks[0].1), (&[Voyage { from: 0, gone: None, aboard: None }][..], 77));
+        assert_eq!((&f.boats[..], f.docks[0]), (&[Voyage { from: 0, gone: None, aboard: None, settlers: 0 }][..], Mooring::Dock(0, 77)));
         p.county.send(0, 1, Good::Grain, 20).expect("by boat");
         let boat = |p: &TownPlay| p.ferries()[0].boats[0].clone();
         assert_eq!((boat(&p).gone, boat(&p).aboard), (None, Some("20 grain to Millbrook, 7 days".into())));
@@ -2633,9 +2670,9 @@ pub(crate) mod tests {
         assert!(read_ledger(&mut p).contains("Who shall keep the hall?"));
     }
 
-    fn a_spot(at: DVec2, has: Resources) -> Spot {
+    pub(super) fn a_spot(at: DVec2, has: Resources) -> Spot {
         let plan = Plan { green: Vec::new(), streets: Vec::new(), plots: Vec::new(), docks: Vec::new(), fields: Vec::new() };
-        let place = VillagePlace { hearth: at, parcel: Some(5), plan, road_m: Some(1_200.0), by_stream: false };
+        let place = VillagePlace { hearth: at, parcel: Some(5), plan, road_m: Some(1_200.0), passage: None, by_stream: false };
         Spot { place, has, wooded: 0.0 }
     }
 
@@ -4478,6 +4515,7 @@ pub(crate) mod tests {
             parcel: Some(6),
             plan: Plan { green: Vec::new(), streets: Vec::new(), plots: Vec::new(), docks: Vec::new(), fields: Vec::new() },
             road_m: Some(900.0),
+            passage: None,
             by_stream: false,
         };
         let mut spot = Spot { place, has: Resources::default().and(Resource::Fish), wooded: 0.9 };
@@ -4520,7 +4558,7 @@ pub(crate) mod tests {
         assert_eq!(p.wants_trial(), Some(at));
         let spot = |road_m| {
             let plan = Plan { green: Vec::new(), streets: Vec::new(), plots: Vec::new(), docks: Vec::new(), fields: Vec::new() };
-            let place = VillagePlace { hearth: at, parcel: Some(5), plan, road_m, by_stream: false };
+            let place = VillagePlace { hearth: at, parcel: Some(5), plan, road_m, passage: None, by_stream: false };
             Some(Spot { place, has: Resources::default(), wooded: 0.0 })
         };
         p.tried(at, spot(None), Some(NoRoom::Cramped(3, 9)));

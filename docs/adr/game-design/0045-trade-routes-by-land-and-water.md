@@ -67,7 +67,17 @@ and the lanes both use it, so the map never promises what a boat cannot do.
 ### 6. A neighbour across the water
 
 The first place to sail to is a village that the player does not control, on land that no road reaches.
-It trades by the rules of any neighbour. Settlers who cross the sea come later.
+It trades by the rules of any neighbour.
+
+### 6a. Settlers cross the water
+
+- **A town with a finished dock can found another on a shore that no road reaches,** up to 9 km off by water. It takes
+  what any new village takes, and a boat (60 wood).
+- **The way takes time.** The settlers build the boat for 6 days and are then at sea, at the pace of any boat. The place is
+  theirs from the day they set to work. If there is no room for a village when they land, they come home.
+- **They are cut off until they have a dock.** The boat they came in then sails between the two towns, so the first
+  trade over the new way costs no more than the dock. A town left cut off for long goes its own way, by the rules of loyalty.
+- **A road is preferred** where there can be one: only land that no road from the town reaches is settled by sea.
 
 ### 7. What it means for loyalty
 
