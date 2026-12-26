@@ -46,6 +46,11 @@ The allowed edges are listed in `[workspace.metadata.architecture]` in the root
 | `signaling` | `protocol` | In-memory WebSocket signaling server: advertise, list peers, and unicast dial handshake. |
 | `networking-demo` | `netclient`, `mesh`, `transport-web`, `leadership`, `turnstate` | Browser integration example for the networking stack, including the networking session facade; not a production client. |
 
+The playable game is [`apps/game`](apps/game/README.md): one crate for the browser and the desktop,
+which draws the world and runs the interface on top of `sim`. It is a Cargo workspace of its own, so it
+is not in the table and `scripts/check-architecture.sh` does not reach it. `web` and `native` are
+still empty.
+
 Each crate has a `README.md` stating its contract in more detail.
 
 ## Where decisions live

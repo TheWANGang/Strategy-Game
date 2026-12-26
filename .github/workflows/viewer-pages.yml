@@ -1,7 +1,7 @@
-# Builds the world viewer (worldgen/viewer) for the browser and publishes it to
+# Builds the game (apps/game) for the browser and publishes it to
 # GitHub Pages, so anyone can try generated worlds from a link.
 #
-# Every branch that carries this file and touches the viewer is published in
+# Every branch that carries this file and touches the game is published in
 # its own folder, side by side, so builds can be compared:
 #   <branch>          -> /Strategy-Game/<branch, with / replaced by ->/
 #   main              -> also the site's front page (/Strategy-Game/ redirects there)
@@ -14,12 +14,12 @@
 # Run the workflow by hand with a branch name to (re)publish any branch.
 #
 # Builds ask the separate deployment workflow on main to publish gh-pages.
-name: World viewer (GitHub Pages)
+name: Game (GitHub Pages)
 
 on:
   push:
     branches-ignore: [gh-pages]
-    paths: ["worldgen/**", "crates/**", ".github/workflows/viewer-pages.yml"]
+    paths: ["apps/game/**", "worldgen/**", "crates/**", ".github/workflows/viewer-pages.yml"]
   delete:
   workflow_dispatch:
     inputs:
@@ -53,13 +53,13 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: worldgen/viewer
+          workspaces: apps/game
       - name: Install trunk
         run: |
           curl -sSL https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz | tar xz -C /usr/local/bin
           trunk --version
       - name: Build
-        run: cd worldgen/viewer && trunk build --release
+        run: cd apps/game && trunk build --release
       - name: Store in gh-pages
         run: |
           set -euo pipefail
@@ -67,7 +67,7 @@ jobs:
           commit=$(git log -1 --format='%h %s')
           git config user.name "github-actions[bot]"
           git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
-          .github/scripts/pages-store.sh update "$slug" "$BRANCH" "$commit" worldgen/viewer/dist
+          .github/scripts/pages-store.sh update "$slug" "$BRANCH" "$commit" apps/game/dist
 
   remove:
     if: github.event_name == 'delete' && github.event.ref_type == 'branch'

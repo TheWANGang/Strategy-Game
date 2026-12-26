@@ -26,7 +26,7 @@ At the same time, [docs/research/world-generation.md](../../research/world-gener
 - Create a separate `worldgen` crate (to be added to `[workspace.metadata.architecture]` and `ARCHITECTURE.md` once this record is accepted).
 - `worldgen` runs only at game start (called by `host`) and in offline tuning tools. It may use floating-point maths and approved third-party noise/math crates without weakening `sim`'s lints.
 - `sim` remains pure, float-free, and free of world-generation code.
-- A standalone interactive world viewer renders generated worlds and their overlaid graphs so generation can be tuned before building the full game client. It runs in the browser (Rust, `wgpu`, WebGPU), generates worlds there, and lives in `worldgen/viewer` (see [ADR 0024](../presentation/0024-rendering-generated-worlds.md)).
+- A standalone interactive world viewer renders generated worlds and their overlaid graphs so generation can be tuned before building the full game client. It runs in the browser (Rust, `wgpu`, WebGPU), generates worlds there, and lives in `apps/game` (until December 2026 in `worldgen/viewer`; it has grown into the game) (see [ADR 0024](../presentation/0024-rendering-generated-worlds.md)).
 
 ### 2. Staged, raster-backed generation
 
@@ -113,7 +113,7 @@ Anything the rules can depend on is generated (or, later, game state) at a fixed
 
 1. Exact resolutions for `TerrainSummary` and `WorldGeometry`, and whether world maps wrap horizontally. Worlds will need to be significantly larger than today's `512×256`.
 2. Exact algorithms and spacing/pruning rules for harbour shelter scoring, strait detection, mountain pass routing, and keeping the route graph readable.
-3. ~~Where the standalone world viewer lives~~ — answered: `worldgen/viewer`, an interactive browser viewer ([ADR 0024](../presentation/0024-rendering-generated-worlds.md)).
+3. ~~Where the standalone world viewer lives~~ — answered: first `worldgen/viewer`, an interactive browser viewer, which has grown into the game and moved to `apps/game` ([ADR 0024](../presentation/0024-rendering-generated-worlds.md)).
 4. Whether players can found new hubs anywhere viable on `TerrainSummary`, or only at extracted candidate sites (bays, river mouths, passes, oases).
 5. Canal capacity tiers (e.g. shallow barge canal vs. ocean-ship canal, upgradable across eras) and whether neglected canals require maintenance or silt up.
 6. Whether `worldgen` generates a fine polygon mesh internally before rasterising, or stays raster-only throughout.

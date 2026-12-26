@@ -203,7 +203,7 @@ fn those_who_go_cold_quit_and_gather() {
 }
 
 /// Two hundred players who build and give out jobs at random, but put people out of work when
-/// those run short of something they need: none of them loses anybody.
+/// those run short of something they need: none of them loses anybody, whatever their soil.
 #[test]
 fn no_opening_is_a_dead_end() {
     for seed in 1..=200u64 {
@@ -214,7 +214,8 @@ fn no_opening_is_a_dead_end() {
             state ^= state << 17;
             usize::try_from(state % 1000).expect("small") % n
         };
-        let mut w = village();
+        let soil = Soil::ALL[usize::try_from(seed % 3).expect("small")];
+        let mut w = village().with_resources(hunt().on(soil));
         for day in 0..200 {
             if day % 25 == 0 {
                 let kind = BuildingKind::ALL[roll(BuildingKind::ALL.len())];
@@ -276,6 +277,33 @@ fn a_full_workplace_makes_its_output_and_fewer_hands_a_share() {
         assert_eq!(w.makes(job), output / n, "one does a share");
         set(&mut w, job, 0);
     }
+}
+
+#[test]
+fn farms_and_gardens_go_by_the_soil_and_nothing_else_does() {
+    let on = |soil| {
+        let has = hunt().and(Resource::Fruit).on(soil);
+        let mut w = Town::with(7, plots(), 8, Stock::new(9000, 9000, 0)).with_resources(has);
+        rich(&mut w);
+        build(&mut w, 10, BuildingKind::Farm);
+        build(&mut w, 11, BuildingKind::Orchard);
+        build(&mut w, 6, BuildingKind::HuntsmansCabin);
+        set(&mut w, Job::Builder, 8);
+        days(&mut w, 12);
+        set(&mut w, Job::Builder, 0);
+        [Job::Farmer, Job::TreeKeeper, Job::Hunter].map(|job| {
+            set(&mut w, job, 2);
+            let made = w.makes_thousandths(job);
+            set(&mut w, job, 0);
+            made
+        })
+    };
+    let [poor, fair, good] = Soil::ALL.map(on);
+    assert!(fair[0] > 0 && poor[0] < fair[0] && fair[0] < good[0]);
+    assert_eq!(good[0], fair[0] * Soil::Rich.grows() / 1000);
+    assert_eq!((&poor[1..], &good[1..]), (&fair[1..], &fair[1..]));
+    let unsaid = village().soil();
+    assert_eq!((unsaid, unsaid.grows()), (Soil::Fair, 1000));
 }
 
 #[test]

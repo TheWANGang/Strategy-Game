@@ -1,7 +1,7 @@
 # Growing villages and towns
 
 What published work says about generating settlements, and what the viewer's layout
-(`worldgen/viewer/src/cdlod/settlement.rs`) takes from it.
+(`apps/game/src/cdlod/settlement.rs`) takes from it.
 
 ## Sources
 

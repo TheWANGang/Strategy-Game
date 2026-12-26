@@ -5,7 +5,7 @@ ADR 0028 stays the style bible; this folder records what the frames look like an
 
 ## Palette
 
-`worldgen/viewer/assets/palettes/materials.gpl` holds one 6-shade ramp per material,
+`apps/game/assets/palettes/materials.gpl` holds one 6-shade ramp per material,
 darkest (cool, violet-leaning) to lightest (warm, cream-leaning). It opens in Aseprite,
 GIMP or Lospec tools. The ramps were sampled from the four reference frames and then
 hand-adjusted for hue shift.
@@ -108,8 +108,8 @@ Judged against the hamlet, river valley and lake-map references.
 
 ## Look audit
 
-`worldgen/viewer/tools/look_audit/` renders a camera sweep (zoom, pan, turn, tilt) through
-`worldgen-viewer --cdlod-sweep` and scores it on nine checks a player would notice: screen-locked
+`apps/game/tools/look_audit/` renders a camera sweep (zoom, pan, turn, tilt) through
+`strategy-game --cdlod-sweep` and scores it on nine checks a player would notice: screen-locked
 seams while panning, jumps while zooming, grain changes, things moving with zoom, size
 agreement, view angle and void, saturation against the references, palette crispness, and
 turns. Re-run it after a visual change and compare with the last numbers.
@@ -125,7 +125,7 @@ What changes over time is three small values per parcel (`ParcelState`): its pur
 The picture glides to a change over a few seconds (`Settlement::ease`).
 `Settlement::set_parcel` changes one, `Settlement::grow` sets them all as if the place had grown
 by itself. Streets, bridges and promenades follow from which parcels are in use. To try it:
-`worldgen-viewer --cdlod-sweep shots.txt out continents 9`, where a line of `shots.txt` is
+`strategy-game --cdlod-sweep shots.txt out continents 9`, where a line of `shots.txt` is
 `name 200 45 36 0 0 0.42 6:market:80` (the last part, repeatable, is parcel:purpose:level, and
 `:condition` if it is not sound). Add `glide` and the second of each shot to see the change happen.
 
@@ -142,7 +142,7 @@ reads as long white streamers at some yaws and should shorten with zoom.
 ## Trees as fields
 
 Trees are signed distance fields traced once per art pixel (`forest_common.wgsl`,
-`forest_map.wgsl`, `forest.wgsl` in `worldgen/viewer/src/cdlod/`).
+`forest_map.wgsl`, `forest.wgsl` in `apps/game/src/cdlod/`).
 
 - **Forest map.** A compute pass writes one texel per 24 m lattice cell for 512 × 512 cells
   round the focus (recentred in 32-cell steps): the trunk foot's offset in its cell, the
