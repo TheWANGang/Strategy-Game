@@ -41,6 +41,7 @@ mod reasons;
 mod regions;
 pub mod save;
 mod seasons;
+mod shares;
 mod towns;
 mod turns;
 mod views;
@@ -410,6 +411,7 @@ pub struct TownPlay {
     /// What only a computer has.
     desk: desk::Desktop,
     views: views::Views,
+    shares: shares::Shares,
     /// Everybody's ambitions, once they are dealt.
     table: Option<ambitions::Table>,
     turns: Turns,
@@ -476,6 +478,7 @@ impl TownPlay {
             wide: 0.0,
             desk: desk::Desktop::default(),
             views: views::Views::default(),
+            shares: shares::Shares::default(),
             table: None,
             turns: Turns::default(),
             watch: watch::Watch::default(),
@@ -1927,6 +1930,7 @@ fn refusal(why: CommandError, t: &Town) -> String {
         CommandError::NoKeeper => "Nobody keeps the guild hall".into(),
         CommandError::NothingPlanned => "It has been done already".into(),
         CommandError::NoSettlers => "Nobody means to leave".into(),
+        CommandError::NoUseFor { kind, good } => format!("{} makes nothing out of {}", building_name(kind), good_name(good).to_lowercase()),
     }
 }
 
@@ -2276,7 +2280,7 @@ pub(crate) mod tests {
         }
 
         /// Clicks on the text, or on what is `right` of it.
-        fn click(&mut self, p: &mut TownPlay, text: &str, right: f32) {
+        pub(in crate::town) fn click(&mut self, p: &mut TownPlay, text: &str, right: f32) {
             // An area does not show until it has been measured.
             self.frame(p, Vec::new());
             let all = self.frame(p, Vec::new());
@@ -4084,6 +4088,16 @@ pub(crate) mod tests {
                 shoot(&mut p, "pc-neighbour", usual, PC);
             });
             s.spawn(move || {
+                let mut p = shares::tests::play_baking();
+                p.open_page(Page::Stores);
+                p.shares.turn_to(Good::Grain);
+                shoot(&mut p, "pc-shares", usual, PC);
+                shares::tests::drag_bakery(&mut p, 40);
+                shoot(&mut p, "pc-shares-dragged", usual, PC);
+                p.open_page(Page::Work);
+                shoot(&mut p, "phone-shares", usual, PHONE);
+            });
+            s.spawn(move || {
                 let mut p = play_on(3 * SEASON_DAYS - 13, 60);
                 p.set_tempo(Tempo::STANDARD);
                 p.go_on(0);
@@ -4413,7 +4427,7 @@ pub(crate) mod tests {
     }
 
     /// A village some way on, with a neighbour.
-    fn play_busy() -> TownPlay {
+    pub(super) fn play_busy() -> TownPlay {
         play_busy_with(74)
     }
 

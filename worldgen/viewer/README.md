@@ -78,6 +78,8 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   another in a parcel next to its own (`cdlod/neighbour.rs` finds the places, a small step each frame). One
   with a trading post can send goods to others by road, 200 m a day and as many as the road carries (`sim::town::transport`), and
   traders are drawn on the way (`cdlod/citizens_traders.rs`). A merchant comes with every village founded, and trades between all of them (`sim::town::merchants`). A neighbour that runs itself lives next door from the start (`sim::town::settled`, laid out by `CdlodRenderer::neighbour_village`). V goes to the next village.
+- Click a good in the stores to see where it goes in a day, and drag what each kind of workplace and each other town gets
+  (`src/town/shares.rs`, `sim::town::shares`). It says beforehand what that would change. What the player has not set goes by itself.
 - A parcel has resources, each with its own rule for where it is found (`src/resources.rs`).
   Docks go on shores by water that carries boats, some way off if need be (`cdlod/settlement/docks.rs`), and fish
   the stretch of sea they are sent to (`cdlod/grounds.rs`, `sim::town::fishing`), where their boats are seen (`cdlod/boats.rs`). Boats with goods sail between docks (`cdlod/cargo_boats.rs`, `sim::town::lanes`), also to a village across the water (`cdlod/overseas.rs`). Settlers sail from a dock to shores that no road reaches (`town/voyages.rs`, `sim::town::voyage`). Orchards need fruit (parcels with warm summers). Cabins need hunt (parcels with a large forest). Hunt is used

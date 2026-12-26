@@ -16,6 +16,7 @@ pub fn schedule() -> Schedule<Town, Event> {
         .then("hire", market::hire)
         .then("build", build)
         .then("work", work)
+        .then("set_aside", set_aside)
         .then("tend", super::yard::tend)
         .then("raise", raise)
         .then("craft", craft)
@@ -108,9 +109,27 @@ pub fn work(w: &mut Town, events: &mut Vec<Event>) {
     }
 }
 
+/// Whoever the player has set a share for ([`super::shares`]) gets it before anybody else.
+pub fn set_aside(w: &mut Town, _: &mut Vec<Event>) {
+    for job in Job::ALL.into_iter().filter(|j| j.workplace().is_some()) {
+        if w.is_set(job) {
+            match job {
+                Job::Herder => herd(w),
+                _ => w.turn(job),
+            }
+        }
+    }
+}
+
 /// Herders turn grain into meat, as far as there is grain to spare ([`Town::spare`]): animals
-/// never eat what people will need in the next few days.
+/// never eat what people will need in the next few days, unless the player has set their share.
 pub fn raise(w: &mut Town, _: &mut Vec<Event>) {
+    if !w.is_set(Job::Herder) {
+        herd(w);
+    }
+}
+
+fn herd(w: &mut Town) {
     let ready = w.whole(3, w.makes_thousandths(Job::Herder));
     let meat = ready.min(w.lots(&w.stock(), BuildingKind::AnimalFarm));
     if w.take_stock(Good::Grain, meat * GRAIN_PER_MEAT) {
@@ -129,7 +148,9 @@ pub fn craft(w: &mut Town, _: &mut Vec<Event>) {
         Job::Crafter,
         Job::Smith,
     ] {
-        w.turn(job);
+        if !w.is_set(job) {
+            w.turn(job);
+        }
     }
 }
 
