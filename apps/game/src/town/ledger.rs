@@ -142,7 +142,9 @@ impl TownPlay {
         }
         self.court_card(ctx, pen);
         self.loyalty_card(ctx, pen);
-        self.settlers_card(ctx, pen);
+        if !self.refugees_card(ctx, pen) {
+            self.settlers_card(ctx, pen);
+        }
         self.report_card(ctx, pen);
         self.ambitions(ctx, pen);
         self.realm_screen(ctx, pen);
@@ -605,6 +607,7 @@ impl TownPlay {
             }
             out.extend(self.region_notes().into_iter().map(|n| n.1));
             out.extend(self.works_notes().into_iter().map(|n| n.1));
+            out.extend(self.refugee_notes().into_iter().map(|n| n.1));
             out.extend(self.our_numbers().into_iter().chain(self.would_return()).filter_map(|k| self.loyalty_note(k, true)));
             if self.town().is_broke() {
                 let mut note = |tone, icon, text: String, hint: &str| out.push(Note { tone, icon, text, hint: hint.into() });
@@ -785,6 +788,9 @@ impl TownPlay {
                 row.right(end, format!("they have {} each", coins(each)), Face::Italic, 17.0, p.dim);
             }
             pen.space(ui, 14.0);
+        }
+        if self.is_ours() {
+            self.gates_choice(ui, pen);
         }
         self.groups(ui, pen);
         if let Some(c) = order {

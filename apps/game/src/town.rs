@@ -40,6 +40,7 @@ mod loyalty;
 mod orders;
 mod realm;
 mod reasons;
+mod refugees;
 mod regions;
 pub mod save;
 pub mod scouts;
@@ -827,14 +828,14 @@ impl TownPlay {
         (days / f64::from(m.days)).min(1.0)
     }
 
-    /// The merchants, for the map.
+    /// The merchants, for the map, and those who have left their homes.
     pub fn merchants(&self) -> Vec<Caravan> {
         let all = self.county.merchants().iter().zip(0..);
         let caravan = |(m, id): (&Merchant, u32)| {
             let (towns, share) = self.on_foot(&self.legs_now(m.from, m.to), self.merchant_come(m)).unwrap_or_default();
             Caravan { id, towns, share, market: m.is_in().map(|k| self.villages[k].hearth), laden: m.load() > 0 }
         };
-        all.map(caravan).collect()
+        all.map(caravan).chain(self.wanderers()).collect()
     }
 
     /// The village the player is looking after now.
@@ -949,6 +950,7 @@ impl TownPlay {
                 self.works_heard(wrought);
             }
             self.scouts_heard(news.scouts);
+            self.refugees_heard(news.refugees);
             self.note_rank();
             self.judge_ambitions();
             if self.turn_is_over() || self.evening() || self.cards_wait() {
@@ -1336,6 +1338,7 @@ impl TownPlay {
         if self.labels {
             self.settlers_mark(painter, pen, &to_screen);
             self.bound_mark(painter, pen, &to_screen);
+            self.refugees_mark(painter, pen, &to_screen);
         }
         if far || !self.labels {
             return;
@@ -4130,6 +4133,14 @@ pub(crate) mod tests {
                 p.put_tool_away();
                 p.go_to(1);
                 shoot(&mut p, "pc-neighbour", usual, PC);
+            });
+            s.spawn(move || {
+                let mut p = refugees::tests::play_asked_in();
+                shoot(&mut p, "pc-refugees", usual, PC);
+                p.open = false;
+                shoot(&mut p, "phone-refugees", usual, PHONE);
+                p.open_page(Page::People);
+                shoot(&mut p, "pc-refugees-rule", usual, PC);
             });
             s.spawn(move || {
                 let mut p = shares::tests::play_baking();

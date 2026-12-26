@@ -27,6 +27,7 @@ use super::governor::GovernError;
 use super::lanes::BoatError;
 use super::laws::{Law, LawError};
 use super::palace::PalaceError;
+use super::refugees::{Gates, RefugeeError, Welcome};
 use super::region::{Calling, RegionError, Rule};
 use super::roads::ImproveError;
 use super::routes::RouteError;
@@ -213,6 +214,14 @@ pub enum Order {
         to: usize,
     },
 
+    // Those who have left their homes.
+    /// What is said to some who wait at a town, by their number.
+    Meet {
+        party: u32,
+        welcome: Welcome,
+    },
+    SetGates(Gates),
+
     /// How many days a turn has ([`County::set_turn_days`]).
     SetTurnDays(u32),
 }
@@ -242,6 +251,7 @@ pub enum Refusal {
     Law(LawError),
     Works(WorksError),
     Region(RegionError),
+    Refugees(RefugeeError),
 }
 
 macro_rules! refusals {
@@ -268,6 +278,7 @@ refusals!(
     LawError => Law,
     WorksError => Works,
     RegionError => Region,
+    RefugeeError => Refugees,
 );
 
 /// For what only says whether it was done.
@@ -441,6 +452,8 @@ impl County {
                 let at = self.ashore(from)?;
                 self.turn_back(at);
             }
+            Order::Meet { party, welcome } => self.meet(party, welcome)?,
+            Order::SetGates(to) => done(self.set_gates(to))?,
             Order::SetTurnDays(days) => self.set_turn_days(days),
             _ => self.rule(order)?,
         }
@@ -508,6 +521,8 @@ impl County {
             | Order::Embark { .. }
             | Order::Land { .. }
             | Order::TurnBack { .. }
+            | Order::Meet { .. }
+            | Order::SetGates(_)
             | Order::SetTurnDays(_) => {
                 debug_assert!(false, "seen to by `carry_out`");
                 return Err(Refusal::NothingToDo);

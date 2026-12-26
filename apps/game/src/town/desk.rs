@@ -263,7 +263,9 @@ impl TownPlay {
         }
         self.court_card(ctx, pen);
         self.loyalty_card(ctx, pen);
-        self.settlers_card(ctx, pen);
+        if !self.refugees_card(ctx, pen) {
+            self.settlers_card(ctx, pen);
+        }
         self.report_card(ctx, pen);
         self.ambitions(ctx, pen);
         self.realm_screen(ctx, pen);

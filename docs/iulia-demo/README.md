@@ -118,6 +118,9 @@ on one page, once you have two.
 - **Out of plots?** Townsfolk can urbanise a field: press "Urbanise" and click one that is marked.
 - **For the townsfolk's own buildings,** you need one townsperson, in any of your villages. Brewers,
   crafters and smiths have to be townsfolk. A parcel without stone or iron can be sent some from another.
+- **People may ask to live with you.** Those who had to leave their homes, in your towns, at a neighbour's or far away, wait at the
+  gates for 12 days. A card asks whether to take them in, give them food for the way or turn them away. It also sets a rule for all your towns,
+  which the page of the people has too.
 - **To found a village**, save up 320 grain and 240 wood and have 8 people idle. Then press "Found a
   town". The parcels next door are coloured: green has room for a village, yellow is a tight
   fit, and red has hardly any. Point anywhere in them to see the streets, plots and fields there would be, with
@@ -177,7 +180,7 @@ on one page, once you have two.
 | Food that goes bad | Done, but not on the road |
 | People choosing their jobs | Done |
 | Decrees and laws | Ten decrees for all towns, three at a time, where somebody looks after the page. Laws are not started |
-| Refugees | Not started: people who leave just disappear |
+| Refugees | Done: they walk to other towns, some come from afar, and you say who may stay |
 | Townsfolk tier: townhouses and all its buildings, jobs and demands | Done, except wine and mead |
 | Schoolhouses | Done |
 | Urbanised fields | Done |
@@ -226,7 +229,7 @@ it take more advanced jobs.
 ### Needs, wants and happiness
 
 - **Needs** are what pops can't live without: food, water, shelter, warmth. Without them pops
-  **leave, creating refugees**. Pops whose needs are met never leave.
+  **leave, creating [refugees](#refugees)**. Pops whose needs are met never leave.
 - **Wants** are luxuries. They raise happiness and let pops advance in class. They differ by
   class.
 
@@ -274,6 +277,28 @@ With all needs supplied a pop has **35%** happiness. Wants fill the rest.
 While there is a bed to spare somebody moves in every 6 days, every 3 where people are content and every 2 where they are happy.
 Nobody comes where people lack what they cannot live without. So a plain village grows slowly, and seeing to any one want makes it grow
 twice as fast.
+
+### Refugees
+
+Where life is too hard, one person leaves a day. They no longer disappear:
+
+- **They go together.** Those who leave a town within 6 days walk the roads to the town where life looks best: by happiness,
+  free beds and how near it is. A neighbour takes in as many as it has beds for. They keep their class, schooling and money.
+- **From afar:** from the third year on, three winters in five drive some people to one of the player's towns, on the first day
+  of spring. They are 3 to 6 at first and up to 12 later, a few of them can read, and they have 5 coins each.
+- **At a town of the player's** they wait 12 days. Nobody else is kept from moving in meanwhile.
+
+| Answer | What it does |
+|--------|--------------|
+| Take them in | All stay, also those there is no bed for. Too few homes make everybody there unhappy, and in the end people leave again |
+| Send them on with food | 5 food each. They try the next town |
+| Turn them away | They try the next town. All the player's towns are 2% less loyal, and the one they left 5% |
+| None | As many as there are free beds for stay, and the rest go on |
+
+- **A rule for all towns** can say so once and for all: ask, up to the free beds, or nobody.
+- Those who find no town to go to leave the land for good.
+
+The numbers are first guesses, in `refugees` in [`balance.rs`](../../crates/sim/src/town/balance.rs).
 
 ### Seasons
 
@@ -846,7 +871,7 @@ one for each person, dressed for their job and mostly at it. They stand still wh
 
 1. What are shenanigans, and how likely are they?
 2. Which decrees and laws are there?
-3. Where do refugees go?
+3. Where do refugees go? A first answer is [above](#refugees). Should those who flee a rising or a war join them?
 4. What else does a house do, besides housing a family? Food from its yard, or a workshop behind a townhouse, is a first answer.
 5. Is water a need of its own? Pops can't live without it, but no class lists it.
 6. Which animals are kept, do they give more than meat, and are sausages made from it? Is 3 grain
