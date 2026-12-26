@@ -14,6 +14,8 @@ with no offer, candidates or channels.
 
 - **A crate of its own, `transport-ws`,** for a WebSocket connection to a server. The
   WebRTC crate is called `transport-rtc`.
+- **Client only.** It makes connections and does not accept them. A browser cannot, and
+  the signaling server can use a WebSocket library directly.
 - **The same style as `transport-rtc`** ([ADR 0047](0047-transport-crate.md)): connecting
   is async, events arrive on a handler trait, `send` never waits, and the target chooses
   the backend.

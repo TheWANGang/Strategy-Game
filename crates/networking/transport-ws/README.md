@@ -15,7 +15,8 @@ Decision: [ADR 0048](../../../docs/adr/netv3/0048-websocket-transport-crate.md).
 
 ## Not responsible for
 
-What the messages mean (signaling), reconnecting, or connections between players
+Accepting connections (this is a client only), what the messages mean (signaling),
+reconnecting, or connections between players
 ([`transport-rtc`](../transport-rtc/README.md)).
 
 ## Depends on
@@ -36,7 +37,6 @@ socket.send(message)?;
 
 - The native backend, and the browser one.
 - Limits for the size of a message and of the send buffer.
-- Whether this crate also accepts connections, for the signaling server.
 - Tests that run the same scenarios on both backends, as `transport-rtc` has.
 
 ## Testing
