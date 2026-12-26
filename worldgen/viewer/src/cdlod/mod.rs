@@ -357,6 +357,8 @@ enum Trial {
 
 /// How far from a landing stage the water is that boats go out by (m).
 const DOCK_WATER_M: f64 = 200.0;
+/// Cargo boats need so much water to either side (m), to turn off a dock. Smaller ones fish on less.
+const TURNS_M: f32 = 20.0;
 
 /// A village of the demo, ready to be built up.
 #[cfg_attr(not(feature = "ui"), allow(dead_code))]
@@ -971,7 +973,7 @@ impl CdlodRenderer {
         let others = self.settlements.iter().enumerate().filter(|(k, _)| *k != settlement);
         let lanes = others.filter_map(|(k, o)| {
             let there = o.parcels().iter().find_map(|p| p.dock)?.0;
-            let lane = ways.waters.lane([*stages.first()?, there], DOCK_WATER_M, 0.0)?;
+            let lane = ways.waters.lane([*stages.first()?, there], DOCK_WATER_M, TURNS_M)?;
             Some((k, crate::waters::Waters::course(&lane.line, 0.0, 0, |p, room_m| ways.waters.floats(p, room_m))))
         });
         let lanes = lanes.collect();
@@ -1227,9 +1229,12 @@ impl CdlodRenderer {
             let stage = |(s, p): (usize, usize)| settlements.get(s)?.parcels().get(p)?.dock;
             let [a, b] = docks.map(stage);
             let (a, b) = (a?, b?);
-            let lane = crate::waters::Waters::round_land(&ways.as_ref()?.waters.lane([a.0, b.0], DOCK_WATER_M, 0.0)?.line, floats);
-            let back: Vec<glam::DVec2> = lane.iter().rev().copied().collect();
             let long = settlement::DOCK_LONG_M;
+            let heads = [a, b].map(|d| cargo_boats::Berth::head((d.0, d.1, long)));
+            // From dock to dock, by the lane.
+            let by = ways.as_ref()?.waters.lane([a.0, b.0], DOCK_WATER_M, TURNS_M)?.line;
+            let lane = crate::waters::Waters::round_land(&[&heads[..1], &by, &heads[1..]].concat(), floats);
+            let back: Vec<glam::DVec2> = lane.iter().rev().copied().collect();
             let berths = [cargo_boats::Berth::by((a.0, a.1, long), &lane, floats)?, cargo_boats::Berth::by((b.0, b.1, long), &back, floats)?];
             Some(cargo_boats::ways(berths, &lane, floats))
         });
