@@ -820,6 +820,8 @@ impl ViewerApp {
         }
         for word in std::mem::take(&mut self.client.words) {
             match word {
+                // What comes while the friend's game is being opened is heard once it is there.
+                word if self.joins.is_some() => self.client.words.push(word),
                 Word::Come { save, village } if self.friend.is_none() => {
                     self.town = None;
                     (self.resume, self.joins, self.friend) = (Some(save), Some(village), there);
@@ -2068,6 +2070,12 @@ impl eframe::App for ViewerApp {
 
         let ctx = ui.ctx().clone();
         let look = self.look;
+        if matches!(self.client.role, Role::Waiting) || self.joins.is_some() {
+            egui::Window::new("Joining").anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).collapsible(false).resizable(false).default_width(320.0).show(&ctx, |ui| {
+                let opens = self.joins.is_some();
+                ui.label(if opens { "Opening the game…" } else { "Waiting for whoever invited you. Their game has to be open in front of them." });
+            });
+        }
         if self.show_panel {
             // Clear of the clock while the demo is played, where it can be dragged by itself.
             let (id, top) = match &self.town {

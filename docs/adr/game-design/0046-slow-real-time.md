@@ -52,7 +52,7 @@ move in bursts. Whatever takes days has to be fitted to the length of a turn. Wi
   to what cannot wait: food, warmth and pay. The others are told who is away.
 - **Orders count from the next day,** in the same order for everybody. So it does not matter who clicked first or has the quicker line.
 
-**What is built, for two players in the village demo.** A friend takes over the village across the water. Each computer works out
+**What is built, for two players in the village demo.** A friend takes over a neighbour's village. Each computer works out
 its own player's towns and tells the other every evening how they are, and what goods have arrived. This differs from the above:
 
 - Time goes as fast as the slower of the two wants. Either can pause, without a limit.

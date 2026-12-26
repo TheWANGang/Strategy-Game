@@ -52,11 +52,11 @@ Or play by turns, under Settings. Then nothing moves until you press **Next turn
 speed you choose while you go on giving orders, until they are over or you press **End turn**, which lets the rest go by in a
 moment. A turn can be anything from 4 days to a year, and ends with the same report.
 
-**Playing with a friend.** Under Settings, press **Invite a friend** and send them the link. They take over the village across the water, as it
-is by then.
+**Playing with a friend.** Under Settings, press **Invite a friend** and send them the link. They take over a neighbour's village as it is by then:
+the one across the water, or the one next door if there is none. Whoever invites has to have the game in front for the friend to get in.
 
 - You share one clock. It goes as slowly as the slower of you wants, and stands still while one of you has paused.
-- You see each other's villages, a day at a time, and can send each other goods by boat. For that you both need a dock.
+- You see each other's villages, a day at a time, and can send each other goods. By boat, you both need a dock.
 - If one of you steps away, the world goes on for both.
 - The game is kept by whoever invited. When the friend leaves, their village looks after itself, and somebody can take it over again.
 - Not yet: more than two players, founding villages while you play together, and seeing each other's boats.

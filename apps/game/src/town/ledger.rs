@@ -362,11 +362,11 @@ impl TownPlay {
         let p = pen.p;
         let button = |text: &str| Button::new(pen.rich(text, Face::Text, 18.0));
         let (says, does) = match &self.company {
-            _ if self.is_shared() => ("You play together, each with villages of your own. There is one clock, and it goes as slowly as the slower of you wants.".into(), "Stop playing together"),
-            Company::Open { room, .. } => (format!("Waiting for a friend. The room is {room}."), "Close the room"),
+            _ if self.is_shared() => ("You play together, each with villages of your own. There is one clock, and it goes as slowly as the slower of you wants.".into(), "Stop sharing"),
+            Company::Open { room, .. } => (format!("Waiting for a friend. The room is {room}. Come back to this page once you have sent the link: they only get in while it is in front."), "Close the room"),
             Company::Failed(why) => (format!("That did not work: {why}."), "Try again"),
             Company::Alone if self.is_guest() => ("Your friend has left. This game is theirs, so it is not kept here.".into(), ""),
-            Company::Alone => ("A friend can join, and take over the village across the water.".into(), "Invite a friend"),
+            Company::Alone => ("A friend can join, and take over a neighbour's village.".into(), "Invite a friend"),
         };
         pen.words(ui, says, Face::Text, 17.0, p.ink);
         pen.space(ui, 4.0);

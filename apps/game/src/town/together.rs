@@ -1,6 +1,6 @@
 //! Playing the village game with a friend, each on their own computer.
 //!
-//! Whoever joins takes over the village across the water. Both have a county of their own with the
+//! Whoever joins takes over a neighbour's village, across the water if there is one. Both have a county of their own with the
 //! same villages under the same numbers, and tell each other in [`Word`]s what the other should
 //! know: how their towns are in the evening of each day, and what has arrived. So nothing that a
 //! player does has to wait for the other.
@@ -94,7 +94,7 @@ impl TownPlay {
         self.friend = Some(Friend::new(self.today()));
         self.is_a_friends(village);
         self.is_news(format!("A friend has come, and looks after {}", self.villages[village].name.trim_end_matches(FRIENDS)));
-        self.write(village, "A friend looks after this village from now on. You can send each other goods by boat".into(), Tone::Good);
+        self.write(village, "A friend looks after this village from now on. You can send each other goods".into(), Tone::Good);
         Some(Word::Come { save, village })
     }
 
@@ -119,7 +119,7 @@ impl TownPlay {
         self.rank = self.county.rank();
         self.friend = Some(Friend::new(self.today()));
         self.guest = true;
-        self.write(village, "This village is yours from now on. Your friend lives across the water".into(), Tone::Good);
+        self.write(village, "This village is yours from now on. Your friend has another".into(), Tone::Good);
         self.begin();
         true
     }
@@ -156,7 +156,7 @@ impl TownPlay {
             Word::Pace { paused, speed } => (friend.paused, friend.speed) = (paused, speed),
             Word::Goods { from, to, good, amount, costs } => {
                 if self.county.arrives(to, good, amount, costs).is_ok() {
-                    let whose = self.villages.get(from).map_or("across the water", |v| v.name.as_str());
+                    let whose = self.villages.get(from).map_or("your friend", |v| v.name.as_str());
                     let paid = if costs > 0 { format!(", for {}", coins(costs)) } else { ", a gift".into() };
                     let text = format!("{amount} {} came from {whose}{paid}", good_name(good).to_lowercase());
                     self.is_news(text.clone());
