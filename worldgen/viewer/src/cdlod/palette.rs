@@ -88,6 +88,8 @@ pub const MATERIALS: &[&str] = &[
     "ochre",
     // The hide of red cattle (art/cattle.wgsl).
     "chestnut",
+    // The sea over sand, from the shelf in to the beach (art/ground.wgsl `shoal_look`).
+    "shallows",
 ];
 
 pub const MATERIALS_GPL: &str = include_str!("../../art/palettes/materials.gpl");

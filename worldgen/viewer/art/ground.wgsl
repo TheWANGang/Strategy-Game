@@ -5,7 +5,7 @@
 // centre: height, water depth, distance to a river bank, slope, hollowness, moisture, land
 // cover. This file decides what that ground looks like: which material, which tone, where
 // rock breaks through, how water bands, how a settlement wears its ground. Engine helpers
-// it may use: `sample_tile`, `cover_at`, `band_noise`, `vnoise`, `hash2`, `eval_micro_clumps`,
+// it may use: `sample_tile`, `cover_at`, `broad_sea_depth`, `lat_bed_bank`, `band_noise`, `vnoise`, `hash2`, `eval_micro_clumps`,
 // `pixel_axes`, the `swatches` texture, the settlement `deco` buffer and `gbuf`.
 
 // What the engine measured at a ground dab.
@@ -20,6 +20,7 @@ struct GroundSite {
     insolation: f32,      // -1 (shaded aspect) .. 1 (sunny aspect)
     wet_depth: f32,       // water depth (m), > 0 in water
     bed_grad_m: f32,      // terrain gradient (m per m)
+    fall: vec2<f32>,      // towards where the ground falls
     bank_grad: vec2<f32>, // gradient of bank_dist (points away from the river)
     flow: vec2<f32>,      // downstream water velocity (m/s) from river_tex
     bank_feat: f32,       // -1 inside point bar .. +1 outside cut bank
@@ -320,24 +321,107 @@ fn current_marks(sn: vec2<f32>, v: f32, t: f32, px: f32, edge_m: f32) -> f32 {
     return mark * far;
 }
 
-fn water_look(g: GroundSite) -> GOut {
+fn is_water_mat(id: u32) -> bool {
+    return id == MAT_WATER || id == MAT_SHALLOWS;
+}
+
+// How deep the sand still shows through the sea, and the depth waves first break at (m).
+const SHOAL_M: f32 = 2.4;
+const BREAK_M: f32 = 0.8;
+const ROLLERS: f32 = 3.0;    // how many waves are on their way in at once
+const ROLLER_S: f32 = 7.0;   // seconds from one to the next
+
+// How deep water dims to the eye, as a shade of the `water` ramp: light is absorbed with depth
+// (Beer-Lambert), so shallows show the bed and deep water goes dark, smoothly. Two absorption
+// lengths (red/green light goes within metres, blue carries tens), so water keeps darkening
+// into deep pools and estuaries instead of flattening past ~7 m.
+fn depth_level(depth: f32) -> f32 {
+    let absorb = 0.55 * exp(-depth / WATER_ABSORB_M) + 0.45 * exp(-depth / (WATER_ABSORB_M * 9.0));
+    return 0.6 + 2.7 * absorb;
+}
+
+// The sea over its sand near the shore, as a shade of the `shallows` ramp. Still water in clean
+// bands, paler towards the beach; on it only what waves do there: a few long crests that roll
+// in along the shore and end as the white edge washing up and back. Every line is a depth
+// contour, so it follows the coast by itself, whatever its shape.
+// `seen`: the depth its colour goes by; `broad`: the depth of the wide bed under the small
+// humps, which tells a beach from a bar far out; `open`: 0 in a river's mouth .. 1 clear of it.
+fn shoal_look(g: GroundSite, depth: f32, seen: f32, broad: f32, open: f32, px: f32) -> f32 {
+    let grad = max(g.bed_grad_m, 0.004);
+    var level = 4.4 - 4.2 * (1.0 - exp(-seen / 0.9));
+
+    // Along the shore a wave comes in sooner here, later there, and dies out in between.
+    let t = g.time_s / ROLLER_S + gnoise(g.xz / 60.0, 917u) * 1.6;
+    let x = sqrt(depth / BREAK_M); // 0 at the shore, 1 where they first break: even steps on a rounded bed
+    let near = (1.0 - smoothstep(0.45, 0.95, broad)) * (1.0 - smoothstep(0.2, 0.5, broad - depth))
+        * smoothstep(0.6, 1.0, open);
+    if x < 1.0 && near > 0.0 {
+        let phase = x * ROLLERS + t;
+        let wave = floor(phase);
+        let per_px = ROLLERS * grad * px / max(2.0 * sqrt(depth * BREAK_M), 1e-3);
+        let behind_px = fract(phase) / per_px; // art pixels seaward of the crest
+        let run = gnoise(g.xz / 34.0 + vec2<f32>(wave * 7.3, wave * 3.1), 919u);
+        let up = run + 0.3 * (1.0 - x) - 0.12 * smoothstep(0.7, 1.0, x) - 0.5 * (1.0 - near);
+        // Lines need water between them.
+        if per_px < 0.16 {
+            let white = up > 0.56 && behind_px < 1.0 + 1.6 * smoothstep(0.56, 0.75, up);
+            // Waves come from the open sea: none on the landward side of a hump.
+            if (white || (up > 0.50 && behind_px < 5.0)) && broad_sea_depth(g.xz + normalize(g.fall + 1e-6) * 14.0) > broad + 0.05 {
+                level = select(max(level, min(level + 1.0, 4.0)), 5.0, white);
+            }
+        }
+    }
+    // The edge: water runs up as a crest arrives, then drains back to a thin line.
+    let wash = 0.9 + 2.2 * exp(-fract(t) * 3.0) * gnoise(g.xz / 17.0, 923u);
+    if depth / grad / px < wash && open > 0.5 {
+        // (Dry land close by, not just a step in the bed.)
+        let inland = g.xz - normalize(g.fall + 1e-6) * (wash + 1.5) * px;
+        if lat_bed_bank(inland).x > g.sea {
+            level = 5.0;
+        }
+    }
+    return level;
+}
+
+fn water_out(id: u32, level: f32) -> GOut {
     var out: GOut;
+    out.albedo = vec4<f32>(f32(id) / 255.0, clamp(level, 0.0, 5.0) / 5.0, 0.0, 0.0);
+    out.normal = vec4<f32>(0.5, 1.0, 0.5, 0.20);
+    return out;
+}
+
+fn water_look(g: GroundSite) -> GOut {
     let depth = max(g.wet_depth, 0.0);
     let px = max(g.art_px_m, 0.25);
     let shore_px = depth / max(g.bed_grad_m, 1e-3) / px;
     let detail_vis = 1.0 - smoothstep(1.8, 5.5, g.art_px_m);
     let f_spd = length(g.flow);
-    // Waves break on open water only: a wide shallow ford is far from its banks too, but its
-    // water runs (rivers carry flow; the sea and lakes don't here).
-    let is_open_coast = g.bank_dist > 12.0 && g.bed + depth < g.sea + 0.3;
+    // The sea near its shores: colour and waves by the wide shape of the bed. Its small humps
+    // and hollows would fray every band and ring each bar with surf.
+    let at_sea = g.bed + depth < g.sea + 0.3;
+    var seen = depth;
+    var broad = depth;
+    var open = 0.0; // a river's water becomes the sea's as the bed falls away before its mouth
+    if at_sea {
+        if depth < 16.0 {
+            broad = broad_sea_depth(g.xz);
+        }
+        open = max(smoothstep(6.0, 26.0, g.bank_dist), smoothstep(0.2, 1.8, broad));
+        seen = mix(depth, max(broad, 0.0), 0.7 * smoothstep(0.3, 1.4, depth) * (1.0 - smoothstep(12.0, 16.0, depth)));
+        seen *= 1.0 + 0.45 * (gnoise(g.xz / 75.0, 911u) - 0.5);
+    }
+    let foams = g.white_plume > 0.03;
+    // Clear of rivers nothing is carried along, so none of the patterns below are needed.
+    if open >= 1.0 && f_spd < 0.05 && abs(g.white_plume) <= 0.03 {
+        if seen < SHOAL_M {
+            return water_out(MAT_SHALLOWS, shoal_look(g, depth, seen, broad, open, px));
+        }
+        return water_out(MAT_WATER, depth_level(seen));
+    }
 
-    // Colour holds still: light is absorbed with depth (Beer-Lambert), so shallows show the
-    // bed and deep water goes dark, smoothly. The light pass steps it into the palette with
-    // a world-fixed dither, so a level never flickers between shades.
-    // Two absorption lengths (red/green light goes within metres, blue carries tens), so
-    // water keeps darkening into deep pools and estuaries instead of flattening past ~7 m.
-    let absorb = 0.55 * exp(-depth / WATER_ABSORB_M) + 0.45 * exp(-depth / (WATER_ABSORB_M * 9.0));
-    var level = 0.6 + 2.7 * absorb;
+    // Colour holds still: the light pass steps it into the palette, so a level never flickers
+    // between shades.
+    var level = depth_level(seen);
 
     // The frame the pattern is laid out in: along (s) and across (n) the stream itself, so it
     // follows the bends. The sea and lakes have no stream: there a fixed frame, and the
@@ -385,24 +469,10 @@ fn water_look(g: GroundSite) -> GOut {
     if crest * wave_amp > 0.75 {
         level = min(level + 0.8, 3.4);
     }
-    // Foam (white_plume: synth.wgsl river_rules - Froude, collars, wakes, falls - and the
-    // surf zone, where waves break at depth < H / 0.78) is the same carried pattern pushed
-    // past a lower threshold: slicks thicken into foam lines, then into sheets, so white
+    // Foam (white_plume: synth.wgsl river_rules - Froude, collars, wakes, falls) is the same
+    // carried pattern pushed past a lower threshold: slicks thicken into foam lines, then into sheets, so white
     // drifts, clumps and thins with the current and its edges are never straight.
     var foam = max(g.white_plume, 0.0);
-    if is_open_coast {
-        // Waves running into an outflowing current steepen (wave action is conserved; they
-        // are blocked as the current nears a quarter of their speed), so they break over
-        // deeper water across a river mouth: the white bar line.
-        let c_w = sqrt(9.81 * max(depth, 0.3));
-        let h_eff = SEA_WAVE_H_M * (1.0 + 2.5 * clamp(f_spd / c_w, 0.0, 0.25));
-        let zone = h_eff / 0.78;
-        if depth < zone {
-            let x = depth / zone;
-            let roll = fract(x * 3.0 + g.time_s * 0.12);
-            foam = max(foam, select(0.25, 0.8, roll < mix(0.45, 0.15, x)) * (1.0 - x * 0.6));
-        }
-    }
     // Foam covers a share of the water that grows with the white amount: even full white
     // leaves the troughs of the carried pattern showing, so it reads as streaming foam.
     // Where the air is decides, the pattern only breaks it up.
@@ -425,6 +495,11 @@ fn water_look(g: GroundSite) -> GOut {
         level += current_marks(sn, speed, g.time_s, px, -g.bank_dist);
     }
 
+    if open > 0.0 && !foams && seen < SHOAL_M {
+        // (The mid shades of the two ramps match: water 3 is shallows 1.)
+        return water_out(MAT_SHALLOWS, mix(level - 2.0, shoal_look(g, depth, seen, broad, open, px), open));
+    }
+
     // A pale rim where water thins onto land.
     if shore_px < 0.9 {
         level = max(level, 3.6);
@@ -432,16 +507,15 @@ fn water_look(g: GroundSite) -> GOut {
 
     if g.white_plume < -0.06 {
         let plume = -g.white_plume;
-        let p_noise = band_noise(g.xz, g.art_px_m, 97u);
-        if plume + (p_noise - 0.5) * 0.35 > 0.48 {
+        // A cloud with a soft lobed edge (dab-sized noise broke it into scraps).
+        let cloud = plume + (gnoise(g.xz / 45.0, 97u) - 0.5) * 0.3;
+        if cloud > 0.48 {
             level = max(level, 3.5);
-        } else if plume + (p_noise - 0.5) * 0.35 > 0.20 {
+        } else if cloud > 0.20 {
             level = max(level, 2.8);
         }
     }
-    out.albedo = vec4<f32>(f32(MAT_WATER) / 255.0, clamp(level, 0.0, 5.0) / 5.0, 0.0, 0.0);
-    out.normal = vec4<f32>(0.5, 1.0, 0.5, 0.20);
-    return out;
+    return water_out(MAT_WATER, level);
 }
 
 // --- Land: where rock and tufts show -------------------------------------------------------
