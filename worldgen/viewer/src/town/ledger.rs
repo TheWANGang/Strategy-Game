@@ -1051,7 +1051,7 @@ impl TownPlay {
             pen.space(ui, 12.0);
         }
         pen.band(ui, "Of merchants", Part::Merchants);
-        let hint = format!("One comes with every village you found, and one is from your neighbour. They buy what a village can do without where it is cheap, up to {CARRIES} goods at a time, and sell it to you where it is dear. They keep {} coins to trade with and spend the rest.", MERCHANTS_PURSE / COIN);
+        let hint = format!("One comes with every village you found, and one is from every neighbour. They buy what a village can do without where it is cheap, up to {CARRIES} goods at a time, and sell it to you where it is dear. They keep {} coins to trade with and spend the rest.", MERCHANTS_PURSE / COIN);
         for m in self.county.merchants() {
             let to = &self.villages[m.to].name;
             let mut row = pen.row(ui, 50.0);
@@ -1306,6 +1306,7 @@ impl TownPlay {
             row.icon(0.0, good_icon(r.good));
             let what = if self.is_ours() { format!("{} {good} for {}", r.amount, self.villages[r.village].name.trim_end_matches(NEIGHBOUR)) } else { format!("{} {good}", r.amount) };
             let under = match r.amount - left.min(r.amount) {
+                0 if self.county.away(self.here, r.village).is_none() => format!("{} for each. Only by boat", coins(r.pays)),
                 0 => format!("they pay {} for each", coins(r.pays)),
                 _ if left == 0 => "all of it is on the way".into(),
                 n => format!("{n} on the way, {} for each", coins(r.pays)),
@@ -1316,9 +1317,14 @@ impl TownPlay {
             }
             let has = self.town().stock().get(r.good);
             let n = left.min(has);
-            let why_not = if has == 0 { "There is none of it here" } else { "That needs a finished trading post" };
+            let is_far = self.county.away(self.here, r.village).is_none();
+            let why_not = match has {
+                _ if is_far => "No road goes there. It takes a dock here and a boat",
+                0 => "There is none of it here",
+                _ => "That needs a finished trading post",
+            };
             let button = Button::new(pen.rich(format!("Send {}", if n > 0 { n } else { left }), Face::Text, 18.0));
-            let b = row.put_if(n > 0 && self.county.trades(self.here), end - 92.0, vec2(92.0, 32.0), button);
+            let b = row.put_if(n > 0 && !is_far && self.county.trades(self.here), end - 92.0, vec2(92.0, 32.0), button);
             let days = self.county.days_for(self.here, r.village, n).map_or("more than a year".into(), |d| many(d, "day", "days"));
             if b.on_hover_text(format!("{} coins for {n}, in {days}", coins(n * r.pays))).on_disabled_hover_text(why_not).clicked() {
                 send = Some((r.village, r.good, n));

@@ -54,7 +54,8 @@ struct Game {
 struct Place {
     name: String,
     hearth: [f64; 2],
-    /// The village it was founded from, and the road there.
+    /// The village it was founded from, and the road there. None for the first, and for one across
+    /// the water.
     from: Option<(usize, RoadPlan)>,
 }
 
@@ -115,8 +116,9 @@ impl Save {
         if n == 0 || n != g.county.towns.len() {
             return Err("its villages do not add up");
         }
-        // All but the first came from one before them.
-        if g.villages.iter().enumerate().any(|(k, v)| v.from.as_ref().map_or(k > 0, |f| f.0 >= k)) {
+        // All but the first came from one before them, or lie across the water.
+        let overseas = |k: usize| (0..n).all(|o| g.county.road(o, k).is_none());
+        if g.villages.iter().enumerate().any(|(k, v)| v.from.as_ref().map_or(k > 0 && !overseas(k), |f| f.0 >= k)) {
             return Err("a road goes nowhere");
         }
         Ok(())
@@ -281,6 +283,22 @@ pub(crate) mod tests {
             s
         };
         assert_eq!(whole(&again), whole(&p));
+    }
+
+    #[test]
+    fn a_village_across_the_water_comes_back() {
+        let mut p = TownPlay::new(1, villages().0, Resources::default(), |_| 1.0);
+        let mut far = villages().1;
+        far.lanes = vec![(p.villages[0].settlement, vec![DVec2::ZERO, DVec2::X * 900.0])];
+        p.add_overseas(1, far, Resources::default(), |_| 1.0);
+        let again = open(Save::read(&saved(&p).text()).unwrap(), |_| villages().0.sites);
+        assert!(again.villages[1].from.is_none() && !again.county.is_players(1));
+        assert_eq!(again.county.lane(0, 1).map(|l| l.metres), Some(900));
+        assert_eq!(again.county.merchants(), p.county.merchants());
+        // One that should have a road and has none is still told apart.
+        let mut p = play_kingdom_with_roads();
+        p.villages[1].from = None;
+        assert!(Save::read(&saved(&p).text()).is_err());
     }
 
     #[test]

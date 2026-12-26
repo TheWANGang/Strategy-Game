@@ -43,7 +43,7 @@
 //! Scale note (ADR 0026 §7): the layout is made at `HOUSE_SCALE`, the size exaggeration that
 //! houses share with trees.
 
-mod docks;
+pub(in crate::cdlod) mod docks;
 
 /// A lake lies higher above the sea than this (m).
 pub(super) const SEA_LEVEL_SLACK_M: f32 = 0.05;

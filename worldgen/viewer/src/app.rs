@@ -375,6 +375,17 @@ impl ViewerApp {
             town.add_neighbour(self.request.seed, village, road, has, trees);
             town.set_climate(climate);
         }
+        if let Some(village) = self
+            .cdlod
+            .overseas_village(world, sim::town::settled::ROOM as usize)
+        {
+            let has = village
+                .parcel
+                .map_or_else(Default::default, |p| resources::of_parcel(world, p));
+            let climate = climate_of(village.parcel);
+            town.add_overseas(self.request.seed, village, has, trees);
+            town.set_climate(climate);
+        }
         // Another hand each time, also in the same world.
         town.deal_ambitions(random_seed());
         self.saves.begin();
@@ -409,7 +420,7 @@ impl ViewerApp {
         let mut laid: Vec<(cdlod::PlayedVillage, Vec<glam::DVec2>, Climate)> = Vec::new();
         for v in save.villages() {
             let from = v.from.as_ref().map(|(k, road)| (laid[*k].0.settlement, road));
-            let (village, road) = self.cdlod.village_again(world, v.hearth, from)?;
+            let (village, road) = self.cdlod.village_again(world, laid.is_empty(), v.hearth, from)?;
             let climate = village.parcel.map_or_else(Climate::default, |p| Climate::of_parcel(world, p));
             laid.push((village, road, climate));
         }
