@@ -13,7 +13,7 @@ use super::*;
 use crate::band::on_foot;
 use crate::cdlod::Citizen;
 use crate::journey::{Change, Journey, point};
-use crate::lead::{Away, Lead, Led, days, in_the_way, what_it_takes};
+use crate::lead::{Away, Lead, Led, days, in_the_way, no_further, what_it_takes};
 use crate::resources;
 use crate::style::Icon;
 use crate::walk::{How, Land};
@@ -132,6 +132,7 @@ impl TownPlay {
     pub(super) fn settle_in(&mut self, k: usize) {
         if self.county.is_players(k) {
             self.know_village(k, VILLAGE_SIGHT_M);
+            self.map_out();
         }
     }
 
@@ -151,6 +152,14 @@ impl TownPlay {
 
     pub fn set_wilds(&mut self, wilds: Wilds) {
         self.scouting.wilds = Some(wilds);
+        self.map_out();
+    }
+
+    /// Scouts find their way by what has been seen, and no more.
+    fn map_out(&mut self) {
+        if let (Some(known), Some(wilds)) = (self.county.known(), &mut self.scouting.wilds) {
+            wilds.land.see(known.cells());
+        }
     }
 
     fn now(&self, id: u32) -> Option<Now> {
@@ -279,6 +288,24 @@ impl TownPlay {
         }
     }
 
+    /// In the evening, a party sees what lies on its way, and goes round what is in it.
+    fn find_way_again(&mut self, id: u32) {
+        let Some(s) = self.county.scouts().iter().find(|s| s.id == id) else { return };
+        let (at, home, from) = (point(s.party().at()), point(s.home), s.from);
+        let (Some(wilds), Some(out)) = (&self.scouting.wilds, self.scouting.parties.get_mut(&id)) else { return };
+        if out.lead.journey.is_empty() || !out.sent {
+            return;
+        }
+        let (journey, barrier) = out.lead.journey.again(&wilds.land, at);
+        out.sent = !journey.is_empty();
+        let homeward = journey.end() == Some(home);
+        self.county.order_scouts(id, journey.legs(), homeward);
+        out.lead.found_again(journey);
+        if let Some(b) = barrier {
+            self.write(from, format!("The scouts can get no further: {}", no_further(b)), Tone::Fair);
+        }
+    }
+
     fn halt_scouts(&mut self, id: u32) {
         let Some(now) = self.soon(id) else { return };
         self.county.order_scouts(id, now.come, false);
@@ -326,6 +353,10 @@ impl TownPlay {
             self.scouting.finds.retain(|f| f.2 + TOLD_DAYS > day);
         }
         self.scouting.wilds = Some(wilds);
+        if new > 0 {
+            self.map_out();
+            self.ids().into_iter().for_each(|id| self.find_way_again(id));
+        }
         for id in self.ids() {
             self.with_lead(id, |lead, led| lead.look_ahead(led));
         }
@@ -456,7 +487,7 @@ impl TownPlay {
             out.lead.show_pointer(ctx);
         }
         let Some(id) = self.picked_scouts().filter(|_| !self.cards_wait() && !self.settings) else { return false };
-        if is_phone(ctx) && self.open {
+        if is_phone(ctx) && self.open || self.shows_report() {
             return false;
         }
         let (Some(now), Some(out)) = (self.now(id), self.scouting.parties.get(&id)) else { return false };
@@ -713,5 +744,19 @@ mod tests {
         let (top, foot) = (sight_m(&hill, DVec2::new(2_000.0, 2_000.0)), sight_m(&hill, DVec2::new(3_800.0, 3_800.0)));
         assert_eq!(foot, SIGHT_M);
         assert!(top > 2 * foot && top <= MOST_SIGHT_M, "{top}");
+    }
+
+    #[test]
+    fn they_stop_at_what_nobody_knew_was_there() {
+        let mut p = play();
+        // Cliffs all along the middle.
+        p.scouting.wilds = None;
+        p.set_wilds(Wilds { land: land(|p| if p.x < 2_000.0 { 0.0 } else { 900.0 }, &[]), parcels: Vec::new() });
+        let id = send(&mut p);
+        assert!(click(&mut p, DVec2::new(3_500.0, 900.0)));
+        assert!(p.scouting.said.is_none() && p.county.scouts()[0].party().is_walking());
+        days_pass(&mut p, 9);
+        assert!(p.log.iter().any(|t| t.text.contains("no further: cliffs")), "{:?}", p.log.iter().map(|t| &t.text).collect::<Vec<_>>());
+        assert!(p.now(id).unwrap().at.x < 2_000.0 && !p.county.scouts()[0].party().is_walking());
     }
 }

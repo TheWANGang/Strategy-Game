@@ -359,12 +359,20 @@ impl ViewerApp {
         town.set_climate(climate);
         self.people_before = std::mem::replace(&mut self.citizens, true);
         self.wild = false;
-        self.play_town(ctx, town);
+        self.play_town(ctx, town, self.unseen());
         self.go_home();
     }
 
-    /// Goes on with the demo from its first village, once there is a neighbour next door.
-    fn play_town(&mut self, ctx: &egui::Context, mut town: TownPlay) {
+    /// Land of which nothing has been seen, if a new game is to start with that.
+    fn unseen(&self) -> Option<Known> {
+        let t = &self.world.as_ref().filter(|_| self.unknown)?.terrain;
+        let size = |n: usize| u32::try_from(n).unwrap_or(0);
+        Some(Known::nothing(size(t.width), size(t.height), ScaleConfig::default().cell_m as u32))
+    }
+
+    /// Goes on with the demo from its first village, once there is a neighbour next door. `known`
+    /// is what has been seen of the land, if not all of it is known.
+    fn play_town(&mut self, ctx: &egui::Context, mut town: TownPlay, known: Option<Known>) {
         let Some(world) = &self.world else { return };
         let cell_m = ScaleConfig::default().cell_m;
         let trees = |at| crate::town::trees_round(&world.terrain, cell_m, at);
@@ -391,10 +399,8 @@ impl ViewerApp {
             town.add_overseas(self.request.seed, village, has, trees);
             town.set_climate(climate);
         }
-        if self.unknown {
-            let size = |n: usize| u32::try_from(n).unwrap_or(0);
-            let (w, h) = (size(world.terrain.width), size(world.terrain.height));
-            town.hide_land(Known::nothing(w, h, cell_m as u32));
+        if let Some(known) = known {
+            town.hide_land(known);
         }
         // Another hand each time, also in the same world.
         town.deal_ambitions(random_seed());
@@ -537,7 +543,11 @@ impl ViewerApp {
             return;
         };
         self.cdlod.clear_land();
-        self.band = Some(BandPlay::new(at, land));
+        let mut band = BandPlay::new(at, land);
+        if let Some(known) = self.unseen() {
+            band.hide_land(known);
+        }
+        self.band = Some(band);
         self.people_before = std::mem::replace(&mut self.citizens, true);
         self.show_panel = false;
         self.cam = Some(looking_at(at, BAND_HALF_W_M));
@@ -585,7 +595,7 @@ impl ViewerApp {
             }
             self.cdlod.walkers = town.scouts_seen();
         }
-        let known = self.town.as_ref().and_then(TownPlay::known);
+        let known = self.town.as_ref().and_then(TownPlay::known).or(self.band.as_ref().and_then(BandPlay::seen));
         self.cdlod.set_seen(known.map(|k| (k.cells(), k.size())));
     }
 
@@ -606,7 +616,7 @@ impl ViewerApp {
         town.set_climate(climate);
         self.wild = true;
         let at = town.home();
-        self.play_town(ctx, town);
+        self.play_town(ctx, town, band.seen().cloned());
         self.cam = Some(looking_at(at, view::HOME_HALF_W_M));
     }
 

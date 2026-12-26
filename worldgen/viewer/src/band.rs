@@ -11,10 +11,12 @@ use sim::town::{Good, Resources};
 
 use crate::cdlod::{Act, Citizen, Dress, Footing, Lies, Load, NoRoom};
 use crate::journey::{Change, point};
-use crate::lead::{Away, Lead, Led, Found, days, in_the_way, what_it_takes};
+use crate::lead::{Away, Lead, Led, Found, days, in_the_way, no_further, what_it_takes};
 use crate::style::{Face, Pen, Tone};
 use crate::town::{DAY_S, PACES, RUSHES, SPEEDS, Spot, TURN_PACES, TURN_SPEEDS, Tempo, no_room, plan, rated_ground, resource_names};
+use crate::town::scouts::{metres, sight_m};
 use crate::walk::{How, Land};
+use sim::town::scouts::{Known, VILLAGE_SIGHT_M};
 
 /// How many days a turn has while the player leads a band. (ADR 0027 has one, but in a day they
 /// come only 200 m; this many are a turn of a village's at its slowest speed.)
@@ -68,6 +70,8 @@ pub struct BandPlay {
     /// What the parcels they have been to have.
     known: BTreeMap<u32, Resources>,
     here: Option<u32>,
+    /// What they have seen of the land, if it is not all known.
+    seen: Option<Known>,
     asking: Option<Asking>,
     /// What happened last, or why an order was refused.
     said: Option<(String, Tone)>,
@@ -90,8 +94,45 @@ impl BandPlay {
             ahead: DVec2::Y,
             known: BTreeMap::new(),
             here: None,
+            seen: None,
             asking: None,
             said: None,
+        }
+    }
+
+    /// Has them know nothing of the land but what they see.
+    pub fn hide_land(&mut self, known: Known) {
+        self.seen = Some(known);
+        self.look_round(VILLAGE_SIGHT_M);
+    }
+
+    /// What has been seen of the land, if it is not all known.
+    pub fn seen(&self) -> Option<&Known> {
+        self.seen.as_ref()
+    }
+
+    fn knows(&self, at: DVec2) -> bool {
+        self.seen.as_ref().is_none_or(|k| k.has_seen(metres(at)))
+    }
+
+    /// They see the land from where they are, and go round what turns out to be in the way.
+    fn look_round(&mut self, least_m: u32) {
+        let Some(known) = &mut self.seen else { return };
+        let at = point(self.band.at());
+        if known.see(self.band.at(), sight_m(&self.land, at).max(least_m)) == 0 {
+            return;
+        }
+        self.land.see(known.cells());
+        self.lead.stir();
+        if self.lead.journey.is_empty() {
+            return;
+        }
+        let (journey, barrier) = self.lead.journey.again(&self.land, at);
+        self.band.go(journey.legs());
+        self.lead.found_again(journey);
+        if let Some(b) = barrier {
+            self.travelling = false;
+            self.said = Some((format!("They can get no further: {}", no_further(b)), Tone::Fair));
         }
     }
 
@@ -222,6 +263,9 @@ impl BandPlay {
                 BandEvent::Hungry => Some(("Out of food: they go at half the pace. Stop, and they will find some".into(), Tone::Poor)),
                 BandEvent::Left => Some(("Somebody left, for want of food".into(), Tone::Poor)),
             };
+        }
+        if self.band.parts() % u64::from(PARTS) == 0 {
+            self.look_round(0);
         }
         let (lead, led) = self.led();
         lead.walked(led);
@@ -385,7 +429,8 @@ impl BandPlay {
     }
 
     /// The village there would be, why there can be none, and how one would lie round about.
-    pub fn tried(&mut self, spot: Option<Spot>, why_not: Option<NoRoom>, ratings: Vec<(DVec2, Lies)>) {
+    pub fn tried(&mut self, spot: Option<Spot>, why_not: Option<NoRoom>, mut ratings: Vec<(DVec2, Lies)>) {
+        ratings.retain(|r| self.knows(r.0));
         if let Some(a) = &mut self.asking {
             a.answer = Some((spot, why_not));
             a.ratings = ratings;
@@ -836,5 +881,18 @@ mod tests {
         assert_eq!(p.people_s, day);
         p.put_away();
         assert!(p.asking.is_none() && p.lead.selected);
+    }
+
+    #[test]
+    fn a_band_sees_the_land_as_it_comes_to_it() {
+        let mut p = BandPlay::new(DVec2::new(500.0, 500.0), crate::walk::tests::land(|_| 0.0, &[]));
+        assert!(p.seen().is_none());
+        p.hide_land(Known::nothing(40, 40, 100));
+        let far = DVec2::new(3_000.0, 600.0);
+        assert!(p.knows(DVec2::new(1_500.0, 500.0)) && !p.knows(far));
+        p.change(Change::Go(far));
+        (0..10 * PARTS).for_each(|_| p.step());
+        assert!(p.knows(far) && p.band().is_walking());
+        assert_eq!(p.lead.journey.legs().count(), p.band().way().count());
     }
 }

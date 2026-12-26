@@ -145,6 +145,20 @@ impl Journey {
         Self { how: self.how, stretches: vec![Stretch { to: end, route }] }
     }
 
+    /// The same journey for a party at `from`, now that more of the land is known: as far as there is
+    /// a way, and what is in the way after that.
+    pub fn again(&self, land: &Land, from: DVec2) -> (Self, Option<Barrier>) {
+        let (mut at, mut stretches) = (from, Vec::new());
+        for to in self.stops() {
+            match land.way(at, to, self.how) {
+                Ok(route) => stretches.push(Stretch { to, route }),
+                Err(b) => return (Self { how: self.how, stretches }, Some(b)),
+            }
+            at = to;
+        }
+        (Self { how: self.how, stretches }, None)
+    }
+
     /// This journey with a change, for a party that is at `from`, and how many of its legs stay as
     /// they were.
     pub fn with(&self, land: &Land, from: DVec2, change: Change) -> Result<(Self, usize), Barrier> {

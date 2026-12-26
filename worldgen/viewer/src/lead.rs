@@ -159,6 +159,11 @@ impl Lead {
         (self.look, self.other, self.fresh) = (None, None, false);
     }
 
+    /// More of the land is known, and the party has been sent on by the same places again.
+    pub fn found_again(&mut self, journey: Journey) {
+        (self.journey, self.other, self.look, self.fresh) = (journey, None, None, false);
+    }
+
     /// The party has stopped.
     pub fn halted(&mut self) {
         (self.journey, self.foreseen) = (Journey::new(self.how), Foreseen::default());
@@ -429,6 +434,15 @@ pub fn in_the_way(b: Barrier) -> &'static str {
         Barrier::Water => "Nobody can walk there: open water",
         Barrier::River => "A river too wide to wade is in the way",
         Barrier::Cliff => "Cliffs are in the way",
+    }
+}
+
+/// The same, once they have come to see it.
+pub fn no_further(b: Barrier) -> &'static str {
+    match b {
+        Barrier::Water => "open water is in the way",
+        Barrier::River => "a river too wide to wade is in the way",
+        Barrier::Cliff => "cliffs are in the way",
     }
 }
 
