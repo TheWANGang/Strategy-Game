@@ -7,7 +7,15 @@ use super::{Fnv, StateHash};
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
+#[serde(from = "u16")]
 pub struct Permille(u16);
+
+/// However it is read, it is never more than 1.
+impl From<u16> for Permille {
+    fn from(n: u16) -> Self {
+        Self::new(n)
+    }
+}
 
 impl Permille {
     pub const ZERO: Self = Self(0);
