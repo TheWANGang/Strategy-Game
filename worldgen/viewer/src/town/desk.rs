@@ -880,6 +880,12 @@ impl TownPlay {
             heading(ui, pen, "", &title, p.ink);
             pen.space(ui, 8.0);
             pen.words(ui, format!("{} climate", land.climate.name()), Face::Italic, 18.0, p.dim);
+            let soil = land.has.soil();
+            let mut row = pen.row(ui, 36.0);
+            row.icon(0.0, Icon::Grain);
+            row.left(42.0, capital(soil_name(soil)), Face::Text, 19.0, p.ink);
+            let end = row.width();
+            row.right(end, soil_gives(soil), Face::Italic, 16.0, p.dim);
             let has: Vec<Resource> = Resource::ALL.into_iter().filter(|r| land.has.has(*r)).collect();
             for r in &has {
                 let mut row = pen.row(ui, 36.0);

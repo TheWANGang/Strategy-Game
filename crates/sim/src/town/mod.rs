@@ -316,6 +316,14 @@ impl Town {
         all.next().is_some_and(|(_, v)| v.resources.has(r))
     }
 
+    /// How good the soil of the village's parcel is.
+    #[must_use]
+    pub fn soil(&self) -> Soil {
+        let mut all = self.village.iter();
+        all.next()
+            .map_or(Soil::default(), |(_, v)| v.resources.soil())
+    }
+
     fn hunt_thousandths(&self) -> u32 {
         self.village.iter().next().map_or(0, |(_, v)| v.hunt)
     }
@@ -955,6 +963,7 @@ impl Town {
         let made = u32::try_from(made).unwrap_or(u32::MAX);
         match job {
             Job::Hunter => made.min(self.hunt_thousandths()),
+            Job::Farmer => self.soil().of(made),
             _ => made,
         }
     }

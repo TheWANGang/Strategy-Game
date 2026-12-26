@@ -13,7 +13,7 @@ use sim::town::{Good, Resources};
 use crate::cdlod::{Act, Citizen, Dress, Footing, Lies, Load, NoRoom};
 use crate::journey::{Change, Foreseen, Journey, foresee, point};
 use crate::style::{Face, Pen, Tone};
-use crate::town::{DAY_S, PACES, RUSHES, SPEEDS, Spot, TURN_PACES, TURN_SPEEDS, Tempo, label, no_room, plan, rated_ground, resource_names};
+use crate::town::{DAY_S, PACES, RUSHES, SPEEDS, Spot, TURN_PACES, TURN_SPEEDS, Tempo, label, no_room, plan, rated_ground, land_names};
 use crate::walk::{Barrier, How, Land};
 
 /// How many days a turn has while the player leads a band. (ADR 0027 has one, but in a day they
@@ -361,10 +361,9 @@ impl BandPlay {
 
     pub fn learn(&mut self, parcel: u32, has: Resources) {
         self.known.insert(parcel, has);
-        let names = resource_names(has);
-        if self.band.parts() > 0 && !names.is_empty() {
+        if self.band.parts() > 0 && has != Resources::default() {
             self.travelling = false;
-            self.said = Some((format!("They have come to land with {names}"), Tone::Good));
+            self.said = Some((format!("They have come to land with {}", land_names(has)), Tone::Good));
         }
     }
 
@@ -787,9 +786,8 @@ impl BandPlay {
         let kinds: Vec<String> = FOOD.iter().filter(|g| self.band.stock().get(**g) > 0).map(|g| format!("{} {}", self.band.stock().get(*g), food_name(*g))).collect();
         say(ui, format!("Food for {} of walking", days(lasts)), tone).on_hover_text(if kinds.is_empty() { "Nothing left".into() } else { kinds.join(", ") });
         ui.label(format!("{} wood, to build with", self.band.stock().get(Good::Wood)));
-        ui.label(match self.here.and_then(|p| self.known.get(&p)).map(|h| resource_names(*h)) {
-            Some(names) if !names.is_empty() => format!("This land has {names}"),
-            Some(_) => "Nothing special about this land".into(),
+        ui.label(match self.here.and_then(|p| self.known.get(&p)).map(|h| land_names(*h)) {
+            Some(names) => format!("This land has {names}"),
             None => "Nobody knows this land yet".into(),
         });
         let to_go = self.what_it_takes(&self.journey, &self.foreseen);

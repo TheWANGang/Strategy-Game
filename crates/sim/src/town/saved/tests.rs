@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use super::super::Plot;
 use super::super::charter::Stores;
-use super::super::components::{Building, Ground, PlotId, Stock};
+use super::super::components::{Building, Ground, PlotId, Resources, Soil, Stock};
 use super::super::county::County;
 use super::super::crown::tests::supply;
 use super::super::decrees::Decree;
@@ -248,4 +248,15 @@ fn a_town_moves_onto_land_that_is_laid_out_differently() {
     for _ in 0..30 {
         t.step(&[]);
     }
+}
+
+#[test]
+fn a_parcel_keeps_its_soil_and_has_fair_soil_if_the_save_is_older() {
+    let has = Resources::default().and(Resource::Iron).on(Soil::Rich);
+    let mut saved = serde_json::to_value(has).expect("it can be written");
+    assert_eq!(serde_json::from_value(saved.clone()).ok(), Some(has));
+    let row = saved.as_object_mut().expect("a map");
+    assert!(row.remove("soil").is_some());
+    let old: Resources = serde_json::from_value(saved).expect("it can be read");
+    assert_eq!(old, has.on(Soil::Fair));
 }

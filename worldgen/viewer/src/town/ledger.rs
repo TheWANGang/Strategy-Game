@@ -981,8 +981,8 @@ impl TownPlay {
     fn buildings(&mut self, ui: &mut Ui, pen: Pen) {
         let p = pen.p;
         let has = Resource::ALL.into_iter().filter(|r| self.town().has(*r));
-        let has = resource_names(has.fold(Resources::default(), Resources::and));
-        let has = if has.is_empty() { "This parcel has no resources".into() } else { format!("This parcel has {has}") };
+        let has = has.fold(Resources::default().on(self.town().soil()), Resources::and);
+        let has = format!("This parcel has {}", land_names(has));
         let mut pick = None;
         for (title, tier) in [("Of building", false), ("For townsfolk", true)] {
             pen.band(ui, title, Part::Building);

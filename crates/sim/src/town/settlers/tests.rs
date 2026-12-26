@@ -1,6 +1,6 @@
 use super::super::hall::tests::{kept, land, order, plots};
 use super::super::hall::{Duty, Hall, Title, Trait};
-use super::super::{Command, Event};
+use super::super::{Command, Event, Soil};
 use super::*;
 
 fn mayor(c: &County, town: usize) -> bool {
@@ -160,6 +160,8 @@ fn a_place_with_something_new_is_liked_best() {
     assert_eq!(c.likes(land(), 60, 500), plain, "there is all that already");
     assert!(plain > c.likes(Resources::default(), 60, 3_000));
     assert!(plain > c.likes(Resources::default(), 30, 500));
+    let on = |soil| c.likes(Resources::default().on(soil), 60, 500);
+    assert!(on(Soil::Poor) < plain && plain < on(Soil::Rich));
 }
 
 /// Left alone, one town becomes four, whoever is mayor of the first, and all of them do well.
