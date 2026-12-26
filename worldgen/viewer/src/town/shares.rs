@@ -3,6 +3,7 @@
 //! until the player drags a share. That one is then as they set it, until they hand it back.
 
 use eframe::egui::{self, Align2, Color32, Rect, Stroke, Ui, pos2, vec2};
+use sim::town::YEAR_DAYS;
 use sim::town::routes::Going;
 use sim::town::shares::Takes;
 
@@ -146,7 +147,7 @@ impl TownPlay {
             }
         }
         let net = i64::from(made) - i64::from(used) - i64::from(sent);
-        let (left, tone) = lasts(self.town().stock().get(good), net);
+        let (left, tone) = how_long(self.town().stock().get(good), net);
         let mut row = pen.bare_row(ui, 36.0);
         let end = row.width();
         let says = if net < 0 { format!("Out of the store, which lasts {left}") } else { "Left over, for the store".into() };
@@ -289,19 +290,23 @@ impl TownPlay {
             }
         }
         let (made, used) = after.flow(good);
-        let net = i64::from(made) - i64::from(used);
+        let net = i64::from(made) - i64::from(used) - self.sent(&[good], None);
         says.push(match net {
-            ..0 => format!("{} lasts {}", low(good), lasts(after.stock().get(good), net).0),
+            ..0 => format!("{} lasts {}", low(good), how_long(after.stock().get(good), net).0),
             _ => format!("enough {}", low(good)),
         });
         let mut says = says.join(", ");
         if let Some(c) = says.get_mut(0..1) {
             c.make_ascii_uppercase();
         }
-        match food_lasts(&after).filter(|d| *d < LITTLE_FOOD_DAYS && food_lasts(before).is_none_or(|was| *d < was)) {
-            Some(d) => (format!("{says}. All food would be gone in {d} days"), Tone::Poor),
-            None => (says, Tone::Trade),
-        }
+        let sent = self.sent(&Good::FOOD, None);
+        warned(says, food_lasts(before, sent), food_lasts(&after, sent))
+    }
+
+    /// How much of these goods the other towns are sent every day, but for one of them.
+    fn sent(&self, goods: &[Good], but: Option<usize>) -> i64 {
+        let ours = self.county.routes().iter().filter(|r| r.from == self.here && Some(r.to) != but && goods.contains(&r.good) && r.going != Going::Stopped);
+        ours.filter_map(|r| r.a_day).map(i64::from).sum()
     }
 
     fn what_comes_of_sending(&self, good: Good, to: usize, n: u32) -> (String, Tone) {
@@ -312,9 +317,14 @@ impl TownPlay {
         let then = if net < 0 { format!("{name} still uses {} more than it gets", -net) } else { format!("{name} has enough") };
         let days = self.county.days(self.here, to).unwrap_or(0);
         let (made, used) = self.town().flow(good);
-        let here = i64::from(made) - i64::from(used) - i64::from(n);
-        let left = if here < 0 { format!(". Here it lasts {}", lasts(self.town().stock().get(good), here).0) } else { String::new() };
-        (format!("{then}, once it gets there in {}{left}", many(days, "day", "days")), Tone::Trade)
+        let here = i64::from(made) - i64::from(used) - self.sent(&[good], Some(to)) - i64::from(n);
+        let left = if here < 0 { format!(". Here it lasts {}", how_long(self.town().stock().get(good), here).0) } else { String::new() };
+        let says = format!("{then}, once it gets there in {}{left}", many(days, "day", "days"));
+        if !Good::FOOD.contains(&good) {
+            return (says, Tone::Trade);
+        }
+        let then = self.sent(&Good::FOOD, None) - self.sent(&[good], None) + self.sent(&[good], Some(to)) + i64::from(n);
+        warned(says, food_lasts(self.town(), self.sent(&Good::FOOD, None)), food_lasts(self.town(), then))
     }
 
     fn share_out(&mut self, whom: Whom, good: Good, n: u32) {
@@ -343,10 +353,23 @@ impl TownPlay {
     }
 }
 
-/// In how many days the last of all food is gone, if it is getting less.
-fn food_lasts(t: &Town) -> Option<i64> {
+/// How long a good lasts, but nobody counts the days of more than a year.
+fn how_long(has: u32, net: i64) -> (String, Tone) {
+    if net < 0 && i64::from(has) / -net > YEAR_DAYS as i64 { ("over a year".into(), Tone::Plain) } else { lasts(has, net) }
+}
+
+/// What a share would do, and a warning if it is what makes the food run out soon.
+fn warned(says: String, was: Option<i64>, then: Option<i64>) -> (String, Tone) {
+    match then.filter(|d| *d < LITTLE_FOOD_DAYS && was.is_none_or(|was| *d < was)) {
+        Some(d) => (format!("{says}. All food would be gone in {}", many(d as u32, "day", "days")), Tone::Poor),
+        None => (says, Tone::Trade),
+    }
+}
+
+/// In how many days the last of all food is gone, if it is getting less, with so much of it sent away a day.
+fn food_lasts(t: &Town, sent: i64) -> Option<i64> {
     let has: i64 = Good::FOOD.iter().map(|g| i64::from(t.stock().get(*g))).sum();
-    let net: i64 = Good::FOOD.iter().map(|g| t.flow(*g)).map(|(made, used)| i64::from(made) - i64::from(used)).sum();
+    let net: i64 = Good::FOOD.iter().map(|g| t.flow(*g)).map(|(made, used)| i64::from(made) - i64::from(used)).sum::<i64>() - sent;
     (net < 0).then(|| has / -net)
 }
 
@@ -500,5 +523,22 @@ pub(super) mod tests {
         p.shares.dragged = Some((Whom::Work(BuildingKind::AnimalFarm), 30));
         let (says, tone) = p.what_comes_of_it(Good::Grain);
         assert!(tone == Tone::Poor && says.contains("All food would be gone"), "{says}");
+        // The same goes for what is sent away.
+        p.shares.dragged = Some((Whom::Town(1), 0));
+        let (says, _) = p.what_comes_of_it(Good::Grain);
+        assert!(!says.contains("gone"), "{says}");
+        p.shares.dragged = Some((Whom::Town(1), 40));
+        let (says, tone) = p.what_comes_of_it(Good::Grain);
+        assert!(tone == Tone::Poor && says.ends_with("All food would be gone in 1 day"), "{says}");
+        // Stone is not food.
+        let (says, tone) = p.what_comes_of_it(Good::Stone);
+        assert!(tone == Tone::Trade, "{says}");
+    }
+
+    #[test]
+    fn nobody_counts_the_days_of_more_than_a_year() {
+        assert_eq!(how_long(1_100, -1).0, "over a year");
+        assert_eq!(how_long(1_100, -100).0, "11 days");
+        assert_eq!(how_long(1_100, 1).0, "growing");
     }
 }
