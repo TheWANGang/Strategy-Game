@@ -382,6 +382,22 @@ mod tests {
     }
 
     #[test]
+    fn what_is_left_of_a_way_takes_as_long_as_the_way_itself() {
+        let mut b = Band::new((0, 0));
+        b.go([leg(100, 0, 130), leg(100, 300, 400)]);
+        (0..7).for_each(|_| _ = b.step());
+        assert_eq!(b.left(), [leg(100, 0, 60), leg(100, 300, 400)]);
+        let left: u32 = b.left().iter().map(|l| l.effort).sum();
+        let mut parts = 0;
+        while b.is_walking() {
+            b.step();
+            parts += 1;
+        }
+        assert_eq!(parts, left.div_ceil(METRES_A_DAY / PARTS));
+        assert!(b.left().is_empty());
+    }
+
+    #[test]
     fn it_can_be_sent_elsewhere_from_where_it_is() {
         let mut b = Band::new((0, 0));
         b.go([leg(1_000, 0, 1_000)]);

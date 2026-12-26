@@ -1001,6 +1001,15 @@ impl TownPlay {
         if row.put(half + 10.0, vec2(half, 50.0), |ui: &mut Ui| plaque(ui, pen, Icon::Pick, "Demolish", "take a building down", None, on)).clicked() {
             pick = Some(Tool::Demolish);
         }
+        if self.has_scouts() {
+            let (name, hint) = self.scouts_hint();
+            let mut row = pen.bare_row(ui, 56.0);
+            if row.put(0.0, vec2(half, 50.0), |ui: &mut Ui| plaque(ui, pen, Icon::Sign, name, "to see what land there is", None, false)).on_hover_text(hint).clicked() {
+                self.send_or_find_scouts();
+                // They are led on the map, which this covers.
+                self.open &= !is_phone(ui.ctx()) || self.refusal.is_some();
+            }
+        }
         pen.words(ui, "Building graphics are placeholders", Face::Italic, 16.0, p.dim);
         if let Some(tool) = pick {
             self.pick_up(tool);
