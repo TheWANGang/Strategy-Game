@@ -88,10 +88,20 @@ It trades by the rules of any neighbour.
 - **When a town leaves,** it keeps its dock. Boats go to the player's nearest dock, and what was sent to
   the town as supply stops until the player says otherwise.
 
-### Not decided here: standing routes
+### 8. The player can decide where goods go, and does not have to
 
-How a player sets up a route that runs by itself is still being discussed, together with how much of
-it keepers and decrees should do.
+- **It all goes by itself until the player touches it.** Workplaces share what people do not put by, and keepers
+  set up routes to towns that are short.
+- **Every use of a good can be given a set amount a day:** each kind of workplace in a town, and each other town.
+  Grain can so be bread, beer, meat or somebody else's. None at all is also an amount.
+- **What is set by hand comes first,** before what people put by and before what goes by itself. A player can brew the
+  last grain. The game says beforehand what a share would change, and warns when food would run out.
+- **It is set for each town,** not for the realm, and one click hands it back.
+
+### Not decided here: which town comes first
+
+Which town gets its goods first on a full road, ways to avoid, detours and roads that the player lays are
+still being discussed.
 
 ## Consequences
 
@@ -113,7 +123,7 @@ it keepers and decrees should do.
 
 ## Open questions
 
-1. How are standing routes set up, and what do keepers and decrees do about them?
+1. What should decrees do about routes and shares that the player has set by hand?
 2. Are the capacities right? Does a track that carries 30 a day starve new villages?
 3. Does trade from a dock need workers, and does a trading post still have to be there too?
 4. What do merchants pay for a boat?

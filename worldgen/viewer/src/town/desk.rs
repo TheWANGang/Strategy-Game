@@ -11,7 +11,7 @@ use super::ledger::{Note, card, good_icon, heading, is_hard, lasts, many};
 use super::realm::Moment;
 use super::*;
 use crate::climate::Climate;
-use crate::style::{Dress, EDGING, FRAME, GOLD_LINE, Icon, Look, NARROW, Stuff, THREAD};
+use crate::style::{Dress, EDGING, FRAME, GOLD_LINE, Icon, Look, NARROW, Part, Stuff, THREAD};
 
 /// From half this width of the view (m) up, no town is turned to and each is shown by its name.
 pub const FAR_M: f64 = 600.0;
@@ -666,10 +666,11 @@ impl TownPlay {
     }
 
     /// What the town holds, on shelves.
-    fn stores(&self, ui: &mut Ui, pen: Pen) {
+    fn stores(&mut self, ui: &mut Ui, pen: Pen) {
         let t = self.town();
         let mut all: Vec<Store> = Vec::new();
-        for g in self.known_goods() {
+        let goods = self.known_goods();
+        for g in goods.iter().copied() {
             let (made, used) = t.flow(g);
             let (has, net) = (t.stock().get(g), i64::from(made) - i64::from(used));
             let rots = match g.spoils() {
@@ -685,6 +686,7 @@ impl TownPlay {
             let hint = format!("The meat still running about in the woods of this parcel, {HUNT_FULL} at most. What grows back, less what the hunters kill");
             all.push(Store { icon: Icon::Hunt, name: "Game", has: t.hunt(), net: i64::from(t.hunt_flow()), price: None, poor: t.hunt_lasts().is_some(), hint });
         }
+        let mut turned = None;
         shelves(ui, pen, all.len(), 118.0, |ui, n, cell| {
             let s = &all[n];
             let label = shelf(ui.painter(), pen, cell, s.icon, Color32::WHITE, 62.0);
@@ -703,8 +705,27 @@ impl TownPlay {
             if s.poor {
                 pen.alarm(painter, cell.right_top() + vec2(-15.0, 15.0) * k);
             }
-            ui.interact(cell, ui.scope_id().with(("store", n)), Sense::hover()).on_hover_text(&s.hint);
+            let response = ui.interact(cell, ui.scope_id().with(("store", n)), Sense::click()).on_hover_text(&s.hint);
+            let Some(good) = goods.get(n) else { return };
+            if self.shares.is_open(*good) {
+                painter.rect_stroke(cell, 0.0, Stroke::new(3.0 * k, GOLD_LINE), egui::StrokeKind::Inside);
+            }
+            if response.clicked() {
+                turned = Some(*good);
+            }
         });
+        if let Some(good) = turned {
+            self.shares.turn_to(good);
+        }
+        let small = pen.at(pen.k * PAGE);
+        match goods.into_iter().find(|g| self.shares.is_open(*g)) {
+            Some(good) => {
+                small.space(ui, 8.0);
+                small.band(ui, &format!("Where the {} goes", good_name(good).to_lowercase()), Part::Goods);
+                self.shares_of(ui, small, good);
+            }
+            None => _ = small.words(ui, ledger::WHERE_IT_GOES, Face::Italic, 16.0, small.p.dim),
+        }
     }
 
     /// The buildings, at the bottom of the window. Gives how far up it reaches.
