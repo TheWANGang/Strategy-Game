@@ -173,9 +173,10 @@ impl County {
         a_day: u32,
     ) -> Result<(), RouteError> {
         self.keep_stocked(from, to, good, USUAL_DAYS, false)?;
-        let same = |r: &&mut Route| (r.from, r.to, r.good) == (from, to, good);
-        if let Some(k) = self.routes.iter_mut().find(same) {
-            k.a_day = Some(a_day);
+        let same = |r: &Route| (r.from, r.to, r.good) == (from, to, good);
+        if let Some(k) = self.routes.iter().position(same) {
+            self.routes[k].a_day = Some(a_day);
+            self.routes[k].going = self.today_on(&self.routes[k]).0;
         }
         Ok(())
     }

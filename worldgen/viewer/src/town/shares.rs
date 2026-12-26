@@ -232,7 +232,11 @@ impl TownPlay {
             let there = &self.county.towns[to];
             let route = self.county.routes().iter().find(|r| (r.from, r.to, r.good) == (from, to, good) && r.going != Going::Stopped);
             let set = route.and_then(|r| r.a_day);
-            let has = format!("has {}, uses {} a day", there.stock().get(good), there.flow(good).1);
+            let (made, used) = there.flow(good);
+            let has = match i64::from(made) - i64::from(used) {
+                0 => format!("has {}", there.stock().get(good)),
+                net => format!("has {}, {}{} a day", there.stock().get(good), if net > 0 { "+" } else { "−" }, net.abs()),
+            };
             let (says, tone) = match route {
                 Some(r) if set.is_some_and(|n| n > 0) && r.going == Going::RoadFull => ("the road is full".into(), Tone::Poor),
                 Some(r) if set.is_some_and(|n| n > 0) && r.going == Going::NoneToSpare => (format!("there is too little {}", low(good)), Tone::Poor),

@@ -190,6 +190,22 @@ fn a_set_amount_leaves_every_day_whatever_there_is() {
 }
 
 #[test]
+fn a_set_amount_says_at_once_how_it_goes() {
+    let mut c = hungry();
+    // To fill the town up would be more than the track carries, but so few are not.
+    c.set_route(0, 1, Good::Grain, 60).expect("a route");
+    assert_eq!(c.routes()[0].going, Going::RoadFull);
+    for (a_day, going) in [
+        (4, Going::Filling),
+        (100, Going::RoadFull),
+        (0, Going::Stocked),
+    ] {
+        c.send_daily(0, 1, Good::Grain, a_day).expect("the same");
+        assert_eq!(c.routes()[0].going, going, "{a_day} a day");
+    }
+}
+
+#[test]
 fn a_route_can_be_told_to_send_nothing() {
     let mut c = hungry();
     c.send_daily(0, 1, Good::Grain, 0).expect("a route");
