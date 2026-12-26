@@ -85,7 +85,7 @@ impl Town {
     pub(super) fn uses(&self, good: Good) -> u32 {
         let people = self.population();
         let to_live = match good {
-            Good::Wood => people.div_ceil(BEDS) * FAIR_DAYS,
+            Good::Wood => self.wood_ahead(people.div_ceil(BEDS), FAIR_DAYS),
             _ if Good::FOOD.contains(&good) => {
                 let others = Good::FOOD.iter().filter(|g| **g != good);
                 let others: u32 = others.map(|g| self.stock().get(*g)).sum();
@@ -96,7 +96,7 @@ impl Town {
         let mut enough = self.clone();
         enough.price_all_alike();
         enough.add_stock(good, people * PLENTY_EACH);
-        let used = enough.flow(good).1;
+        let used = enough.flow_ahead(good, FAIR_DAYS).1;
         let used = used.saturating_sub(enough.spoils(good) / 1000);
         (used * FAIR_DAYS).max(to_live)
     }

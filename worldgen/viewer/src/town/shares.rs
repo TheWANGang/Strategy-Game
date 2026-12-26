@@ -371,9 +371,10 @@ fn warned(says: String, was: Option<i64>, then: Option<i64>) -> (String, Tone) {
 }
 
 /// In how many days the last of all food is gone, if it is getting less, with so much of it sent away a day.
+/// Fields give less in winter, so it goes by the days ahead.
 fn food_lasts(t: &Town, sent: i64) -> Option<i64> {
     let has: i64 = Good::FOOD.iter().map(|g| i64::from(t.stock().get(*g))).sum();
-    let net: i64 = Good::FOOD.iter().map(|g| t.flow(*g)).map(|(made, used)| i64::from(made) - i64::from(used)).sum::<i64>() - sent;
+    let net: i64 = Good::FOOD.iter().map(|g| t.flow_ahead(*g, LITTLE_FOOD_DAYS as u32)).map(|(made, used)| i64::from(made) - i64::from(used)).sum::<i64>() - sent;
     (net < 0).then(|| has / -net)
 }
 
