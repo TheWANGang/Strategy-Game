@@ -27,6 +27,7 @@ use super::region::{Regions, Stir};
 use super::requests::Request;
 use super::roads::{Road, RoadKind};
 use super::routes::Route;
+use super::scouts::{Known, ScoutNews, Scouts};
 use super::transport::Load;
 use super::wishes::Courtier;
 use super::works::{Works, Wrought};
@@ -115,6 +116,8 @@ pub struct News {
     pub stirs: Vec<Stir>,
     /// Of the great works.
     pub works: Vec<Wrought>,
+    /// Of the scouts.
+    pub scouts: Vec<ScoutNews>,
 }
 
 /// The villages and what is on the roads between them.
@@ -151,6 +154,11 @@ pub struct County {
     pub(super) courtiers: Vec<Courtier>,
     #[serde(default)]
     pub(super) laws: Laws,
+    /// What has been seen of the land, if it is not known from the start.
+    #[serde(default)]
+    pub(super) known: Option<Known>,
+    #[serde(default)]
+    pub(super) scouts: Vec<Scouts>,
 }
 
 impl County {
@@ -178,6 +186,8 @@ impl County {
             works: Works::default(),
             courtiers: Vec::new(),
             laws: Laws::default(),
+            known: None,
+            scouts: Vec::new(),
         }
     }
 
@@ -467,6 +477,7 @@ impl County {
         let (heard, left) = self.sit(&would_leave);
         changed.extend(left.into_iter().map(|k| (k, Change::Left)));
         let roads = self.work_on_roads();
+        let scouts = self.scouts_go_on();
         News {
             events,
             delivered,
@@ -478,6 +489,7 @@ impl County {
             roads,
             stirs,
             works,
+            scouts,
         }
     }
 
@@ -547,6 +559,8 @@ impl County {
         for c in &self.courtiers {
             c.hash_into(&mut h);
         }
+        self.known.hash_into(&mut h);
+        self.scouts.hash_into(&mut h);
         h.finish()
     }
 }

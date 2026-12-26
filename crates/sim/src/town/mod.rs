@@ -40,6 +40,7 @@ pub mod requests;
 pub mod roads;
 pub mod routes;
 mod saved;
+pub mod scouts;
 pub mod settled;
 pub mod settlers;
 pub mod systems;
@@ -1284,6 +1285,11 @@ impl Town {
         drop(all);
         let e = self.spawn();
         self.groups.insert(e, new);
+    }
+
+    /// `n` of the idle go away, the least educated first.
+    fn idle_leave(&mut self, n: u32) {
+        self.move_idle(&mut Self::empty(), n);
     }
 
     /// Moves `n` of the idle to another village, the least educated first.

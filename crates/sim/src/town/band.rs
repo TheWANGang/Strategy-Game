@@ -8,8 +8,11 @@
 
 use std::collections::VecDeque;
 
+use serde::{Deserialize, Serialize};
+
 use super::county::METRES_A_DAY;
 use super::{FIRST_PEOPLE, FIRST_STOCK, Good, Plot, Resources, Stock, Town};
+use crate::ecs::{Fnv, StateHash};
 
 /// How many parts a day has.
 pub const PARTS: u32 = 20;
@@ -25,7 +28,7 @@ pub const LEAVES_AFTER_DAYS: u32 = 3;
 pub const FEWEST: u32 = 4;
 
 /// A straight part of the way.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Leg {
     /// Where it ends, in metres.
     pub to: (i32, i32),
@@ -43,9 +46,11 @@ pub enum BandEvent {
     Left,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Band {
     people: u32,
+    /// How many times as far as a band with all its goods they come in a day.
+    pace: u32,
     stock: Stock,
     /// Where the leg they are on began, in metres.
     from: (i32, i32),
@@ -66,6 +71,7 @@ impl Band {
     pub fn new(at: (i32, i32)) -> Self {
         Self {
             people: FIRST_PEOPLE,
+            pace: 1,
             stock: FIRST_STOCK,
             from: at,
             done: 0,
@@ -73,6 +79,17 @@ impl Band {
             parts: 0,
             walked: false,
             hungry: 0,
+        }
+    }
+
+    /// A few people from a village with only `stock` to carry, on this day of the game.
+    pub(super) fn party(at: (i32, i32), people: u32, stock: Stock, pace: u32, day: u64) -> Self {
+        Self {
+            people,
+            pace,
+            stock,
+            parts: day * u64::from(PARTS),
+            ..Self::new(at)
         }
     }
 
@@ -140,7 +157,8 @@ impl Band {
     /// How many metres of open ground they cover in the next part of a day: half as many when hungry.
     #[must_use]
     pub fn reach(&self) -> u32 {
-        if self.is_hungry() { REACH / 2 } else { REACH }
+        let reach = REACH * self.pace;
+        if self.is_hungry() { reach / 2 } else { reach }
     }
 
     /// Days till they are there, as they walk now.
@@ -238,6 +256,27 @@ impl Band {
         self.stock.add(Good::Fruit, room.min(self.people));
     }
 
+    /// Where this many parts of a day bring them, and the way they come there, its last leg cut
+    /// off where they are then.
+    #[must_use]
+    pub fn after(&self, parts: u32) -> (Self, Vec<Leg>) {
+        let mut then = self.clone();
+        (0..parts).for_each(|_| _ = then.step());
+        let gone = self.way.len() - then.way.len();
+        let mut way: Vec<Leg> = self.way.iter().take(gone).copied().collect();
+        if then.done > 0 {
+            way.push(Leg {
+                to: then.at(),
+                effort: then.done,
+            });
+        }
+        // What they have behind them of the leg they are on now is no part of it.
+        if let Some(first) = way.first_mut() {
+            first.effort = first.effort.saturating_sub(self.done);
+        }
+        (then, way)
+    }
+
     /// Founds a village with all they have on `plots` (as for [`Town::found`]), in a parcel with
     /// `resources`.
     #[must_use]
@@ -248,6 +287,27 @@ impl Band {
         resources: Resources,
     ) -> Town {
         Town::with(seed, plots, self.people, self.stock).with_resources(resources)
+    }
+}
+
+impl StateHash for Band {
+    fn hash_into(&self, h: &mut Fnv) {
+        for n in [self.people, self.pace, self.done, self.hungry] {
+            h.write_u32(n);
+        }
+        for g in Good::ALL {
+            h.write_u32(self.stock.get(g));
+        }
+        for leg in self.way.iter().chain([&Leg {
+            to: self.from,
+            effort: 0,
+        }]) {
+            h.write_u32(leg.to.0.cast_unsigned());
+            h.write_u32(leg.to.1.cast_unsigned());
+            h.write_u32(leg.effort);
+        }
+        h.write_u64(self.parts);
+        self.walked.hash_into(h);
     }
 }
 
@@ -325,6 +385,26 @@ mod tests {
         b.halt();
         days(&mut b, 1);
         assert_eq!(b.at(), (50, 10));
+    }
+
+    #[test]
+    fn a_way_can_change_in_the_middle_of_a_day_without_a_jump() {
+        let mut b = Band::new((0, 0));
+        b.go([leg(100, 0, 130), leg(100, 900, 900)]);
+        for parts in [0, 3, 13, 14, 19] {
+            let (then, gone) = b.after(parts);
+            let mut sent = b.clone();
+            sent.go(gone.into_iter().chain([leg(700, 0, 900)]));
+            (0..parts).for_each(|_| _ = sent.step());
+            assert_eq!(sent.at(), then.at(), "after {parts}");
+            assert_eq!(sent.way().last(), Some(&leg(700, 0, 900)));
+        }
+        // The same when they are in the middle of a leg already.
+        b.step();
+        let (then, gone) = b.after(5);
+        b.go(gone);
+        days(&mut b, 1);
+        assert_eq!((b.at(), b.is_walking()), (then.at(), false));
     }
 
     #[test]

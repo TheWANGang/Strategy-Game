@@ -239,6 +239,24 @@ pub mod county {
     ];
 }
 
+/// Scouts, and what can be seen of the land.
+pub mod scouts {
+    /// How many go, and the most days of food they take along. Nobody goes with less than the least.
+    pub const SCOUTS: u32 = 2;
+    pub const PROVISIONS_DAYS: u32 = 30;
+    pub const LEAST_PROVISIONS_DAYS: u32 = 10;
+    /// How many times as far as a band with all its goods they come in a day.
+    pub const SCOUTS_PACE: u32 = 3;
+    /// How many parties a village can have out at once.
+    pub const PARTIES: usize = 1;
+    /// How far people on level ground see, and a village, which has gone about its land for
+    /// longer, in metres. Then for each metre that they stand over the land around, and the most.
+    pub const SIGHT_M: u32 = 1_000;
+    pub const VILLAGE_SIGHT_M: u32 = 1_800;
+    pub const SIGHT_PER_M: u32 = 8;
+    pub const MOST_SIGHT_M: u32 = 3_000;
+}
+
 /// Cart roads.
 pub mod roads {
     use super::*;
