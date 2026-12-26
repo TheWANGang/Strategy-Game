@@ -69,6 +69,7 @@ fn ground_from(xz: vec2<f32>, f0: vec4<f32>, f1: vec4<f32>, f2: vec4<f32>, f3: v
     g.insolation = dot(n.xz, normalize(vec2<f32>(-0.55, 0.83)));
     g.wet_depth = f0.w;
     g.bed_grad_m = f1.w;
+    g.fall = f1.xy;
     g.bank_grad = f2.xy;
     g.flow = f3.xy;
     g.bank_feat = f3.z;
@@ -148,7 +149,7 @@ fn ground_from(xz: vec2<f32>, f0: vec4<f32>, f1: vec4<f32>, f2: vec4<f32>, f3: v
 
 // Whether a dab shows water, by its packed material (`LatPoint` pk.x).
 fn is_water_dab(pkx: u32) -> bool {
-    return u32(round(unpack4x8unorm(pkx).r * 255.0)) == MAT_WATER;
+    return is_water_mat(u32(round(unpack4x8unorm(pkx).r * 255.0)));
 }
 
 // How steep the stored ground is at lattice point `c`, as `fs_lattice` measures it. Heights hold

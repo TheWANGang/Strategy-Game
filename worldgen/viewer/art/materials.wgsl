@@ -27,8 +27,6 @@ const MAT_EMBER: u32 = 18u;
 const MAT_SMOKE: u32 = 19u;
 const MAT_FLOOR: u32 = 20u; // forest floor under canopy
 
-// Height of the sea's breaking waves (m): the surf zone reaches out to depth H / 0.78.
-const SEA_WAVE_H_M: f32 = 1.2;
 // Depth over which water absorbs light (m): shallows show the bed, deeper goes dark.
 const WATER_ABSORB_M: f32 = 2.5;
 
@@ -90,6 +88,8 @@ const MAT_LAVENDER: u32 = 63u;
 const MAT_OCHRE: u32 = 64u;
 // Red cattle (cattle.wgsl).
 const MAT_CHESTNUT: u32 = 65u;
+// The sea over sand: its darkest shade is the water's mid one, where the shelf falls away.
+const MAT_SHALLOWS: u32 = 66u;
 
 // Foliage lets light through and is the top of the forest: the light pass treats it more
 // gently in shadow (art/light.wgsl).
