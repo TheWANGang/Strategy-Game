@@ -122,7 +122,7 @@ Compared with other strategy games, some buildings are also **built automaticall
 demand for a job grows. Each village has a toggle for this.
 
 Inputs and outputs aren't final. Most are given as ratios of other values. Some will depend on
-the resources available: farm output, for example, will take fertility into account.
+the resources available: farm output, for example, takes the soil into account ([section 9](#9-parcels-have-resources-and-hold-one-village-each)).
 
 **Peasant tier**
 
@@ -180,6 +180,9 @@ The clerics' buildings will be described later.
 - **Husbandry is the dependable source of meat,** and a dear one, since the animals eat grain.
 - **Some food goes bad:** a little of the grain each day, and more of the fruit, meat and bread. Drinks keep, so pressing and
   brewing save what there is too much of.
+- **Every parcel also has soil:** poor, fair or rich. Farms and vegetable gardens go by it, and nothing else does. It is no resource that
+  a parcel may lack, so a town can always feed itself, but on poor soil it takes more people, whom it then lacks for other work.
+- **Soil follows from the ground** that world generation makes, unlike the resources, so that good land lies where it looks as if it would.
 
 ### 10. New villages are founded where the player chooses
 

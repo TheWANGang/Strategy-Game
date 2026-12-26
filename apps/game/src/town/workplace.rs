@@ -3,7 +3,7 @@
 //! The rules count people by job and goods by village, not by building. What is known only of all
 //! buildings of a kind together is said to be so, and not shared out between them.
 
-use super::desk::{is_phone, under_clock};
+use super::desk::{capital, is_phone, under_clock};
 use super::ledger::{beside, building_icon, card, good_icon, heading, many};
 use super::*;
 use crate::style::{Icon, NARROW};
@@ -184,7 +184,8 @@ impl TownPlay {
             let name = row.left(41.0, kind.map_or("Nothing", yard_name), if chosen { Face::Bold } else { Face::Text }, 19.0, p.ink);
             if let Some(k) = kind {
                 let a_day = |n: u32| if n % 1000 == 0 { (n / 1000).to_string() } else { format!("{}.{}", n / 1000, n % 1000 / 100) };
-                let made = k.job().map_or_else(|| k.output(land), |_| works_make(k));
+                let grown = |n: u32| if k == YardKind::Garden { n * t.soil().grows() / 1000 } else { n };
+                let made = k.job().map_or_else(|| grown(k.output(land)), |_| works_make(k));
                 row.right(end - 84.0, format!("{} a day", a_day(made)), Face::Text, 18.0, p.ink);
                 let good = good_name(k.makes()).to_lowercase();
                 let eats = if k == YardKind::Pen { format!(", for {} grain", a_day(made * GRAIN_PER_MEAT)) } else { String::new() };
@@ -245,6 +246,11 @@ impl TownPlay {
         if matches!(b.kind, BuildingKind::WoodcuttersHut | BuildingKind::HuntsmansCabin) {
             let good = t.suits(at, b.kind).get() / 10;
             a.here.push(Fact::new(building_icon(b.kind), "How good the place is", format!("{good}%")));
+        }
+        if b.kind == BuildingKind::Farm {
+            let soil = t.soil();
+            let about = Fact::new(Icon::Grain, capital(soil_name(soil)), soil_gives(soil));
+            a.here.push(about.poor_if(soil == Soil::Poor));
         }
         self.staff(&mut a, job);
         self.output(&mut a, b.kind, job);

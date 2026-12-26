@@ -66,7 +66,7 @@ its merchant is already in your village.
 | V, or one of your towns' banners at the top | Go to the next town, or to that one |
 | Click a town from far off, or the map | Go there |
 | R | Back to the middle of this one |
-| M, or the buttons by the map | A view of the map: resources, people, wants, waterways, and borders once there are two towns |
+| M, or the buttons by the map | A view of the map: resources, soil, people, wants, waterways, and borders once there are two towns |
 | C, or the cards by the clock | Choose your two ambitions, or look at them |
 | Click a building in the drawer, then a marked plot | Build |
 | Right-click or Esc | Put the tool away |
@@ -196,7 +196,7 @@ on one page, once you have two.
 | Resources of parcels | Fish, hunt, fruit, stone and iron |
 | Standing trade routes | Not started |
 | Production chains | Cider, bread, beer, crafts and tools |
-| Fertility | Not started |
+| Fertility | Done: poor, fair and rich soil by parcel. Soil that wears out or is improved is not started |
 | Animal husbandry | Done, for meat only |
 | Villagers on screen matching the population and its jobs | Done: one for each person, at their own job. Whoever changes job or house is somewhere else at once |
 | Building graphics | Placeholders |
@@ -405,7 +405,7 @@ its share.
 | **House** | A home for a family of 4 pops | – | – | – |
 | **Animal farm** | Meat | 2 herders | 10 meat, for 3 grain each | A bit of wood |
 | **Woodcutter's hut** | Wood | 2 woodcutters | 10 wood, in proportion to the trees around it | – |
-| **Farm** | Grain | 4 farmers | 18 grain; affected by fertility in the future | A bit of wood |
+| **Farm** | Grain | 4 farmers | 18 grain, by [the soil](#resources) | A bit of wood |
 | **Orchard** | Fruit, and some wood | 4 tree keepers | 12 fruit and 4 wood, however wooded the land is. Needs fruit | A bit of wood |
 | **Huntsman's cabin** | Meat | 3 hunters | 20 meat, in proportion to how few buildings are around it. Needs hunt, and uses it up | – |
 | **Dock** | Meat, once its boats are sent out | 2 fishers | 10 meat, less from further off. Needs a shore with water that carries boats | – |
@@ -682,6 +682,19 @@ own rule for where it is found, apart from the deposits that world generation pu
 | **Fruit** | Parcels with warm summers: 15 °C or more on average in the warmest month, some half of them | Orchards | No |
 | **Stone** | Parcels with hills: the highest land 80 m or more above the lowest, some 2 in 3 of them | Quarries | No |
 | **Iron** | Half of the parcels with mountains (400 m or more), and always the one nearest to where a player starts | Iron mines | No |
+
+**Soil** is not among them, as every parcel has some. It decides what farms and vegetable gardens give, and nothing else:
+
+| Soil | Gives | Found in |
+|------|-------|----------|
+| Poor | 40% less | Some 1 parcel in 4: thin, sour, wet or cold ground, as in the mountains |
+| Fair | As in the tables above | About half |
+| Rich | 40% more | Some 1 in 4: deep loam or silt that drains well, where summers are warm |
+
+It follows from the ground that world generation makes: depth, lime, drainage, texture and the warmth of summer. The map has a view of it, and
+so do the card of a parcel and that of a farm. On poor soil more people have to farm to feed a town, and grain is dearer. Settlers sent by a mayor like
+rich soil, though a resource that none of your towns has counts for as much. Towns in games saved before there was any difference have fair soil. The numbers are in
+`soil` in [`balance.rs`](../../crates/sim/src/town/balance.rs).
 
 **Docks** go on a shore of their own, not on a plot in the village: by the sea, a lake, or a river at least
 20 m wide that carries boats. A village has up to three such places, no more than 500 m from a street, and a path is

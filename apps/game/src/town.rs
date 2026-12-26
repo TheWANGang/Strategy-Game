@@ -24,7 +24,7 @@ use sim::town::routes::{Going, LEAST_DAYS, MOST_DAYS as MOST_KEPT, Route, RouteE
 use sim::town::yard::{LEAST_LAND, WORKSHOP_COST, WORKSHOP_PLACES, YARD_DAYS, Yard, YardKind};
 use sim::town::{
     ALEHOUSE_SEATS, BEDS, BEER_PER_GRAIN, BREAD_PER_GRAIN, Building, BuildingKind, CIDER_PER_FRUIT, CRAFTS_PER_LOT, Class, Command, CommandError, Education, Event, FIRST_PEOPLE, GRAIN_PER_MEAT, Good, Ground, Group, HUNT_FULL, Job, KEPT_DAYS, Kind,
-    LEARNING_DAYS, LEAVES_AFTER, Mood, Need, PLEASURE, PUPILS, PlotId, Resource, Resources, SCARCE, SEASON_DAYS, SEATS, Stage, Stock, TOWNHOUSE_BEDS, Town,
+    LEARNING_DAYS, LEAVES_AFTER, Mood, Need, PLEASURE, PUPILS, PlotId, Resource, Resources, Soil, SCARCE, SEASON_DAYS, SEATS, Stage, Stock, TOWNHOUSE_BEDS, Town,
 };
 
 mod ambitions;
@@ -145,8 +145,7 @@ impl Spot {
         };
         // Fish are no use without a place for a dock.
         let has = if self.has_shore() { self.has } else { self.has.without(Resource::Fish) };
-        let has = resource_names(has);
-        if has.is_empty() { lies.to_string() } else { format!("{lies} · {has}") }
+        format!("{lies} · {}", land_names(has))
     }
 
     fn details(&self) -> String {
@@ -1436,9 +1435,32 @@ fn founding_cost() -> String {
 }
 
 /// The names of resources, or nothing if there are none.
-pub fn resource_names(has: Resources) -> String {
+fn resource_names(has: Resources) -> String {
     let names = Resource::ALL.into_iter().filter(|r| has.has(*r)).map(resource_name);
     names.collect::<Vec<_>>().join(", ")
+}
+
+/// What there is to say about land: its soil, and its resources if it has any.
+pub fn land_names(has: Resources) -> String {
+    let (soil, names) = (soil_name(has.soil()), resource_names(has));
+    if names.is_empty() { soil.into() } else { format!("{soil}, {names}") }
+}
+
+fn soil_name(s: Soil) -> &'static str {
+    match s {
+        Soil::Poor => "poor soil",
+        Soil::Fair => "fair soil",
+        Soil::Rich => "rich soil",
+    }
+}
+
+/// What farms make of it.
+fn soil_gives(s: Soil) -> String {
+    match s.grows() / 10 {
+        100 => "the usual harvest".into(),
+        n if n < 100 => format!("{}% less grain", 100 - n),
+        n => format!("{}% more grain", n - 100),
+    }
 }
 
 fn resource_name(r: Resource) -> &'static str {
@@ -1731,7 +1753,7 @@ fn building_hint(k: BuildingKind) -> String {
                     let too = k.makes_too().map_or(String::new(), |(g, n)| format!(", and {n} {}", good_name(g).to_lowercase()));
                     format!("{too}. Only in parcels with warm summers")
                 }
-                BuildingKind::Farm => ". Twice that with tools, of which it wears out one a day".to_string(),
+                BuildingKind::Farm => ", less on poor soil and more on rich. Twice that with tools, of which it wears out one a day".to_string(),
                 BuildingKind::Quarry => ". Twice that with tools, of which it wears out one a day. Only in parcels with hills".to_string(),
                 BuildingKind::IronMine => ". Only in some parcels in the mountains".to_string(),
                 BuildingKind::CiderPress => format!(". {CIDER_PER_FRUIT} take a fruit"),
@@ -2779,7 +2801,7 @@ pub(crate) mod tests {
         for what in ["Settlers", "They go in 10 days."] {
             assert!(card.iter().any(|t| t.0 == what), "{what} in {card:?}");
         }
-        assert!(card.iter().any(|t| t.0.starts_with("Open land · iron")), "{card:?}");
+        assert!(card.iter().any(|t| t.0.starts_with("Open land · fair soil, iron")), "{card:?}");
 
         // A search of the player's own forgets the places found, so they are looked for again.
         p.tool = Some(Tool::Found);
@@ -3488,7 +3510,7 @@ pub(crate) mod tests {
     /// A world of three parcels beside each other, 1 km each: the first town's, free land with
     /// stone, and the sea, with a river from the second into it.
     fn a_survey() -> Survey {
-        Survey::plain([Resources::default().and(Resource::Fish), Resources::default().and(Resource::Stone)])
+        Survey::plain([Resources::default().and(Resource::Fish), Resources::default().and(Resource::Stone).on(Soil::Rich)])
     }
 
     /// The colour of a view at a place, as it is drawn.
@@ -3517,7 +3539,7 @@ pub(crate) mod tests {
             assert!(p.wants_survey() && p.take_view_opened() && !p.take_view_opened());
             p.set_survey(a_survey());
             assert!(!p.wants_survey() && shows(&mut desk, &mut p, "Resources") && shows(&mut desk, &mut p, "in none of your towns"));
-            for name in ["People", "Wants", "Waterways"] {
+            for name in ["Soil", "People", "Wants", "Waterways"] {
                 press(&mut p);
                 assert!(shows(&mut desk, &mut p, name), "{name} at {size:?}");
                 assert!(!p.take_view_opened(), "it is far off already");
@@ -3542,6 +3564,10 @@ pub(crate) mod tests {
         assert_ne!(seen_at(&mut p, &desk, town), seen_at(&mut p, &desk, free));
 
         p.next_view();
+        assert_ne!(seen_at(&mut p, &desk, town), seen_at(&mut p, &desk, free), "one is richer");
+        assert_eq!(seen_at(&mut p, &desk, sea), egui::Color32::TRANSPARENT);
+
+        p.next_view();
         let few = seen_at(&mut p, &desk, town);
         assert_ne!(few, seen_at(&mut p, &desk, free));
         p.county.towns[0] = play_hopeful(100).county.towns.remove(0);
@@ -3558,9 +3584,9 @@ pub(crate) mod tests {
         let mut p = play_trading();
         let mut desk = Desk::new(1_600.0, 900.0);
         p.set_survey(a_survey());
-        p.next_view();
-        p.next_view();
-        p.next_view();
+        for _ in 0..4 {
+            p.next_view();
+        }
         let mut told = |p: &mut TownPlay| {
             desk.frame(p, Vec::new());
             desk.frame(p, Vec::new()).into_iter().map(|t| t.0).collect::<Vec<_>>()
@@ -4041,7 +4067,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(dir).expect("a place for them");
         const PC: [usize; 2] = [1600, 900];
         const PHONE: [usize; 2] = [390, 844];
-        const MOST_VIEWS: usize = 5;
+        const MOST_VIEWS: usize = 6;
         let shoot = |p: &mut TownPlay, name: &str, look: Look, size: [usize; 2]| {
             let mut look = look;
             crate::style::shot::shoot(&dir.join(format!("{name}.png")), size, look, |ctx, style| {
@@ -4310,8 +4336,13 @@ pub(crate) mod tests {
                 governed.open_page(Page::Hall);
                 shoot(&mut governed, "pc-governor", usual, PC);
                 p.look_at(over(30_000.0, 0.0, 300.0));
-                p.set_land(Some(Land { parcel: 7, has: Resources::default().and(Resource::Stone).and(Resource::Fish), climate: Climate::Boreal, town: None, beside: vec![0, 1] }));
+                p.set_land(Some(Land { parcel: 7, has: Resources::default().and(Resource::Stone).and(Resource::Fish).on(Soil::Rich), climate: Climate::Boreal, town: None, beside: vec![0, 1] }));
                 shoot(&mut p, "pc-land", usual, PC);
+                p.set_survey(a_survey());
+                for _ in 0..3 {
+                    p.next_view();
+                }
+                shoot(&mut p, "pc-soil", usual, PC);
             });
         });
     }
@@ -4339,6 +4370,7 @@ pub(crate) mod tests {
             assert!(card.contains(what), "{what} in {card}");
         }
         assert!(made > 0 && !card.contains("together"), "{card}");
+        assert!(card.contains("Fair soil\nthe usual harvest\n"), "{card}");
 
         assert!(read_card(&mut p, DVec2::new(160.0, 100.0)).contains("Wood made"), "an orchard's second good");
         assert!(read_card(&mut p, DVec2::new(80.0, 0.0)).contains("How good the place is\n100%"));
@@ -4354,7 +4386,9 @@ pub(crate) mod tests {
         read_card(&mut p, farm);
         p.put_tool_away();
         assert_eq!(p.picked, None);
-        read_card(&mut p, farm);
+        p.county.towns[0] = p.county.towns[0].clone().with_resources(Resources::default().on(Soil::Poor));
+        p.put_tool_away();
+        assert!(read_card(&mut p, farm).contains("Poor soil\n40% less grain\n"));
         p.order(Command::Demolish { plot: PlotId(7) });
         let left = desk.frame(&mut p, Vec::new());
         assert!(!left.iter().any(|t| t.0 == "In Ashby"), "{left:?}");
@@ -4573,9 +4607,9 @@ pub(crate) mod tests {
             by_stream: false,
         };
         let mut spot = Spot { place, has: Resources::default().and(Resource::Fish), wooded: 0.9 };
-        assert_eq!(spot.name(), "In the woods", "with nowhere for a dock, the fish are out of reach");
+        assert_eq!(spot.name(), "In the woods · fair soil", "with nowhere for a dock, the fish are out of reach");
         spot.place.plan.docks.push((Vec::new(), Vec::new()));
-        assert_eq!(spot.name(), "In the woods · fish");
+        assert_eq!(spot.name(), "In the woods · fair soil, fish");
         p.add_spot(spot);
         assert_eq!(p.next_parcel().map(|n| n.1.0), Some(6), "there may be more in it");
         p.parcel_done();

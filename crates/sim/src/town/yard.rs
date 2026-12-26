@@ -255,7 +255,8 @@ impl Town {
             return 0;
         }
         let all = match kind {
-            YardKind::Garden | YardKind::FruitTrees => self.in_season(all),
+            YardKind::Garden => self.in_season(self.soil().of(all)),
+            YardKind::FruitTrees => self.in_season(all),
             _ => all,
         };
         match self.beds() {

@@ -1,5 +1,5 @@
 //! Views of the map: one thing at a time laid over the world and over the map in the corner. What
-//! each parcel has, where people live, what towns want, and which water a boat could use.
+//! each parcel has, how good its soil is, where people live, what towns want, and which water a boat could use.
 //!
 //! Nothing here is the renderer's: a view is one texture, of a colour for each parcel, drawn over
 //! its picture while the camera is far off, and only when the player has asked for it.
@@ -19,6 +19,7 @@ use crate::world::World;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MapView {
     Resources,
+    Soil,
     People,
     Wants,
     Waterways,
@@ -26,11 +27,12 @@ pub(super) enum MapView {
 }
 
 impl MapView {
-    pub(super) const ALL: [Self; 5] = [Self::Resources, Self::People, Self::Wants, Self::Waterways, Self::Borders];
+    pub(super) const ALL: [Self; 6] = [Self::Resources, Self::Soil, Self::People, Self::Wants, Self::Waterways, Self::Borders];
 
     fn looks(self) -> (&'static str, Icon, &'static str) {
         match self {
             Self::Resources => ("Resources", Icon::Pick, "What the land has, to choose where to settle"),
+            Self::Soil => ("Soil", Icon::Grain, "How well grain grows"),
             Self::People => ("People", Icon::Community, "How many live where"),
             Self::Wants => ("Wants", Icon::Connection, "What towns ask for or run out of"),
             Self::Waterways => ("Waterways", Icon::Boat, "Water that a boat could use"),
@@ -52,6 +54,14 @@ const RAPIDS: Color32 = Color32::from_rgb(232, 232, 240);
 /// A town with so many people or more has the next colour.
 const CROWDS: [u32; 4] = [20, 40, 80, 160];
 
+const fn soil_colour(s: Soil) -> Color32 {
+    match s {
+        Soil::Poor => RAMP[0],
+        Soil::Fair => RAMP[2],
+        Soil::Rich => RAMP[4],
+    }
+}
+
 /// Points of the texture along a cell, and the most along the world.
 const POINTS: usize = 4;
 const MOST_POINTS: usize = 2048;
@@ -60,6 +70,8 @@ const STEP: f32 = 24.0;
 /// The side of a button, and how far apart they are.
 const BUTTON: f32 = 36.0;
 const NEXT_BUTTON: f32 = 42.0;
+/// How many stand above each other beside the map, below the cards that are over it.
+const A_COLUMN: usize = 3;
 /// How wide the cards over the map are at most.
 const CARD: f32 = 360.0;
 /// Goods listed on the card of the wants.
@@ -242,6 +254,7 @@ impl TownPlay {
                 None => Color32::TRANSPARENT,
             },
             _ if l.is_water => Color32::TRANSPARENT,
+            (MapView::Soil, _) => over(soil_colour(l.has.soil()), OVER),
             (MapView::Resources, None) => {
                 let count = Resource::ALL.into_iter().filter(|r| l.has.has(*r)).count();
                 over(RAMP[count.min(RAMP.len() - 1)], OVER)
@@ -261,7 +274,7 @@ impl TownPlay {
             match view {
                 MapView::People => all[p] = over(RAMP[crowd(t.population())], 190),
                 MapView::Wants => all[p] = over(wanting(&self.wants(k)), 190),
-                MapView::Resources | MapView::Waterways | MapView::Borders => {}
+                MapView::Resources | MapView::Soil | MapView::Waterways | MapView::Borders => {}
             }
         }
         all
@@ -316,7 +329,7 @@ impl TownPlay {
                     self.town_marks(painter, pen, view, k, to_screen(self.villages[k].hearth) + vec2(0.0, 31.0 * pen.k));
                 }
             }
-            MapView::Borders => {}
+            MapView::Soil | MapView::Borders => {}
             MapView::Waterways => {
                 for r in &survey.rivers {
                     let line: Vec<Pos2> = r.line.iter().map(|p| to_screen(*p)).collect();
@@ -417,17 +430,18 @@ impl TownPlay {
         if phone && (self.settings || self.cards_wait() || self.open) {
             return;
         }
-        let along = (NEXT_BUTTON * (self.there_are().len() - 1) as f32 + BUTTON) * k;
+        let side = |n: usize| NEXT_BUTTON * (n - 1) as f32 + BUTTON;
+        let columns = self.there_are().len().div_ceil(A_COLUMN);
         let (corner, at, size) = if phone {
-            (Align2::LEFT_TOP, screen.left_top() + vec2(26.0, 88.0) * k, vec2(along, BUTTON * k))
+            (Align2::LEFT_TOP, screen.left_top() + vec2(26.0, 88.0) * k, vec2(side(self.there_are().len()), BUTTON) * k)
         } else {
-            (Align2::RIGHT_BOTTOM, screen.right_bottom() - vec2(2.0 * EDGE + MAP - 6.0, EDGE) * k, vec2(BUTTON * k, along))
+            (Align2::RIGHT_BOTTOM, screen.right_bottom() - vec2(2.0 * EDGE + MAP - 6.0, EDGE) * k, vec2(side(columns), side(A_COLUMN)) * k)
         };
         let mut picked = None;
         fixed(ctx, "map views", corner, at, size, |ui, rect| {
             for (n, view) in self.there_are().iter().copied().enumerate() {
-                let off = NEXT_BUTTON * n as f32 * k;
-                let at = Rect::from_min_size(rect.min + if phone { vec2(off, 0.0) } else { vec2(0.0, off) }, Vec2::splat(BUTTON * k));
+                let (x, y) = if phone { (n, 0) } else { (n / A_COLUMN, n % A_COLUMN) };
+                let at = Rect::from_min_size(rect.min + vec2(x as f32, y as f32) * NEXT_BUTTON * k, Vec2::splat(BUTTON * k));
                 let (name, icon, hint) = view.looks();
                 let on = self.views.shows == Some(view);
                 let response = ui.interact(at, ui.scope_id().with(name), Sense::click()).on_hover_text(format!("{name}: {hint} (M for the next)"));
@@ -445,7 +459,7 @@ impl TownPlay {
         let Some(view) = self.views.shows else { return };
         // Clear of the buttons, or of the card that is over the map now.
         let beside_card = self.tool.is_some() || self.picked.is_some() || self.over_land().is_some();
-        let left = if beside_card { 2.0 * EDGE + CARD } else { 2.0 * EDGE + MAP + NEXT_BUTTON };
+        let left = if beside_card { 2.0 * EDGE + CARD } else { 2.0 * EDGE + MAP + NEXT_BUTTON * columns as f32 };
         let (corner, gap) = if phone { (Align2::LEFT_TOP, vec2(26.0, 88.0 + NEXT_BUTTON)) } else { (Align2::RIGHT_BOTTOM, vec2(-left, -EDGE)) };
         let mut only = self.views.only;
         // A size of its own for each, or one would open as high as the last.
@@ -454,6 +468,12 @@ impl TownPlay {
             pen.space(ui, 6.0);
             match view {
                 MapView::Resources => self.resources_told(ui, pen, &mut only),
+                MapView::Soil => {
+                    for soil in Soil::ALL {
+                        swatch(ui, pen, soil_colour(soil), &format!("{}: {}", capital(soil_name(soil)), soil_gives(soil)));
+                    }
+                    pen.words(ui, "For farms and vegetable gardens. Nothing else goes by the soil", Face::Italic, 16.0, pen.p.dim);
+                }
                 MapView::People => {
                     let mut from = 0;
                     for (n, colour) in RAMP.into_iter().enumerate() {
