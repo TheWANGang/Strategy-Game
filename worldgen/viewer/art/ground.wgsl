@@ -825,6 +825,30 @@ fn cart_road_look(d: f32, inside: f32, xz: vec2<f32>, px: f32) -> Worked {
     return o;
 }
 
+// A great road: pale stone, squared and laid in courses, with a line of grey ones down its middle and
+// grey kerbs along its edges. The wheels have worn it smooth, and left no ruts. Named as for a cart road.
+// From far off it is a white line, where a cart road is a yellow one.
+fn great_road_look(d: f32, inside: f32, xz: vec2<f32>, px: f32) -> Worked {
+    let near = 1.0 - smoothstep(0.2, 0.45, px);
+    var o = Worked(MAT_PLASTER, 0.4 - 0.7 * near + (vnoise(xz / 5.1, 186u) - 0.5) * 0.6, vec2<f32>(0.0));
+    if near <= 0.0 {
+        return o;
+    }
+    let row = floor(xz.y / 0.8);
+    let along = xz.x / 1.25 + hash2(vec2<i32>(i32(row), 0), 187u);
+    let own = hash2(vec2<i32>(i32(floor(along)), i32(row)), 188u);
+    let joint = min(min(fract(along), 1.0 - fract(along)) * 1.25, min(fract(xz.y / 0.8), 1.0 - fract(xz.y / 0.8)) * 0.8);
+    o.tone += (own - 0.5) * 1.1 * near;
+    if joint < 0.09 && px < 0.2 {
+        o.tone -= 0.9;
+    }
+    let edge = max(0.7, px);
+    if inside < edge || d < edge * 0.4 {
+        o = Worked(MAT_ROCK, 0.7 + (own - 0.5) * 0.6, vec2<f32>(0.0));
+    }
+    return o;
+}
+
 // Fieldstones trodden into the earth, each the shape it was found, no rows. Mostly it is still
 // the earth one sees: stones lie in patches, sunk and lost where most feet go, and the whole
 // stays within a shade or so, so that people and things stand out from it.
@@ -1083,6 +1107,7 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
     let span = vec2<u32>(deco_town(t, 1u).xy);
     let groups = span.y - span.x;
     let cart_road = deco_town(t, 1u).w > 0.5;
+    let great_road = deco_town(t, 1u).w > 1.5;
     var cart_d = 1e4; // from its middle, whichever step of it is nearest
     for (var gi = 0u; gi < groups * 2u; gi++) {
         let grp = span.x + gi % groups;
@@ -1236,9 +1261,14 @@ fn ground_finish(g: GroundSite, look_in: GroundLook, n: vec3<f32>, on_canopy: bo
             }
         }
     }
-    let kerb = max(CART_ROAD_HALF_M, art_px_m) - cart_d - fray * 0.35 - wander * 0.12;
+    let kerb = max(select(CART_ROAD_HALF_M, GREAT_ROAD_HALF_M, great_road), art_px_m) - cart_d - fray * 0.35 - wander * 0.12;
     if kerb > 0.0 && !paved {
-        let r = cart_road_look(cart_d, kerb, xz, art_px_m);
+        var r: Worked;
+        if great_road {
+            r = great_road_look(cart_d, kerb, xz, art_px_m);
+        } else {
+            r = cart_road_look(cart_d, kerb, xz, art_px_m);
+        }
         mat = r.mat;
         deco_tone = r.tone;
         tilt = r.tilt;

@@ -590,7 +590,9 @@ heavy one (15%, and more goods), which counts 6% against the player there. A wor
 | A cathedral, out of a finished church | 900 wood, 600 stone, 1,200 days of work, 500 coins | Room for 200 more. It counts 3% in every town |
 
 A granary or a cathedral counts 3% more in its own town. With a fair share from everybody a granary took a scripted player six turns, right after the crown, and
-a cathedral about as long some twenty turns later. The granary and the cathedral are not to be seen in the world yet. The numbers are in `works` in
+a cathedral about as long some twenty turns later. All three are seen in the world, and rise
+there as the work goes on: the granary on the market green, where some stalls make way for it, the cathedral around its church and then in its place, and the
+great road in pale paving, a stretch at a time. The numbers are in `works` in
 [`balance.rs`](../../crates/sim/src/town/balance.rs).
 
 ### Regions

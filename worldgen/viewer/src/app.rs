@@ -1281,6 +1281,7 @@ impl ViewerApp {
         }
         if let Some(town) = &self.town {
             self.cdlod.set_cart_roads(&town.cart_roads());
+            self.cdlod.set_great_roads(&town.great_roads());
         }
         self.cdlod.people_s = self
             .town

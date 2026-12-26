@@ -254,7 +254,8 @@ impl County {
 
     /// The roads from the capital to a town that are not great ones yet, by their numbers. None if
     /// it cannot be reached by road.
-    fn to_be_made(&self, town: usize) -> Option<Vec<usize>> {
+    #[must_use]
+    pub fn to_be_made(&self, town: usize) -> Option<Vec<usize>> {
         let by_land = quickest_by(&self.roads, self.seat(), town, |r, _| {
             r.kind != RoadKind::Lane
         });
