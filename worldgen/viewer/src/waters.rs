@@ -77,7 +77,8 @@ impl Waters {
         out
     }
 
-    /// Lakes and seas: a place to a cell.
+    /// Lakes and seas: a place to a cell. Boats pass only by cells with water on all sides: in
+    /// narrows of one cell or two the ground is as often drawn as a sandbank.
     fn add_open(&mut self, world: &World) {
         let t = &world.terrain;
         let (w, h) = (t.width as i64, t.height as i64);
@@ -90,13 +91,15 @@ impl Waters {
             own[i] = Some(self.put(at, far, true));
         }
         let there = |x: i64, y: i64| if x >= 0 && y >= 0 && x < w && y < h { own[(y * w + x) as usize] } else { None };
+        let is_wide = |x: i64, y: i64| (-1..=1).all(|dy| (-1..=1).all(|dx| there(x + dx, y + dy).is_some()));
         for y in 0..h {
             for x in 0..w {
                 let Some(a) = there(x, y) else { continue };
+                let wide = is_wide(x, y);
                 for (dx, dy) in [(1, 0), (1, 1), (0, 1), (-1, 1)] {
                     // Not across a corner of the land.
                     let is_clear = dx * dy == 0 || there(x + dx, y).is_some() && there(x, y + dy).is_some();
-                    if let Some(b) = there(x + dx, y + dy).filter(|_| is_clear) {
+                    if let Some(b) = there(x + dx, y + dy).filter(|_| is_clear && (wide || is_wide(x + dx, y + dy))) {
                         self.link(a, b);
                     }
                 }
@@ -461,6 +464,28 @@ mod course_tests {
             assert!(p.distance(DVec2::new(800.0, 40.0)) > 220.0, "ashore at {p}");
         }
         assert!(course.iter().filter(|p| p.x > 1_650.0).all(|p| p.y.abs() < 40.0), "up the river");
+    }
+
+    #[test]
+    fn boats_do_not_pass_through_narrows() {
+        let mut n = 0;
+        for (preset, seed) in [("continents", 42), ("archipelago", 7)] {
+            let scale = crate::cdlod::config::ScaleConfig::default();
+            let world = crate::world::generate(preset, seed, 6, 1, &crate::world::Shape::default()).unwrap();
+            let w = Waters::new(&world, scale.cell_m, &[], &[]);
+            let is_wide = |p: DVec2| {
+                let c = (p / scale.cell_m).floor();
+                (-1..=1).all(|y| (-1..=1).all(|x| world.terrain.index(c.x as i64 + x, c.y as i64 + y).is_some_and(|i| !world.terrain.is_land(i))))
+            };
+            for (i, links) in w.links.iter().enumerate() {
+                for j in links {
+                    let [a, b] = [i, *j as usize].map(|k| w.places[k].at);
+                    assert!(is_wide(a) || is_wide(b), "{preset} {seed}: from {a} to {b}");
+                    n += 1;
+                }
+            }
+        }
+        assert!(n > 10_000);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Boats that carry goods between the docks of two villages. Where each is, and what it has aboard,
 //! is up to the rules (`sim::town::lanes`): here it is only drawn. A boat goes by the days of the
 //! game and not by the clock, so it is the same in real time and in turns: it stands still when
-//! the days do. It has the hull and sail of the fishing boats (boats.rs), but larger.
+//! the days do. It has the hull and sail of the fishing boats (boats.rs).
 
 use std::f64::consts::PI;
 use std::rc::Rc;
@@ -15,22 +15,24 @@ use super::river_level::GroundHeights;
 use super::ships::ShipInst;
 use crate::waters::{Waters, dotted};
 
-/// Drawn size over true size: half as large again as a boat that fishes.
-const SIZE: f64 = 3.0;
+/// Drawn size over true size: that of the boats that fish. These are the small ones to begin with.
+const SIZE: f64 = 2.0;
 /// They sail no slower and no faster than this (m/s, as drawn), and else cross in `CROSSING_S`.
 const SPEED: [f64; 2] = [6.0, 24.0];
 const CROSSING_S: f64 = 120.0;
 /// From the middle of a landing stage to that of a boat beside it, and from its head to that of a
 /// boat lying across it (m).
-const BESIDE_M: f64 = 8.5;
-const ACROSS_M: f64 = 6.5;
+const BESIDE_M: f64 = 6.5;
+const ACROSS_M: f64 = 5.0;
+/// Or further off its head, where the beach goes further out than the stage (m).
+const OFF_BEACH_M: [f64; 6] = [0.0, 12.0, 24.0, 36.0, 48.0, 60.0];
 /// How far from the middle of the stage it may lie, as the stage goes (m).
 const SLID_M: [f64; 3] = [2.0, 8.0, 14.0];
 /// It comes in and goes out by one bend, as gentle as there is room for (its radius, m), at this
 /// pace (m/s), which is to or from a place on its way about so far off (m).
-const BENDS_M: [f64; 6] = [70.0, 52.0, 40.0, 30.0, 23.0, 17.0];
+const BENDS_M: [f64; 7] = [70.0, 52.0, 40.0, 30.0, 23.0, 17.0, 12.0];
 const BEND_SPEED: f64 = 4.5;
-const BY_M: [f64; 4] = [220.0, 300.0, 150.0, 90.0];
+const BY_M: [f64; 5] = [220.0, 300.0, 150.0, 90.0, 60.0];
 /// To get to the pace of the bend or stop from it, and to that of the open water or back (s).
 const EASE_S: [f64; 2] = [6.0, 12.0];
 /// Boats that sail together set out one after the other, by this part of a day.
@@ -44,8 +46,8 @@ const GIVES_WAY_M: f64 = 25.0;
 /// It casts off when its sail is half up (s).
 const CAST_OFF_S: f64 = HOIST_S * 0.5;
 /// To the bank of a river (m), and half its length, over which it turns (m).
-const ROOM_M: f64 = 7.0;
-const HALF_M: f64 = 12.0;
+const ROOM_M: f64 = 5.0;
+const HALF_M: f64 = 8.0;
 /// It has all of its wake this far from the dock (m).
 const WAKE_AFTER_M: f64 = 120.0;
 /// They keep this far to starboard (m), so that two can pass, but for this much of the way at
@@ -142,6 +144,11 @@ pub struct Berth {
 }
 
 impl Berth {
+    /// The water off the head of a stage.
+    pub fn head((at, yaw, long): (DVec2, f64, f64)) -> DVec2 {
+        at + DVec2::from_angle(yaw) * (long * 0.5 + ACROSS_M)
+    }
+
     /// By a stage (its middle, which way it goes, and how long it is): beside it or across its head.
     /// `lane`: from there. `floats` says where a boat floats, with so much room to the bank.
     pub fn by((at, yaw, long): (DVec2, f64, f64), lane: &[DVec2], floats: impl Fn(DVec2, f64) -> bool) -> Option<Self> {
@@ -149,12 +156,12 @@ impl Berth {
             return None;
         }
         let along = DVec2::from_angle(yaw);
-        let beside = [along.perp(), -along.perp()].into_iter().flat_map(|off| SLID_M.map(|m| (at + off * BESIDE_M + along * m, along, off)));
-        let across = (at + along * (long * 0.5 + ACROSS_M), along.perp(), along);
-        let all = beside.chain([across]).flat_map(|(p, ahead, off)| [(p, ahead, off), (p, -ahead, off)]);
-        let laid = all.filter_map(|(at, ahead, off)| Some(Self { at, ahead, off, out: Out::best(at, ahead, lane, &floats)?, back: Out::best(at, -ahead, lane, &floats)? }));
-        // The gentlest, and to turn a little each time is better than to turn right round once.
-        laid.min_by_key(|b| (b.out.aground + b.back.aground, -(b.out.r.min(b.back.r)) as i64, b.out.bend.max(b.back.bend) as i64))
+        let beside = [along.perp(), -along.perp()].into_iter().flat_map(|off| SLID_M.map(|m| (at + off * BESIDE_M + along * m, along, off, 0.0)));
+        let across = OFF_BEACH_M.map(|m| (at + along * (long * 0.5 + ACROSS_M + m), along.perp(), along, m));
+        let all = beside.chain(across).flat_map(|(p, ahead, off, m)| [(p, ahead, off, m), (p, -ahead, off, m)]);
+        let laid = all.filter_map(|(at, ahead, off, m)| Some((m, Self { at, ahead, off, out: Out::best(at, ahead, lane, &floats)?, back: Out::best(at, -ahead, lane, &floats)? })));
+        // Afloat, by the stage if it can be, the gentlest, and to turn a little each time is better than to turn right round once.
+        laid.min_by_key(|(m, b)| (b.out.aground + b.back.aground, *m as i64, -(b.out.r.min(b.back.r)) as i64, b.out.bend.max(b.back.bend) as i64)).map(|l| l.1)
     }
 }
 
