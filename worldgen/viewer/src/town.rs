@@ -45,6 +45,7 @@ mod towns;
 mod turns;
 mod views;
 mod voyages;
+mod watch;
 mod workplace;
 mod wishes;
 mod works;
@@ -412,6 +413,7 @@ pub struct TownPlay {
     /// Everybody's ambitions, once they are dealt.
     table: Option<ambitions::Table>,
     turns: Turns,
+    watch: watch::Watch,
     heard: loyalty::Heard,
     court: crown::Court,
     /// What the player's towns are together, as last told.
@@ -476,6 +478,7 @@ impl TownPlay {
             views: views::Views::default(),
             table: None,
             turns: Turns::default(),
+            watch: watch::Watch::default(),
             heard: loyalty::Heard::default(),
             court: crown::Court::default(),
             rank: Rank::default(),
@@ -927,7 +930,7 @@ impl TownPlay {
             }
             self.note_rank();
             self.judge_ambitions();
-            if self.turn_is_over() || self.cards_wait() {
+            if self.turn_is_over() || self.evening() || self.cards_wait() {
                 self.owed = 0.0;
                 break;
             }
@@ -1947,7 +1950,7 @@ pub(crate) mod tests {
     }
 
     /// In real time.
-    fn play() -> TownPlay {
+    pub(super) fn play() -> TownPlay {
         let mut p = TownPlay::new(1, villages().0, Resources::default(), |_| 1.0);
         p.set_tempo(Tempo::RealTime);
         p
@@ -2017,13 +2020,13 @@ pub(crate) mod tests {
     /// By turns, at the usual speed.
     fn play_by_turns() -> (TownPlay, Desk) {
         let mut desk = Desk::new(1_600.0, 900.0);
-        desk.look.tempo = Tempo::default();
+        desk.look.tempo = Tempo::STANDARD;
         let mut p = play();
         desk.frame(&mut p, Vec::new());
         (p, desk)
     }
 
-    fn wait(p: &mut TownPlay, seconds: u32) {
+    pub(super) fn wait(p: &mut TownPlay, seconds: u32) {
         (0..seconds * 10).for_each(|_| p.advance(0.1));
     }
 
@@ -2096,7 +2099,7 @@ pub(crate) mod tests {
         // On a phone the buttons are on another clock.
         let (mut p, _) = play_by_turns();
         let mut phone = Desk::new(390.0, 844.0);
-        phone.look.tempo = Tempo::default();
+        phone.look.tempo = Tempo::STANDARD;
         phone.click(&mut p, "Next turn", 0.0);
         phone.click(&mut p, "1×", 0.0);
         assert_eq!((p.is_running(), p.speed), (true, 1));
@@ -2125,7 +2128,7 @@ pub(crate) mod tests {
         assert!(p.paused);
         p.go_on(2);
         wait(&mut p, 50);
-        assert!(p.today() > 140, "{}", p.today());
+        assert!(p.today() > 100, "{}", p.today());
     }
 
     #[test]
@@ -2237,7 +2240,7 @@ pub(crate) mod tests {
     }
 
     /// The interface in a window of its own.
-    struct Desk {
+    pub(super) struct Desk {
         ctx: egui::Context,
         style: Style,
         look: Look,
@@ -2246,13 +2249,13 @@ pub(crate) mod tests {
     }
 
     impl Desk {
-        fn new(width: f32, height: f32) -> Self {
+        pub(in crate::town) fn new(width: f32, height: f32) -> Self {
             let (ctx, look) = (egui::Context::default(), Look { tempo: Tempo::RealTime, ..Look::default() });
             Self { style: Style::new(&ctx, look), ctx, look, asks: ledger::Asks::default(), size: egui::vec2(width, height) }
         }
 
         /// One frame: the lines of text there are, and where.
-        fn frame(&mut self, p: &mut TownPlay, events: Vec<egui::Event>) -> Vec<(String, egui::Pos2)> {
+        pub(in crate::town) fn frame(&mut self, p: &mut TownPlay, events: Vec<egui::Event>) -> Vec<(String, egui::Pos2)> {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, self.size);
             let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
             words(self.ctx.run_ui(input, |ui| self.asks = p.show(ui.ctx(), &self.style, &mut self.look)))
@@ -4082,7 +4085,7 @@ pub(crate) mod tests {
             });
             s.spawn(move || {
                 let mut p = play_on(3 * SEASON_DAYS - 13, 60);
-                p.set_tempo(Tempo::default());
+                p.set_tempo(Tempo::STANDARD);
                 p.go_on(0);
                 (0..200).for_each(|_| p.advance(0.5));
                 shoot(&mut p, "pc-winter-report", usual, PC);

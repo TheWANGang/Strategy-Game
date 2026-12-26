@@ -29,7 +29,7 @@ A **pop** is one person in the simulated population.
 - Players set decrees such as "build 10 more houses" or "expand wood production", rather than
   doing these things by hand.
 - The existing parcel system suits this: it already lets towns grow organically.
-- It runs in **real time, with pause** and three speeds. One step is a day.
+- It runs in **real time, with pause** and three speeds. One step is a day. [ADR 0046](0046-slow-real-time.md) says how slow.
 - For now villagers follow decrees perfectly. Later there should be a system for
   **disobedience**.
 

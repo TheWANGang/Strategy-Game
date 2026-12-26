@@ -361,6 +361,7 @@ impl ViewerApp {
     /// Goes on with the demo from its first village, once there is a neighbour next door.
     fn play_town(&mut self, ctx: &egui::Context, mut town: TownPlay) {
         let Some(world) = &self.world else { return };
+        town.begin();
         let cell_m = ScaleConfig::default().cell_m;
         let trees = |at| crate::town::trees_round(&world.terrain, cell_m, at);
         let climate_of = |p: Option<u32>| p.map_or_else(Climate::default, |p| Climate::of_parcel(world, p));

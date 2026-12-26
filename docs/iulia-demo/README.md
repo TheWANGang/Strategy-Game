@@ -40,11 +40,17 @@ You can play for secret ambitions: press the cards by the clock, and keep two of
 a bell rings whenever anybody fulfils one. Six of the twelve cannot be fulfilled yet,
 and say so, so the game does not ask you to. The full larder, The old village, The lettered town, The long line, The full market and The quiet hand can.
 
-The game is played in turns of a season. Nothing moves until you press **Next turn**; then the days go by at the
+The game is played in slow real time: a day takes 10 seconds, a season two minutes, and nothing asks you to hurry. You can pause
+whenever you like, and give orders meanwhile, or let time go 3 or 10 times as fast.
+
+- **Each season leaves a report** on what changed and what needs you. It waits by the clock until you click it or the date.
+- **When something new goes wrong,** or gets so bad that people will leave, time slows down to 1×.
+- **You can step away.** If you touch nothing for two minutes, the world goes on while all is well. As soon as something goes wrong it stops and
+  waits. When you are back, a report says what you missed. In a window or tab that is hidden the world stands still.
+
+Or play by turns, under Settings. Then nothing moves until you press **Next turn**; the days go by at the
 speed you choose while you go on giving orders, until they are over or you press **End turn**, which lets the rest go by in a
-moment. A short report says what changed and what needs you. Under Settings a turn can be anything from 4 days (Marathon) to a
-year (Fastest), or you can play in real time, with a day every
-10 seconds at 1×.
+moment. A turn can be anything from 4 days to a year, and ends with the same report.
 
 It starts with one village: 8 peasants, 2 houses and some supplies. Later you can found
 more in the parcels around it. A neighbour of 48 people lives next door from the start. It is not yours, but
@@ -52,9 +58,9 @@ its merchant is already in your village.
 
 | Control | Does |
 |---------|------|
-| Enter | Start the next turn, or end this one |
+| Enter | By turns: start the next turn, or end this one |
 | Space | Pause and go on |
-| 1 / 2 / 3 / 4 | Speed: 1×, 2×, 3×, 5× (in real time 1×, 3×, 10×) |
+| 1 / 2 / 3 | Speed: 1×, 3×, 10× (by turns 1×, 2×, 3×, 5×, with 4 too) |
 | A tab on the left | Open its window, or close it. Drag a window to move it |
 | B, or the arrow on the drawer | Fold the buildings away, or out |
 | V, or one of your towns' banners at the top | Go to the next town, or to that one |
@@ -290,7 +296,8 @@ The numbers are first guesses, in `season` in [`balance.rs`](../../crates/sim/sr
 
 ### How long a game takes
 
-A Standard game is meant to fit in an evening: about 75 turns at two minutes each. A player who opens sensibly, hands everything over
+A game is meant to fit in an evening: about 900 days, which take two and a half hours in real time at 1×. By turns of a season that is
+75 turns at two minutes each. A turn here is a season of 12 days. A player who opens sensibly, hands everything over
 and refuses nothing gets this far, on land with room for all of it:
 
 | Stage | Turn |
@@ -556,7 +563,7 @@ Borders work differently before and after:
 A toll counts 4% against the player in villages that have left, and a closed border 12%. Both kinds of border are drawn on the ground from far off, and there is a view
 of the map for them, as woods hide the lines.
 
-**The council** sits once a turn, and no more often than every 12 days. Governors and mayors bring what follows from how things are, up to two matters at a time, and the
+**The council** sits once a turn, or once a season in real time, and no more often than every 12 days. Governors and mayors bring what follows from how things are, up to two matters at a time, and the
 same not again for 120 days, though a governor asks again after 72. There are two turns, and no fewer than 24 days, to answer. What nobody answers counts 3% against the player in the towns concerned.
 
 | Matter | When | Answers |
@@ -844,7 +851,7 @@ one for each person, dressed for their job and mostly at it. They stand still wh
 
 ## For developers
 
-- **Balance:** the numbers of the rules are in [`balance.rs`](../../crates/sim/src/town/balance.rs), those of turns at the top of [`turns.rs`](../../worldgen/viewer/src/town/turns.rs).
+- **Balance:** the numbers of the rules are in [`balance.rs`](../../crates/sim/src/town/balance.rs), those of real time at the top of [`watch.rs`](../../worldgen/viewer/src/town/watch.rs), and those of turns at the top of [`turns.rs`](../../worldgen/viewer/src/town/turns.rs).
 - **Rules:** [`crates/sim/src/town`](../../crates/sim/src/town/mod.rs), pure and deterministic, one
   step a day. The balance numbers are the constants at the top of `mod.rs` and the tables in
   `components.rs`. Wood costs, distances and days are first guesses.

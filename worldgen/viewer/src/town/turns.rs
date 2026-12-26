@@ -1,4 +1,5 @@
-//! Play by turns. The world stands still until the player starts the turn; its days then go by at
+//! Play by turns, for those who choose it under Settings; else days go by in real time
+//! (`watch.rs`). The world stands still until the player starts the turn; its days then go by at
 //! the speed they choose, while they go on giving orders, until they end it or the days are over.
 //! Then there is a report, and the next one. Every number of the pace is at the top of this file.
 
@@ -26,7 +27,6 @@ pub const GAME_SPEEDS: [Speed; 5] = [
     Speed { name: "Quick", days: 2 * SEASON_DAYS },
     Speed { name: "Fastest", days: 4 * SEASON_DAYS },
 ];
-const STANDARD: usize = 2;
 /// How fast the days of a turn can go by, and how much faster people on screen go at each.
 pub const TURN_SPEEDS: [f32; 4] = [1.0, 2.0, 3.0, 5.0];
 pub const TURN_PACES: [f32; 4] = [1.0, 1.5, 2.0, 3.0];
@@ -39,22 +39,23 @@ const MOST_NEEDS: usize = 6;
 const WIDE: f32 = 400.0;
 
 /// How time passes, as chosen under Settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tempo {
+    /// Days go by on their own.
+    #[default]
+    RealTime,
     /// By turns, at one of `GAME_SPEEDS`.
     Turns(usize),
-    RealTime,
 }
 
-impl Default for Tempo {
-    fn default() -> Self {
-        Self::Turns(STANDARD)
-    }
-}
 
 impl Tempo {
+    /// What a game by turns is like as a rule.
+    #[cfg(test)]
+    pub const STANDARD: Self = Self::Turns(2);
+
     pub fn all() -> impl Iterator<Item = Self> {
-        (0..GAME_SPEEDS.len()).map(Self::Turns).chain([Self::RealTime])
+        std::iter::once(Self::RealTime).chain((0..GAME_SPEEDS.len()).map(Self::Turns))
     }
 
     fn speed(self) -> Option<&'static Speed> {
@@ -74,7 +75,7 @@ impl Tempo {
     }
 
     pub fn says(self) -> String {
-        self.speed().map_or_else(|| self.name().into(), |s| format!("{}: {} days a turn", s.name, s.days))
+        self.speed().map_or_else(|| self.name().into(), |s| format!("By turns, {} days each", s.days))
     }
 }
 
@@ -87,7 +88,7 @@ pub(super) struct Turns {
     pub(super) ended: u32,
     report: Option<Report>,
     /// The report is on the screen.
-    open: bool,
+    pub(super) open: bool,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -102,14 +103,23 @@ pub(super) struct Playing {
 
 /// The player's towns and treasury at one time.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-struct Standing {
+pub(super) struct Standing {
     /// By number: how many live there, and how happy they are in percent.
     towns: Vec<(usize, u32, u16)>,
     treasury: u32,
 }
 
+/// What a report is on.
+pub(super) enum Kind {
+    /// By its number.
+    Turn(u32),
+    Season,
+    /// The player was away. What the world waited for them with, if it did.
+    Away(Option<String>),
+}
+
 struct Report {
-    turn: u32,
+    kind: Kind,
     from: u64,
     to: u64,
     was: Standing,
@@ -221,14 +231,19 @@ impl TownPlay {
             return;
         }
         self.turns.ended += 1;
-        let needs = self.needs();
-        self.turns.report = Some(Report { turn: self.turns.ended, from: turn.from, to, was: turn.was, is: self.standing(), needs });
+        self.report(Kind::Turn(self.turns.ended), turn.from, turn.was);
         self.turns.open = true;
         // On a phone the ledger would lie over the report.
         self.open = false;
     }
 
-    fn standing(&self) -> Standing {
+    /// Draws up a report on the days since `from`, when things stood as they `was`.
+    pub(super) fn report(&mut self, kind: Kind, from: u64, was: Standing) {
+        let needs = self.needs();
+        self.turns.report = Some(Report { kind, from, to: self.today(), was, is: self.standing(), needs });
+    }
+
+    pub(super) fn standing(&self) -> Standing {
         let of = |k: usize| (k, self.county.towns[k].population(), self.county.towns[k].happiness().get() / 10);
         Standing { towns: self.our_numbers().into_iter().map(of).collect(), treasury: self.ours().next().map_or(0, Town::treasury) }
     }
@@ -314,14 +329,12 @@ impl TownPlay {
 
     /// What the clock says when pointed at.
     pub(super) fn day_hint(&self) -> String {
-        let now = Season::of(self.today());
-        let day = format!("Day {}. A season has {SEASON_DAYS} days\n{}", self.today() + 1, seasons::says(now));
+        let day = format!("Day {}. A season has {SEASON_DAYS} days", self.today() + 1);
+        let again = if self.turns.report.is_some() { "\nClick for the last report" } else { "" };
+        let now = seasons::says(Season::of(self.today()));
         match self.turns.tempo.speed() {
-            Some(s) => {
-                let again = if self.turns.report.is_some() { "\nClick for the report on the last turn" } else { "" };
-                format!("Turn {}, of {} days. {day}{again}", self.turns.ended + 1, s.days)
-            }
-            None => day,
+            Some(s) => format!("Turn {}, of {} days. {day}\n{now}{again}", self.turns.ended + 1, s.days),
+            None => format!("{day}, and a day {REAL_DAY_S:.0} seconds at 1×\n{now}{again}"),
         }
     }
 
@@ -329,6 +342,7 @@ impl TownPlay {
     pub(super) fn turn_report(&mut self) {
         self.turns.open = !self.turns.open && self.turns.report.is_some();
         self.settings &= !self.turns.open;
+        self.letter_read();
     }
 
     pub(super) fn shows_report(&self) -> bool {
@@ -365,6 +379,7 @@ impl TownPlay {
         if !self.shows_report() {
             return;
         }
+        let (by_turns, running) = (self.is_by_turns(), self.is_running());
         let Some(r) = &self.turns.report else { return };
         let p = pen.p;
         let phone = is_phone(ctx);
@@ -387,7 +402,17 @@ impl TownPlay {
             pen.change(row.ui.painter(), row.at(end), by, &change, 17.0);
         };
         card(ctx, pen, "turn report", corner, gap, wide, |ui| {
-            heading(ui, pen, &format!("Turn {} is over", r.turn), &span(r.from, r.to), p.ink);
+            let over = match &r.kind {
+                Kind::Turn(n) => format!("Turn {n} is over"),
+                Kind::Season => "The season is over".into(),
+                Kind::Away(_) => "While you were away".into(),
+            };
+            heading(ui, pen, &over, &span(r.from, r.to), p.ink);
+            if let Kind::Away(Some(why)) = &r.kind {
+                pen.space(ui, 4.0);
+                pen.words(ui, "The world waits for you, as something went wrong:", Face::Text, 17.0, p.ink);
+                pen.words(ui, why, Face::Bold, 17.0, p.tone(Tone::Poor));
+            }
             ScrollArea::vertical().id_salt("report").max_height(most).auto_shrink([false, true]).show(ui, |ui| {
                 pen.space(ui, 4.0);
                 for (k, people, happy) in &r.is.towns {
@@ -430,8 +455,12 @@ impl TownPlay {
             let mut row = pen.bare_row(ui, 42.0);
             let half = (row.width() - 10.0) / 2.0;
             let button = |text: &str, face: Face| Button::new(pen.rich(text, face, 18.0));
-            close = row.put(0.0, vec2(half, 38.0), button("Plan first", Face::Text)).clicked();
-            next = row.put(half + 10.0, vec2(half, 38.0), button("Next turn", Face::Bold)).clicked();
+            let (stay, on) = if by_turns { ("Plan first", "Next turn") } else { ("Close", "Go on") };
+            close = row.put(0.0, vec2(half, 38.0), button(stay, Face::Text)).clicked();
+            // Time that goes by needs no word to go on.
+            if !running {
+                next = row.put(half + 10.0, vec2(half, 38.0), button(on, Face::Bold)).clicked();
+            }
             pen.space(ui, 12.0);
         });
         if let Some(k) = go {
@@ -440,8 +469,11 @@ impl TownPlay {
         if close {
             self.turns.open = false;
         }
-        if next {
+        if next && by_turns {
             self.next();
+        } else if next {
+            self.turns.open = false;
+            self.go_on(self.speed);
         }
     }
 }

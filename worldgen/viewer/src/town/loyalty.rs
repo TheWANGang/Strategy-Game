@@ -262,7 +262,7 @@ impl TownPlay {
             ("They would come back".to_string(), "They went their own way, and think better of you now. All they have would be yours again.".to_string())
         } else {
             let days = many(self.county.leaves_in(town).unwrap_or(1), "day", "days");
-            (format!("They leave in {days}"), "They have had enough, and would rather look after themselves. No day counts on which their loyalty grows.".to_string())
+            (format!("They {} {days}", ledger::LEAVES), "They have had enough, and would rather look after themselves. No day counts on which their loyalty grows.".to_string())
         };
         // The worst for one that leaves, the best for one that comes back.
         let mut why = self.county.why(town);
