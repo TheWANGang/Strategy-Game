@@ -161,7 +161,11 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   find their way by what has been seen, and each evening go round what turned out to be in it. The rules are
   `sim::town::scouts`, the rest `src/town/scouts.rs`. A band sees the land in the same way before it settles, and parties on
   foot share their controls (`src/lead.rs`). The more land has been seen, the further out the view goes (`Camera::stay_near`). Off unless asked for.
-- Not shared in multiplayer.
+- Two can play together (`src/town/together.rs`, `sim::town::friends`). Each has a `County` of their own with the same villages under the
+  same numbers. A friend's towns are pictures in it, sent every evening; only goods cross over. Whoever invited keeps the save. The words go over
+  the same mesh as the shared table (`net::client::Msg::Piece`), signed with a key made for each visit. This needs the `net` feature,
+  which the browser build has. To try it natively, run `cargo run -p signaling`, then the game twice with `--features net` and
+  `VIEWER_SIGNAL=ws://127.0.0.1:9000`, and `VIEWER_ROOM` with the room's name for the one who joins.
 - It saves itself every few seconds and when the page is left or covered, in the browser's storage for this page (natively
   in the app's folder), and opens again paused where it was. Settings has a new game, which keeps the last one, and the way
   back to it. A save holds the state and not the orders (`src/town/save.rs`, `src/saves.rs`), so later rules go on with

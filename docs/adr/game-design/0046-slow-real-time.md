@@ -3,7 +3,7 @@
 Status: **Proposed**
 
 Drafted by Claude for Ben, 2026-12-26, for the team to review. Sections 1 to 4 are built for one player in the
-village demo. Section 5, for several players, is not built.
+village demo. Section 5 is partly built, for two players.
 
 Builds on [ADR 0041](0041-town-building.md) (real time, with pause). It would replace pillar 7 of
 [ADR 0007](0007-design-pillars.md) (everyone plans at once, then the turn resolves), and turns as the unit of
@@ -44,13 +44,24 @@ move in bursts. Whatever takes days has to be fitted to the length of a turn. Wi
 - Alone, the world stops as soon as something goes wrong, and waits.
 - Whoever comes back gets a report on what they missed.
 
-### 5. With several players there is one clock (not built)
+### 5. With several players there is one clock (partly built)
 
 - **All share the same day.** It goes at the usual pace, and faster only while everybody wants it to.
 - **Anybody can pause,** for so long in a game, so that nobody can hold up the others for ever.
 - **The world does not stop for one who is away.** Their towns go on by their standing orders and keepers, and a steward sees
   to what cannot wait: food, warmth and pay. The others are told who is away.
 - **Orders count from the next day,** in the same order for everybody. So it does not matter who clicked first or has the quicker line.
+
+**What is built, for two players in the village demo.** A friend takes over the village across the water. Each computer works out
+its own player's towns and tells the other every evening how they are, and what goods have arrived. This differs from the above:
+
+- Time goes as fast as the slower of the two wants. Either can pause, without a limit.
+- Nobody waits for a slow computer or a covered window: whoever is behind catches up at once.
+- There is no steward, and nobody is told that the other is away.
+- Orders count at once, as each player gives them only to their own towns.
+
+It does not check that the other player keeps to the rules, so it is for friends. Issue #152 plans one shared world in which all orders
+are sent and checked. That would replace how the two games talk to each other, and keep the clock and how one joins.
 
 ### 6. Turns stay as a choice
 

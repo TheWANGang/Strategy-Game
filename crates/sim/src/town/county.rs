@@ -80,6 +80,8 @@ pub enum FoundError {
     UnknownVillage,
     /// It is a neighbour's.
     NotYours,
+    /// Other players play along, and would not know of it.
+    Shared,
     /// So many have to live there for settlers to be sent.
     TooFewPeople {
         needs: u32,
@@ -140,7 +142,10 @@ pub struct County {
     /// The longest ago first.
     pub(super) requests: Vec<Request>,
     /// The numbers of the villages that are not the player's.
-    neighbours: Vec<usize>,
+    pub(super) neighbours: Vec<usize>,
+    /// Those of them that are another player's (friends.rs).
+    #[serde(default)]
+    pub(super) friends: Vec<usize>,
     /// Each town that was given to a governor, and the town the governor is mayor of.
     pub(super) given: Vec<(usize, usize)>,
     pub(super) decrees: Vec<Standing>,
@@ -179,6 +184,7 @@ impl County {
             merchants: Vec::new(),
             requests: Vec::new(),
             neighbours: Vec::new(),
+            friends: Vec::new(),
             given: Vec::new(),
             decrees: Vec::new(),
             ties: Vec::new(),
@@ -254,6 +260,9 @@ impl County {
         let t = self.towns.get(from).ok_or(FoundError::UnknownVillage)?;
         if !self.is_players(from) {
             return Err(FoundError::NotYours);
+        }
+        if self.is_shared() {
+            return Err(FoundError::Shared);
         }
         let needs = FIRST_PEOPLE;
         if t.idle() < needs {
@@ -343,7 +352,7 @@ impl County {
     }
 
     /// Sends `amount` of a good on its way. A neighbour takes only what it asks for, and puts by
-    /// the money for it at once. One that was the player's also takes gifts. No time passes.
+    /// the money for it at once. One that was the player's, or is another player's, also takes gifts. No time passes.
     ///
     /// # Errors
     /// Returns why it could not be sent; the state is then unchanged.
@@ -366,7 +375,7 @@ impl County {
             let left = self.still_asked(to, good);
             let each = self.request(to, good).map_or(0, |r| r.pays);
             let purse = self.towns[to].treasury();
-            if self.has_left(to) {
+            if self.has_left(to) || self.is_friends(to) {
                 let buys = purse.checked_div(each).unwrap_or(0);
                 pays = amount.min(left).min(buys) * each;
             } else if amount > left {
@@ -418,9 +427,15 @@ impl County {
         let mut events = Vec::new();
         // The player has one treasury: it goes round the villages, and all know what is in it.
         let mut treasury = self.towns[self.seat()].treasury();
+        let tomorrow = self.today() + 1;
         for k in 0..self.towns.len() {
-            let is_players = self.is_players(k);
+            let (is_players, is_friends) = (self.is_players(k), self.is_friends(k));
             let t = &mut self.towns[k];
+            // Its day passes in its player's county.
+            if is_friends {
+                t.tick = t.tick.max(tomorrow);
+                continue;
+            }
             if is_players {
                 t.set_treasury(treasury);
             }
@@ -538,6 +553,9 @@ impl County {
         }
         for k in &self.neighbours {
             h.write_u64(*k as u64);
+        }
+        for k in &self.friends {
+            h.write_u64(*k as u64 + 1);
         }
         for m in &self.merchants {
             h.write_u64(m.from as u64);

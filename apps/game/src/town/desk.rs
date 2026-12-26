@@ -865,13 +865,14 @@ impl TownPlay {
         let said = if self.tool.is_some() { refused } else { 0 };
         let worst: Vec<&Note> = notes.iter().enumerate().skip(said).filter(|(n, note)| note.tone == Tone::Poor || *n < refused).map(|n| n.1).take(2).collect();
         let letter = self.letter().map(|text| Note { tone: Tone::Plain, icon: Icon::Read, text: text.into(), hint: "Read the report. It is also there when you click the date".into() });
-        if worst.is_empty() && letter.is_none() {
+        let friends = self.friend_notes();
+        if worst.is_empty() && letter.is_none() && friends.is_empty() {
             return;
         }
         let (mut open, mut read) = (false, false);
         egui::Area::new(Id::unique("slips")).anchor(Align2::RIGHT_TOP, vec2(-EDGE, under_clock(ctx, k)) * k).movable(false).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0 * k;
-            for (n, note) in letter.iter().chain(worst).enumerate() {
+            for (n, note) in letter.iter().chain(&friends).chain(worst).enumerate() {
                 let p = pen.p;
                 let wide = 366.0 * k;
                 let galley = ui.painter().layout(note.text.clone(), pen.font(Face::Text, 17.0), p.ink, wide - 66.0 * k);
@@ -967,7 +968,7 @@ impl TownPlay {
                     pen.words(ui, format!("and by road or boat to {further} more"), Face::Italic, 17.0, p.dim);
                 }
             }
-            if let Some(from) = from.filter(|_| !beside.is_empty()) {
+            if let Some(from) = from.filter(|_| !beside.is_empty() && !self.is_shared()) {
                 pen.space(ui, 10.0);
                 let mut row = pen.bare_row(ui, 38.0);
                 let wide = row.width();

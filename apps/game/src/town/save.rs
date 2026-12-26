@@ -239,6 +239,11 @@ impl TownPlay {
             let from = was.from.map(|(from, _)| (from, road));
             out.push(Village { lanes, name: was.name, climate, dress: climate.into(), ..Village::new(k, laid, from) });
         }
+        // It is played alone until somebody joins again.
+        for (k, v) in out.iter_mut().enumerate().filter(|(k, _)| county.is_friends(*k)).collect::<Vec<_>>() {
+            v.name = together::on_its_own(&v.name);
+            county.take_back(k);
+        }
         let first = out.remove(0);
         let mut play = Self::on(county, first);
         play.villages.extend(out);
@@ -280,7 +285,7 @@ pub(crate) mod tests {
     /// have saves like them.
     const OLD: &str = include_str!("save/2026-12-25.json");
 
-    fn world() -> WorldSpec {
+    pub(crate) fn world() -> WorldSpec {
         WorldSpec { preset: "continents".into(), seed: 42, size: 1, players: 4, shape: crate::world::Shape::default() }
     }
 

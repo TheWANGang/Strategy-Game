@@ -46,6 +46,7 @@ pub mod scouts;
 mod seasons;
 mod shares;
 mod towns;
+pub mod together;
 mod turns;
 mod views;
 mod voyages;
@@ -420,6 +421,11 @@ pub struct TownPlay {
     table: Option<ambitions::Table>,
     turns: Turns,
     watch: watch::Watch,
+    /// The other player, while the game is shared.
+    friend: Option<together::Friend>,
+    /// The game is a friend's.
+    guest: bool,
+    pub company: together::Company,
     heard: loyalty::Heard,
     court: crown::Court,
     /// What the player's towns are together, as last told.
@@ -487,6 +493,9 @@ impl TownPlay {
             table: None,
             turns: Turns::default(),
             watch: watch::Watch::default(),
+            friend: None,
+            guest: false,
+            company: together::Company::Alone,
             heard: loyalty::Heard::default(),
             court: crown::Court::default(),
             rank: Rank::default(),
@@ -878,7 +887,8 @@ impl TownPlay {
 
     /// How many days have passed in all.
     fn today(&self) -> u64 {
-        self.county.towns[0].tick
+        // A friend's towns may be a day ahead.
+        self.county.towns[self.county.seat()].tick
     }
 
     /// What the world round the towns shows of the year.
@@ -888,18 +898,26 @@ impl TownPlay {
 
     /// Lets `dt` seconds pass.
     pub fn advance(&mut self, dt: f32) {
-        let Some((days, pace)) = self.passing().filter(|_| !self.cards_wait()) else {
+        // Nobody holds up a friend with their cards.
+        let passing = self.passing().filter(|_| self.is_shared() || !self.cards_wait());
+        let behind = self.days_behind();
+        if passing.is_none() && behind == 0 {
             self.scouts_go(dt);
             return;
-        };
+        }
+        let (days, pace) = passing.unwrap_or_default();
         self.people_s += f64::from(dt.min(0.25) * pace);
         self.owed += dt * days;
+        if behind > 0 {
+            self.owed = behind as f32;
+        }
         for _ in 0..MOST_DAYS {
             if self.owed < 1.0 {
                 break;
             }
             self.owed -= 1.0;
             let news = self.county.step();
+            self.tell_friend(&news.delivered);
             // What goes on at a neighbour's is its own affair.
             for (village, e) in news.events {
                 if self.county.is_players(village) {
@@ -919,7 +937,7 @@ impl TownPlay {
                 self.write(r.village, text, Tone::Trade);
             }
             for d in news.done {
-                let day = self.county.towns[0].tick;
+                let day = self.today();
                 self.tell(day, format!("It is done, as you decreed: {}", hall::lower_first(&decrees::decree_name(d))), Tone::Good);
             }
             for (kind, [a, b]) in news.roads {
@@ -929,7 +947,8 @@ impl TownPlay {
             }
             for d in news.delivered.into_iter().filter(|d| !d.for_works) {
                 if !self.county.is_players(d.to) {
-                    let text = format!("{} got {} {}, and paid {}", self.villages[d.to].name, d.amount, good_name(d.good).to_lowercase(), coins(d.pays));
+                    let paid = if d.pays > 0 { format!(", and paid {}", coins(d.pays)) } else { String::new() };
+                    let text = format!("{} got {} {}{paid}", self.villages[d.to].name, d.amount, good_name(d.good).to_lowercase());
                     self.write(d.from, text, Tone::Good);
                     continue;
                 }
@@ -951,7 +970,7 @@ impl TownPlay {
             self.scouts_heard(news.scouts);
             self.note_rank();
             self.judge_ambitions();
-            if self.turn_is_over() || self.evening() || self.cards_wait() {
+            if self.turn_is_over() || self.evening() || self.cards_wait() && !self.is_shared() {
                 self.owed = 0.0;
                 break;
             }
@@ -1567,6 +1586,7 @@ fn cannot_found(why: FoundError) -> String {
     match why {
         FoundError::UnknownVillage => "There is no village to found it from".into(),
         FoundError::NotYours => "This village is not yours".into(),
+        FoundError::Shared => "Nobody can found villages yet while you play together".into(),
         FoundError::TooFewPeople { needs } => format!("That takes {needs} people"),
         FoundError::TooFewIdle { needs } => format!("That takes {needs} idle people"),
         FoundError::NoDock => "That takes a finished dock, for their boat".into(),

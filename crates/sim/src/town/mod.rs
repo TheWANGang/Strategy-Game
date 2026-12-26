@@ -26,6 +26,7 @@ pub mod county;
 pub mod crown;
 pub mod decrees;
 pub mod fishing;
+pub mod friends;
 pub mod governor;
 pub mod hall;
 mod keeper;

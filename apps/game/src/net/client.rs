@@ -20,10 +20,15 @@ use serde::{Deserialize, Serialize};
 use sim::{Action, Colour, GameState, ParcelId, PlayerId, RegionId};
 
 use crate::regions;
+use crate::town::together::Word;
 use crate::world::{self, World};
 
+/// The most text that goes in one message: with what is put round it, it has to fit in a frame
+/// of the mesh.
+const PIECE: usize = 30_000;
+
 /// Bumped when messages change shape.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// What a world is generated from. Sharing this is sharing the world.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -111,6 +116,8 @@ pub enum Msg {
     Commit { commit: Commit },
     /// Host to a guest: your proposal was refused.
     Refused { reason: String },
+    /// Part of a word from one village game to another (`town::together`), in order.
+    Piece { text: String, last: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,6 +164,10 @@ pub struct Client {
     pub outbox: Vec<(PeerId, Vec<u8>)>,
     /// Things worth telling the player.
     pub notes: Vec<String>,
+    /// What village games have said, for the app.
+    pub words: Vec<Word>,
+    /// What has come of a word that is not all there yet.
+    pieces: String,
 }
 
 const PALETTE: [[u8; 3]; 8] = [
@@ -216,6 +227,8 @@ impl Client {
             log: Vec::new(),
             outbox: Vec::new(),
             notes: Vec::new(),
+            words: Vec::new(),
+            pieces: String::new(),
         }
     }
 
@@ -234,6 +247,45 @@ impl Client {
 
     pub fn guests(&self) -> usize {
         self.seats.len()
+    }
+
+    /// Who shares the village game with this player: for now the first who came.
+    pub fn friend(&self) -> Option<PeerId> {
+        match self.role {
+            Role::Host => self.seats.iter().min_by_key(|s| s.1).map(|s| *s.0),
+            Role::Guest { host } => Some(host),
+            Role::Offline | Role::Waiting => None,
+        }
+    }
+
+    /// Tells the friend's village game something.
+    pub fn say(&mut self, to: PeerId, word: &Word) {
+        let text = match serde_json::to_string(word) {
+            Ok(text) => text,
+            Err(e) => return self.notes.push(format!("could not encode a word: {e}")),
+        };
+        let mut left = text.as_str();
+        loop {
+            let (piece, rest) = left.split_at(left.floor_char_boundary(PIECE));
+            self.send(to, &Msg::Piece { text: piece.into(), last: rest.is_empty() });
+            if rest.is_empty() {
+                return;
+            }
+            left = rest;
+        }
+    }
+
+    fn hear(&mut self, from: PeerId, text: &str, last: bool) {
+        if self.friend() != Some(from) {
+            return;
+        }
+        self.pieces.push_str(text);
+        if last {
+            match serde_json::from_str(&std::mem::take(&mut self.pieces)) {
+                Ok(word) => self.words.push(word),
+                Err(e) => self.notes.push(format!("unreadable word: {e}")),
+            }
+        }
     }
 
     fn send(&mut self, to: PeerId, msg: &Msg) {
@@ -459,6 +511,7 @@ impl Client {
                 }
             }
             Msg::Commit { commit } => self.on_commit(from, commit, ctx),
+            Msg::Piece { text, last } => self.hear(from, &text, last),
             Msg::Refused { reason } => self.notes.push(format!("Host refused: {reason}")),
         }
     }

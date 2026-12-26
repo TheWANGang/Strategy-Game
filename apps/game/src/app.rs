@@ -22,6 +22,7 @@ use crate::saves::Saves;
 use crate::style::{Dress, Look, Style};
 use crate::town::save::Save;
 use crate::town::scouts::Wilds;
+use crate::town::together::{Company, Word};
 use crate::town::{Chosen, FAR_M, Land, Map, Spot, Survey, TownPlay};
 use crate::view::{self, Camera};
 use crate::walk;
@@ -94,6 +95,12 @@ pub struct ViewerApp {
     go_on: bool,
     /// The game to go on with once its world is drawn.
     resume: Option<Box<Save>>,
+    /// It is a friend's game, and this is the number of the village to take over in it.
+    joins: Option<usize>,
+    /// Who shares the village game.
+    friend: Option<mesh::PeerId>,
+    /// Why nobody can join, if so.
+    no_room: Option<String>,
     /// Why the saved game could not be opened, till the player says what to do.
     unread: Option<String>,
     /// The game played, or the last one, began with a band.
@@ -184,7 +191,7 @@ fn random_room() -> String {
         "amber", "birch", "cedar", "delta", "ember", "fjord", "grove", "heath", "inlet", "juniper",
         "kestrel", "lagoon", "meadow", "nettle", "orchid", "pine",
     ];
-    let id = driver::random_peer_id();
+    let id = driver::Identity::new().id();
     let b = id.as_bytes();
     format!(
         "{}-{}-{}",
@@ -291,13 +298,16 @@ impl ViewerApp {
             saves,
             go_on: false,
             resume,
+            joins: None,
+            friend: None,
+            no_room: None,
             unread,
             wild: asked("band"),
             at_once: false,
             rail: None,
             start_rail: asked("rail"),
             spec: None,
-            client: Client::new(driver::random_peer_id()),
+            client: Client::new(driver::Identity::new().id()),
             net: None,
             signal_url: query_param("signal").unwrap_or_else(|| DEFAULT_SIGNAL.to_string()),
             room: query_param("room").unwrap_or_else(random_room),
@@ -431,7 +441,16 @@ impl ViewerApp {
             self.cdlod_loaded = false;
             return;
         };
-        self.saves.take_up(storage);
+        let mut town = town;
+        match self.joins.take() {
+            // It stays the friend's, and the player's own is kept as it is.
+            Some(village) => {
+                if !town.joins(village) {
+                    return self.disconnect();
+                }
+            }
+            None => self.saves.take_up(storage),
+        }
         let at = town.home();
         self.people_before = std::mem::replace(&mut self.citizens, true);
         self.at_once = true;
@@ -460,6 +479,7 @@ impl ViewerApp {
     fn keep(&mut self, storage: &mut dyn eframe::Storage) {
         let Some(spec) = &self.spec else { return };
         let save = match (&self.town, &self.band) {
+            (Some(town), _) if town.is_guest() => return,
             (Some(town), _) => town.save(spec.clone(), self.wild, |settlement| self.cdlod.road_plan(settlement)),
             (None, Some(band)) => Save::of_band(spec.clone(), band.keep()),
             (None, None) => return,
@@ -774,6 +794,7 @@ impl ViewerApp {
         );
         self.client = Client::new(handle.me);
         self.net = Some(handle);
+        self.no_room = None;
         self.notes
             .push(format!("Connecting to room {}…", self.room.trim()));
     }
@@ -787,12 +808,70 @@ impl ViewerApp {
             .push("Left the room; the game carries on locally".into());
     }
 
+    /// The village game of two players: lets the friend in, and passes on what the games tell
+    /// each other.
+    fn share_town(&mut self) {
+        let there = self.client.friend();
+        if self.friend.is_some() && self.friend != there {
+            self.friend = None;
+            if let Some(town) = &mut self.town {
+                town.is_left_alone();
+            }
+        }
+        for word in std::mem::take(&mut self.client.words) {
+            match word {
+                Word::Come { save, village } if self.friend.is_none() => {
+                    self.town = None;
+                    (self.resume, self.joins, self.friend) = (Some(save), Some(village), there);
+                }
+                word => {
+                    if let Some(town) = &mut self.town {
+                        town.hear(word);
+                    }
+                }
+            }
+        }
+        let link = self.net.as_ref().and_then(|_| self.invite_link());
+        let Some(town) = &mut self.town else { return };
+        if let (Role::Host, None, Some(peer), Some(spec)) = (self.client.role, self.friend, there, &self.spec) {
+            if let Some(word) = town.invite(spec.clone(), self.wild, |settlement| self.cdlod.road_plan(settlement)) {
+                self.friend = there;
+                self.client.say(peer, &word);
+            }
+        }
+        if let Some(peer) = self.friend {
+            for word in town.words() {
+                self.client.say(peer, &word);
+            }
+        }
+        town.company = match (&self.net, &self.no_room) {
+            (Some(_), _) => Company::Open { room: self.room.trim().into(), link },
+            (None, Some(why)) => Company::Failed(why.clone()),
+            (None, None) => Company::Alone,
+        };
+    }
+
+    /// The page that brings a friend into the room. There is none for a program.
+    #[cfg(target_arch = "wasm32")]
+    fn invite_link(&self) -> Option<String> {
+        let href = web_sys::window()?.location().href().ok()?;
+        let base = href.split('?').next().unwrap_or_default();
+        let enc = |v: &str| js_sys::encode_uri_component(v).as_string().unwrap_or_default();
+        Some(format!("{base}?signal={}&room={}", enc(self.signal_url.trim()), enc(self.room.trim())))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn invite_link(&self) -> Option<String> {
+        None
+    }
+
     /// Feed network events to the client and send what it wants to send.
     fn pump_network(&mut self) {
         if self.auto_connect && self.world.is_some() && self.pending.is_none() {
             self.auto_connect = false;
             self.connect();
         }
+        self.share_town();
         let Some(net) = self.net.as_mut() else { return };
         let events = net.drain();
         let width_before = self.world.as_ref().map(|w| w.terrain.width);
@@ -816,7 +895,10 @@ impl ViewerApp {
                 NetEvent::Up(p) => self.client.peer_up(p, &mut ctx),
                 NetEvent::Down(p) => self.client.peer_down(p),
                 NetEvent::Payload(from, bytes) => self.client.receive(from, &bytes, &mut ctx),
-                NetEvent::Failed(why) => self.client.notes.push(why),
+                NetEvent::Failed(why) => {
+                    self.no_room = Some(why.clone());
+                    self.client.notes.push(why);
+                }
                 NetEvent::Closed => closed = true,
             }
         }
@@ -1028,8 +1110,9 @@ impl ViewerApp {
 
         let playing = self.town.is_some() || self.band.is_some();
         let building = self.rail.is_some();
-        // The demo is not shared with other players yet.
-        let can_play = !playing && !building && self.net.is_none() && self.pending.is_none();
+        // Whoever joins gets the host's game.
+        let hosts = self.net.is_none() || self.client.role == Role::Host;
+        let can_play = !playing && !building && hosts && self.pending.is_none();
         if can_play && self.resume.is_none() && self.unread.is_none() && self.saves.has_game {
             self.go_on = ui.button("Go on with your game").on_hover_text("From where it was last saved").clicked();
         }
@@ -1359,7 +1442,7 @@ impl ViewerApp {
             self.start_town = false;
             self.found_band();
         }
-        if self.start_town && self.cdlod_loaded && self.net.is_none() {
+        if self.start_town && self.cdlod_loaded && (self.net.is_none() || self.client.role == Role::Host) {
             self.found_town(ui.ctx());
         }
         self.move_band(ui.input(|i| i.unstable_dt));
@@ -2044,6 +2127,9 @@ impl eframe::App for ViewerApp {
         if self.look != look && let Some(storage) = frame.storage_mut() {
             self.look.save(storage);
         }
+        if asks.company {
+            if self.net.is_some() { self.disconnect() } else { self.connect() }
+        }
         if asks.tools {
             self.show_panel = !self.show_panel;
         }
@@ -2096,7 +2182,7 @@ impl eframe::App for ViewerApp {
                     });
                 });
         }
-        let ready = self.resume.is_some() && self.cdlod_loaded && self.pending.is_none() && self.net.is_none();
+        let ready = self.resume.is_some() && self.cdlod_loaded && self.pending.is_none() && (self.net.is_none() || self.joins.is_some());
         if ready && let Some(storage) = frame.storage_mut() {
             self.resume_town(&ctx, storage);
         }

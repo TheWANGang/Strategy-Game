@@ -166,7 +166,7 @@ impl TownPlay {
 
     /// Whether days go by at the speed chosen.
     pub(super) fn is_running(&self) -> bool {
-        !self.paused && (!self.is_by_turns() || self.turns.playing.is_some())
+        !self.paused && !self.friend_has_paused() && (!self.is_by_turns() || self.turns.playing.is_some())
     }
 
     /// How many days pass in a second now, and how much faster than usual people go.
@@ -175,7 +175,7 @@ impl TownPlay {
             return Some((RUSHES, TURN_PACES[TURN_PACES.len() - 1]));
         }
         let paces: &[f32] = if self.is_by_turns() { &TURN_PACES } else { &PACES };
-        self.is_running().then(|| (self.speeds()[self.speed] / if self.is_by_turns() { DAY_S } else { REAL_DAY_S }, paces[self.speed]))
+        self.is_running().then(|| (self.speeds()[self.common_speed()] / if self.is_by_turns() { DAY_S } else { REAL_DAY_S }, paces[self.common_speed()]))
     }
 
     /// Pauses, or goes on. Before a turn it starts it.

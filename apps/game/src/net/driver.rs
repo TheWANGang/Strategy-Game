@@ -7,10 +7,11 @@
 use std::collections::VecDeque;
 use std::future::Future;
 
+use ed25519_dalek::{Signer as _, SigningKey, VerifyingKey};
 use futures_channel::mpsc::{TryRecvError, UnboundedReceiver, UnboundedSender, unbounded};
 use futures_util::future::{Either, select};
 use mesh::transport::{IceServer, PeerSession, RtcConfig, Transport};
-use mesh::{Clock, Event, Mesh, MeshConfig, PeerId};
+use mesh::{Clock, Event, Mesh, MeshConfig, PeerId, SignatureError, Signer, Verifier};
 
 /// From the app to the mesh.
 pub enum Cmd {
@@ -66,32 +67,40 @@ pub fn rtc_config() -> RtcConfig {
     RtcConfig::new([stun]).expect("one STUN server")
 }
 
-/// A random peer id (the mesh uses it as the public key too).
-pub fn random_peer_id() -> PeerId {
-    let mut bytes = [0u8; 32];
-    fill_random(&mut bytes);
-    PeerId::from(bytes)
-}
+/// Who this player is in a room: a key made for each visit. Its public half is the peer id.
+#[derive(Clone)]
+pub struct Identity(SigningKey);
 
-#[cfg(target_arch = "wasm32")]
-fn fill_random(bytes: &mut [u8]) {
-    for b in bytes {
-        *b = (js_sys::Math::random() * 256.0) as u8;
+impl Identity {
+    pub fn new() -> Self {
+        let mut seed = [0u8; 32];
+        getrandom::getrandom(&mut seed).expect("the system has random numbers");
+        Self(SigningKey::from_bytes(&seed))
+    }
+
+    pub fn id(&self) -> PeerId {
+        PeerId::from(self.0.verifying_key().to_bytes())
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn fill_random(bytes: &mut [u8]) {
-    use std::hash::{BuildHasher, Hasher};
-    for chunk in bytes.chunks_mut(8) {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u128(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos()),
-        );
-        let v = h.finish().to_le_bytes();
-        chunk.copy_from_slice(&v[..chunk.len()]);
+impl Signer for Identity {
+    fn peer_id(&self) -> PeerId {
+        self.id()
+    }
+
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, SignatureError> {
+        Ok(self.0.sign(message).to_bytes().to_vec())
+    }
+}
+
+/// Checks that a message comes from the peer whose id is on it.
+pub struct ByPeerId;
+
+impl Verifier for ByPeerId {
+    fn verify(&self, signer: PeerId, message: &[u8], signature: &[u8]) -> Result<bool, SignatureError> {
+        let key = <[u8; 32]>::try_from(signer.to_vec()).ok().and_then(|k| VerifyingKey::from_bytes(&k).ok());
+        let signature = ed25519_dalek::Signature::from_slice(signature).ok();
+        Ok(key.zip(signature).is_some_and(|(k, s)| k.verify_strict(message, &s).is_ok()))
     }
 }
 
@@ -109,7 +118,8 @@ where
     T::Session: 'static,
     <T::Session as PeerSession>::Channel: 'static,
 {
-    let me = random_peer_id();
+    let identity = Identity::new();
+    let me = identity.id();
     let (cmd_tx, cmd_rx) = unbounded();
     let (ev_tx, ev_rx) = unbounded();
     let config = MeshConfig {
@@ -124,13 +134,14 @@ where
         cmd: cmd_tx,
         events: ev_rx,
     };
-    (handle, run(transport, clock, config, cmd_rx, ev_tx))
+    (handle, run(transport, clock, config, identity, cmd_rx, ev_tx))
 }
 
 async fn run<T, C>(
     transport: T,
     clock: C,
     config: MeshConfig,
+    identity: Identity,
     mut cmds: UnboundedReceiver<Cmd>,
     events: UnboundedSender<NetEvent>,
 ) where
@@ -143,12 +154,14 @@ async fn run<T, C>(
     let emit = |e: NetEvent| {
         let _ = events.unbounded_send(e);
     };
-    // TEMPORARY BYPASS: `Mesh::join` now also takes a signer and a verifier (net-v2); the
-    // viewer has neither yet, so multiplayer is off until it does. Keeps the viewer building.
-    let _ = (transport, config);
-    emit(NetEvent::Failed("multiplayer disabled: viewer not yet updated to the net-v2 Mesh::join".into()));
-    #[allow(unreachable_code)]
-    let mut mesh: Mesh<T, C> = return;
+    let mut mesh: Mesh<T, C> = match Mesh::join(transport, clock.clone(), config, identity, ByPeerId).await {
+        Ok(mesh) => mesh,
+        Err(e) => {
+            emit(NetEvent::Failed(format!("could not join: {e}")));
+            emit(NetEvent::Closed);
+            return;
+        }
+    };
     // Messages for peers that are not reachable yet.
     let mut waiting: VecDeque<(PeerId, Vec<u8>)> = VecDeque::new();
     let mut stalled_since: Option<u64> = None;
@@ -222,7 +235,7 @@ pub fn start(_signaling_url: String, _room: String) -> NetHandle {
     let (tx, events) = unbounded();
     let _ = tx.unbounded_send(NetEvent::Failed("built without networking (feature \"net\")".into()));
     let _ = tx.unbounded_send(NetEvent::Closed);
-    NetHandle { me: random_peer_id(), cmd, events }
+    NetHandle { me: Identity::new().id(), cmd, events }
 }
 
 /// Start a mesh natively on its own thread.

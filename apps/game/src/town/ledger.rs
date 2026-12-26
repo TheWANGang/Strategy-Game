@@ -77,9 +77,14 @@ pub(super) struct Note {
     pub(super) hint: String,
 }
 
+/// On villages that nobody plays.
+const ALONE: &str = "They look after themselves, with a treasury of their own. Merchants trade between you.";
+
 /// What the player asked for that is not the village's to do.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Asks {
+    /// Let a friend join, or no more.
+    pub company: bool,
     pub end: bool,
     pub tools: bool,
     /// Another game, from the start.
@@ -111,7 +116,7 @@ impl TownPlay {
 
     /// Everything of the demo that is not in the world.
     pub fn show(&mut self, ctx: &egui::Context, style: &Style, look: &mut Look) -> Asks {
-        self.set_tempo(look.tempo);
+        self.set_tempo(if self.is_shared() { Tempo::RealTime } else { look.tempo });
         let (dt, touched) = ctx.input(|i| (i.unstable_dt.min(1.0), touches(i)));
         self.watch(dt, touched);
         style.put_on(ctx, *look, self.dress(ctx));
@@ -336,6 +341,7 @@ impl TownPlay {
                 pen.words(ui, format!("{next}."), Face::Italic, 17.0, pen.p.dim);
             }
             pen.space(ui, 6.0);
+            asks.company = self.company_card(ui, pen);
             self.saving(ui, pen, &mut asks);
             let mut row = pen.bare_row(ui, 38.0);
             let half = (row.width() - 10.0) / 2.0;
@@ -350,6 +356,36 @@ impl TownPlay {
     }
 
     /// How the game is kept, and the way to another.
+    /// Playing with a friend. True if the player wants to begin or end it.
+    fn company_card(&mut self, ui: &mut Ui, pen: Pen) -> bool {
+        use super::together::Company;
+        let p = pen.p;
+        let button = |text: &str| Button::new(pen.rich(text, Face::Text, 18.0));
+        let (says, does) = match &self.company {
+            _ if self.is_shared() => ("You play together, each with villages of your own. There is one clock, and it goes as slowly as the slower of you wants.".into(), "Stop playing together"),
+            Company::Open { room, .. } => (format!("Waiting for a friend. The room is {room}."), "Close the room"),
+            Company::Failed(why) => (format!("That did not work: {why}."), "Try again"),
+            Company::Alone if self.is_guest() => ("Your friend has left. This game is theirs, so it is not kept here.".into(), ""),
+            Company::Alone => ("A friend can join, and take over the village across the water.".into(), "Invite a friend"),
+        };
+        pen.words(ui, says, Face::Text, 17.0, p.ink);
+        pen.space(ui, 4.0);
+        let mut copies = None;
+        let mut row = pen.bare_row(ui, 42.0);
+        let half = (row.width() - 10.0) / 2.0;
+        if let Company::Open { link: Some(link), .. } = &self.company
+            && !self.is_shared()
+            && row.put(half + 10.0, vec2(half, 36.0), button("Copy the link")).on_hover_text(link).clicked()
+        {
+            copies = Some(link.clone());
+        }
+        let asked = !does.is_empty() && row.put(0.0, vec2(half, 36.0), button(does)).clicked();
+        if let Some(link) = copies {
+            ui.ctx().copy_text(link);
+        }
+        asked
+    }
+
     fn saving(&mut self, ui: &mut Ui, pen: Pen, asks: &mut Asks) {
         let p = pen.p;
         let button = |text: &str| Button::new(pen.rich(text, Face::Text, 18.0));
@@ -371,6 +407,7 @@ impl TownPlay {
         }
         let _ = match self.kept.why_not() {
             Some(why) => pen.words(ui, why, Face::Text, 17.0, p.tone(Tone::Poor)),
+            None if self.is_guest() => pen.words(ui, "Your friend's computer keeps the game.", Face::Italic, 17.0, p.dim),
             None => pen.words(ui, "The game saves itself. Open this page again to go on.", Face::Italic, 17.0, p.dim),
         };
         pen.space(ui, 4.0);
@@ -387,6 +424,7 @@ impl TownPlay {
     /// What is amiss, and with it whether the game is not being saved.
     pub(super) fn notes_and_saving(&self) -> Vec<Note> {
         let mut out = self.notes();
+        out.extend(self.friend_notes());
         if let Some(why) = self.kept.why_not() {
             out.insert(0, Note { tone: Tone::Poor, icon: Icon::Read, text: "This game is not being saved".into(), hint: why.into() });
         }
@@ -406,9 +444,13 @@ impl TownPlay {
             self.money(ui, pen);
         } else {
             pen.space(ui, 6.0);
-            let who = if self.county.has_left(self.here) { "Once yours" } else { "Your neighbour" };
+            let (who, what) = match () {
+                () if self.county.is_friends(self.here) => ("Your friend's", "Your friend looks after it, with a treasury of their own. Send each other goods by boat, from a trading post."),
+                () if self.county.has_left(self.here) => ("Once yours", ALONE),
+                () => ("Your neighbour", ALONE),
+            };
             pen.words(ui, who, Face::Bold, 19.0, pen.p.ink);
-            pen.words(ui, "They look after themselves, with a treasury of their own. Merchants trade between you.", Face::Text, 17.0, pen.p.dim);
+            pen.words(ui, what, Face::Text, 17.0, pen.p.dim);
             pen.space(ui, 8.0);
         }
         // The foot is measured before the page, which gets the room that is left.
@@ -1054,7 +1096,7 @@ impl TownPlay {
     /// What neighbours ask for, goods asked for and sent, those on the road, and the merchants.
     pub(super) fn trade(&mut self, ui: &mut Ui, pen: Pen) {
         let p = pen.p;
-        let others: Vec<usize> = (0..self.villages.len()).filter(|k| *k != self.here && self.is_ours() && !self.is_at_all() && (self.county.is_players(*k) || self.county.has_left(*k))).collect();
+        let others: Vec<usize> = (0..self.villages.len()).filter(|k| *k != self.here && self.is_ours() && !self.is_at_all() && (self.county.is_players(*k) || self.county.has_left(*k) || self.county.is_friends(*k) && self.county.away(self.here, *k).is_some())).collect();
         if !others.contains(&self.send_to) {
             self.send_to = others.first().copied().unwrap_or(1);
         }
