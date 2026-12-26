@@ -90,6 +90,8 @@ pub const MATERIALS: &[&str] = &[
     "chestnut",
     // The sea over sand, from the shelf in to the beach (art/ground.wgsl `shoal_look`).
     "shallows",
+    // Cloud over land that nobody has seen (art/unknown.wgsl).
+    "cloudbank",
 ];
 
 pub const MATERIALS_GPL: &str = include_str!("../../art/palettes/materials.gpl");

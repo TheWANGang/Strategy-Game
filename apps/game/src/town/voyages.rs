@@ -30,8 +30,10 @@ const SHORES: usize = 4;
 const SHORES_APART_M: f64 = 1_500.0;
 
 impl TownPlay {
-    /// Shores across the water that may be good for a village, the best first.
-    pub fn look_across(&mut self, likely: Vec<DVec2>) {
+    /// Shores across the water that may be good for a village, the best first. Only those that have
+    /// been seen are pointed out.
+    pub fn look_across(&mut self, mut likely: Vec<DVec2>) {
+        likely.retain(|at| self.knows(*at));
         self.search.across.clear();
         self.search.likely = likely;
         self.search.likely.reverse();
@@ -109,6 +111,7 @@ impl TownPlay {
         self.county.towns[number].set_waters(waters_of(&v));
         self.add_village(v, None);
         self.set_climate(climate);
+        self.settle_in(number);
         let name = &self.villages[from].name;
         let text = format!("Settlers from {name} have landed and founded {}. They are cut off until they have a dock: then their boat sails to {name} and back", self.villages[number].name);
         self.write(number, text, Tone::Good);
@@ -261,5 +264,24 @@ mod tests {
         p.landed(1, None, Resources::default(), Climate::default(), |_| 1.0);
         assert_eq!((p.villages.len(), p.claims().len(), p.county.voyages().len()), (1, 0, 0));
         assert!(p.town().population() > left);
+    }
+
+    #[test]
+    fn they_go_to_shores_that_have_been_seen_and_see_the_land_where_they_come_ashore() {
+        let mut p = play_port();
+        p.look_across(vec![SHORE]);
+        assert!(p.next_shore().is_some(), "all is known");
+        p.hide_land(sim::town::scouts::Known::nothing(100, 100, 100));
+        p.look_across(vec![SHORE]);
+        assert!(p.next_shore().is_none());
+
+        let mut p = sent();
+        p.hide_land(sim::town::scouts::Known::nothing(100, 100, 100));
+        let inland = SHORE + DVec2::new(0.0, 1_000.0);
+        assert!(!p.knows(inland));
+        come_ashore(&mut p);
+        let v = PlayedVillage { hearth: SHORE, ..villages().0 };
+        p.landed(1, Some(v), Resources::default(), Climate::default(), |_| 1.0);
+        assert!(p.villages.len() == 2 && p.knows(inland));
     }
 }

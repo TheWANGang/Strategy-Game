@@ -23,6 +23,17 @@ pub enum Kept {
     No,
 }
 
+impl Kept {
+    /// Why the game is not being saved, if so.
+    pub fn why_not(self) -> Option<&'static str> {
+        match self {
+            Self::Yes => None,
+            Self::Elsewhere => Some("This game is open in another window, which saves it. What you do here is not saved. Reload this page to go on here."),
+            Self::No => Some("This browser does not let the game be saved: it may be a private window, or out of room."),
+        }
+    }
+}
+
 pub struct Saves {
     /// Builds of other branches are served from other folders, but share the browser's storage.
     folder: String,

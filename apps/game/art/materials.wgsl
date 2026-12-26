@@ -90,6 +90,7 @@ const MAT_OCHRE: u32 = 64u;
 const MAT_CHESTNUT: u32 = 65u;
 // The sea over sand: its darkest shade is the water's mid one, where the shelf falls away.
 const MAT_SHALLOWS: u32 = 66u;
+const MAT_CLOUDBANK: u32 = 67u;
 
 // Foliage lets light through and is the top of the forest: the light pass treats it more
 // gently in shadow (art/light.wgsl).

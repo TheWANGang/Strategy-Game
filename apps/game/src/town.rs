@@ -40,6 +40,7 @@ mod realm;
 mod reasons;
 mod regions;
 pub mod save;
+pub mod scouts;
 mod seasons;
 mod shares;
 mod towns;
@@ -402,6 +403,8 @@ pub struct TownPlay {
     bound: Vec<voyages::Bound>,
     /// The place for settlers that a mayor wants to send, or the search for one.
     scout: Option<Scout>,
+    /// The parties that are out in unseen land.
+    scouting: scouts::Scouting,
     /// The town whose settlers have just gone to found a village, and the neighbour they go past.
     left: Option<(usize, Option<usize>)>,
     settings: bool,
@@ -472,6 +475,7 @@ impl TownPlay {
             all: false,
             bound: Vec::new(),
             scout: None,
+            scouting: scouts::Scouting::default(),
             left: None,
             settings: false,
             wide: 0.0,
@@ -498,7 +502,10 @@ impl TownPlay {
         asks.then(|| self.villages[self.looks_from()].settlement)
     }
 
-    pub fn look_in(&mut self, parcels: Vec<(u32, DVec2)>, ratings: Vec<(DVec2, Lies)>) {
+    pub fn look_in(&mut self, mut parcels: Vec<(u32, DVec2)>, mut ratings: Vec<(DVec2, Lies)>) {
+        // Nobody can tell of land that has not been seen.
+        parcels.retain(|p| self.knows(p.1));
+        ratings.retain(|r| self.knows(r.0));
         self.search.left = Some(parcels);
         self.search.ratings = ratings;
         self.search.trial = None;
@@ -625,6 +632,7 @@ impl TownPlay {
                 self.set_climate(climate);
                 let text = format!("Founded by settlers from {}. {} leads them", self.villages[from].name, self.keepers_name(number));
                 self.write(number, text, Tone::Good);
+                self.settle_in(number);
             }
             return false;
         }
@@ -637,6 +645,7 @@ impl TownPlay {
         self.add_village(v, Some((past.unwrap_or(from), road)));
         self.set_climate(climate);
         self.write(number, format!("Founded from {}", self.villages[from].name), Tone::Good);
+        self.settle_in(number);
         self.go_to(number);
         true
     }
@@ -878,7 +887,10 @@ impl TownPlay {
 
     /// Lets `dt` seconds pass.
     pub fn advance(&mut self, dt: f32) {
-        let Some((days, pace)) = self.passing().filter(|_| !self.cards_wait()) else { return };
+        let Some((days, pace)) = self.passing().filter(|_| !self.cards_wait()) else {
+            self.scouts_go(dt);
+            return;
+        };
         self.people_s += f64::from(dt.min(0.25) * pace);
         self.owed += dt * days;
         for _ in 0..MOST_DAYS {
@@ -935,6 +947,7 @@ impl TownPlay {
             for wrought in news.works {
                 self.works_heard(wrought);
             }
+            self.scouts_heard(news.scouts);
             self.note_rank();
             self.judge_ambitions();
             if self.turn_is_over() || self.evening() || self.cards_wait() {
@@ -944,6 +957,7 @@ impl TownPlay {
         }
         // What could not be caught up with is let go.
         self.owed = self.owed.min(1.0);
+        self.scouts_go(dt);
     }
 
     /// The parcels that should look different from last time, for `CdlodRenderer::set_parcel`:
@@ -1080,7 +1094,8 @@ impl TownPlay {
     pub fn point_at(&mut self, at: Option<DVec2>) {
         // The nearest, as places can lie over each other.
         let away = |s: &Spot| at.map(|at| s.place.hearth.distance(at)).filter(|d| *d < MARK_M);
-        let under = self.search.places.iter().enumerate().filter_map(|(k, p)| Some((k, away(p)?)));
+        let known = self.search.places.iter().enumerate().filter(|p| self.knows(p.1.place.hearth));
+        let under = known.filter_map(|(k, p)| Some((k, away(p)?)));
         self.search.hover = under.min_by(|a, b| a.1.total_cmp(&b.1)).map(|p| p.0);
         if self.tool == Some(Tool::Found) {
             let s = &mut self.search;
@@ -1214,7 +1229,7 @@ impl TownPlay {
         if i.key_pressed(egui::Key::T) && i.content_rect().width() < NARROW {
             if self.is_at_all() { self.all = false } else { self.turn_to_all() }
         }
-        if i.key_pressed(egui::Key::Escape) {
+        if i.key_pressed(egui::Key::Escape) && !self.put_scouts_away() {
             self.put_tool_away();
         }
     }
@@ -1283,7 +1298,7 @@ impl TownPlay {
         self.courses_mark(painter, &to_screen);
         // The parcels next door.
         rated_ground(painter, &self.search.ratings, &to_screen);
-        for (k, (v, t)) in self.villages.iter().zip(&self.county.towns).enumerate().filter(|_| self.labels) {
+        for (k, (v, t)) in self.villages.iter().zip(&self.county.towns).enumerate().filter(|(_, (v, _))| self.labels && self.knows(v.hearth)) {
             let ours = self.county.is_players(k);
             if far {
                 village_label(painter, pen.dressed(v.dress), to_screen(v.hearth), &v.name, t, ours);
@@ -1340,13 +1355,16 @@ impl TownPlay {
                 continue;
             }
             let at = self.place(&legs, self.come(s));
+            if !self.knows(at) {
+                continue;
+            }
             // Loads sent together would lie on each other.
             let same = |o: &&Shipment| (o.from, o.to, o.left) == (s.from, s.to, s.left);
             let row = self.county.shipments()[..k].iter().filter(same).count();
             let text = format!("{} {} to {}", s.amount, good_name(s.good).to_lowercase(), self.villages[s.to].name);
             label(painter, pen, to_screen(at) + egui::vec2(0.0, row as f32 * 20.0), text, Tone::Trade);
         }
-        for (at, text) in &self.at_sea {
+        for (at, text) in self.at_sea.iter().filter(|s| self.knows(s.0)) {
             label(painter, pen, to_screen(*at) + egui::vec2(0.0, 34.0), text.clone(), Tone::Trade);
         }
         for (k, l) in self.county.waiting().iter().enumerate() {
@@ -1362,6 +1380,9 @@ impl TownPlay {
             }
             let on_road = || self.place(&self.legs_now(m.from, m.to), self.merchant_come(m));
             let at = m.is_in().map_or_else(on_road, |k| self.villages[k].hearth);
+            if !self.knows(at) {
+                continue;
+            }
             // Several may be in a village: over its name, and clear of the people at the fire.
             let same = |o: &&Merchant| m.left == 0 && (o.to, o.left) == (m.to, 0);
             let row = self.county.merchants()[..k].iter().filter(same).count();

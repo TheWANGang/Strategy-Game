@@ -155,13 +155,19 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
 - The people to be seen are the village's own (`TownPlay::new_folk`, `CdlodRenderer::set_folk`): one
   for each, at their job, by a clock that stops with the game. The world's other roads and all
   travellers are left out.
+- "Unknown land" in the World panel, `?unknown=1` or `VIEWER_UNKNOWN=1`: a new game shows only the land near the first village,
+  and a cloud covers the rest (`src/cdlod/unknown.rs`, its look in `art/unknown.wgsl`). "Send scouts" by the buildings sends two people
+  without a job: click the ground to send them, Shift-click to go on from there, drag the way to go by somewhere else. They
+  find their way by what has been seen, and each evening go round what turned out to be in it. The rules are
+  `sim::town::scouts`, the rest `src/town/scouts.rs`. A band sees the land in the same way before it settles, and parties on
+  foot share their controls (`src/lead.rs`). The more land has been seen, the further out the view goes (`Camera::stay_near`). Off unless asked for.
 - Not shared in multiplayer.
 - It saves itself every few seconds and when the page is left or covered, in the browser's storage for this page (natively
   in the app's folder), and opens again paused where it was. Settings has a new game, which keeps the last one, and the way
   back to it. A save holds the state and not the orders (`src/town/save.rs`, `src/saves.rs`), so later rules go on with
   it: what is new starts as in a new game, and buildings move if their village is laid out differently. Something new in
   the state needs `#[serde(default)]`, and something renamed `#[serde(alias = "...")]`; the tests open saves of older
-  builds. The band before it settles is not saved, and a game stays in the browser it was played in.
+  builds. A band is saved too, before it settles. A game stays in the browser it was played in.
 
 ## Run locally
 

@@ -9,7 +9,7 @@ use sim::town::county::METRES_A_DAY;
 use super::reasons::Reason;
 use super::*;
 use super::desk::{is_phone, under_clock};
-use crate::saves::{Kept, SHORT};
+use crate::saves::SHORT;
 use crate::style::{self, Dress, Face, Icon, LEFT, Look, NARROW, Part, Pen, RIGHT, Row, Stuff, Style, Tone};
 
 /// The size the ledger is drawn for (`Pen::k`).
@@ -137,7 +137,9 @@ impl TownPlay {
         self.view_buttons(ctx, pen);
         let asks = if self.settings { self.settings_card(ctx, pen, look) } else { Asks::default() };
         self.order_card(ctx, pen);
-        self.building_card(ctx, pen);
+        if !self.scouts_card(ctx, pen) {
+            self.building_card(ctx, pen);
+        }
         self.court_card(ctx, pen);
         self.loyalty_card(ctx, pen);
         self.settlers_card(ctx, pen);
@@ -367,7 +369,7 @@ impl TownPlay {
             self.leaving = !asks.anew && !stay;
             return pen.space(ui, 10.0);
         }
-        let _ = match self.saving_fails() {
+        let _ = match self.kept.why_not() {
             Some(why) => pen.words(ui, why, Face::Text, 17.0, p.tone(Tone::Poor)),
             None => pen.words(ui, "The game saves itself. Open this page again to go on.", Face::Italic, 17.0, p.dim),
         };
@@ -382,18 +384,10 @@ impl TownPlay {
         }
     }
 
-    fn saving_fails(&self) -> Option<&'static str> {
-        match self.kept {
-            Kept::Yes => None,
-            Kept::Elsewhere => Some("This game is open in another window, which saves it. What you do here is not saved. Reload this page to go on here."),
-            Kept::No => Some("This browser does not let the game be saved: it may be a private window, or out of room."),
-        }
-    }
-
     /// What is amiss, and with it whether the game is not being saved.
     pub(super) fn notes_and_saving(&self) -> Vec<Note> {
         let mut out = self.notes();
-        if let Some(why) = self.saving_fails() {
+        if let Some(why) = self.kept.why_not() {
             out.insert(0, Note { tone: Tone::Poor, icon: Icon::Read, text: "This game is not being saved".into(), hint: why.into() });
         }
         out
@@ -627,6 +621,9 @@ impl TownPlay {
         }
         if !self.is_ours() {
             return out;
+        }
+        if let Some(n) = self.scouts_note() {
+            note(n.tone, n.icon, n.text, &n.hint);
         }
         if t.is_broke() {
             let hint = "Everybody got a part of their pay, and one in ten quits a day until all are paid in full. Lower salaries, pay for fewer jobs, raise taxes, or have more for people to buy";
@@ -1031,6 +1028,15 @@ impl TownPlay {
         let on = self.tool == Some(Tool::Demolish);
         if row.put(half + 10.0, vec2(half, 50.0), |ui: &mut Ui| plaque(ui, pen, Icon::Pick, "Demolish", "take a building down", None, on)).clicked() {
             pick = Some(Tool::Demolish);
+        }
+        if self.has_scouts() {
+            let (name, hint) = self.scouts_hint();
+            let mut row = pen.bare_row(ui, 56.0);
+            if row.put(0.0, vec2(half, 50.0), |ui: &mut Ui| plaque(ui, pen, Icon::Sign, name, "to see what land there is", None, false)).on_hover_text(hint).clicked() {
+                self.send_or_find_scouts();
+                // They are led on the map, which this covers.
+                self.open &= !is_phone(ui.ctx()) || self.refusal.is_some();
+            }
         }
         pen.words(ui, "Building graphics are placeholders", Face::Italic, 16.0, p.dim);
         if let Some(tool) = pick {
