@@ -250,7 +250,7 @@ fn close_at(q: vec2<f32>, half: vec2<f32>, seed: u32) -> vec4<f32> {
 
 // Flowers in a meadow come in drifts of one kind.
 fn meadow_flower(xz: vec2<f32>, px: f32) -> u32 {
-    if speck(xz, px, 324u) > 0.34 * smoothstep(0.3, 0.8, vnoise(xz / 8.0, 320u)) {
+    if season() == 2 || speck(xz, px, 324u) > 0.34 * smoothstep(0.3, 0.8, vnoise(xz / 8.0, 320u)) {
         return 0u;
     }
     let kind = vnoise(xz / 31.0, 321u);
@@ -354,7 +354,7 @@ fn farm_look(straight: vec2<f32>, bent: vec2<f32>, edge: f32, gate: vec2<f32>, h
             } else if grows && r < 1.4 {
                 o.mat = MAT_SOIL;
                 o.ao = 0.15;
-            } else if grows && season() == 3 && r < 5.0 && own > 0.8 {
+            } else if grows && season() == 3 && season_third() == 2 && r < 5.0 && own > 0.8 {
                 o.mat = MAT_LINEN; // fallen petals
             }
         }

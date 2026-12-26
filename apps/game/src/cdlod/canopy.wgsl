@@ -129,12 +129,14 @@ fn canopy_at_px(world: vec2<f32>, local_xz: vec2<f32>, px: f32, ok: bool) -> Can
     // bare crowns in the floor's muted tones, as single bare trees over their floor read.
     if species_is_deciduous(sp) && sp != SP_LARCH {
         let leaf = leaf_amount(cv_noise(world / 90.0, 409u) - 0.5);
-        if season() == 1 {
+        if has_turned(cv_noise(world / 70.0, 411u)) {
             o.mat = MAT_AUTUMN;
+        } else if is_fresh(cv_noise(world / 40.0, 413u)) {
+            o.mat = MAT_BIRCH;
         }
-        if leaf < 0.3 {
-            // Bare crowns: the same stands, in the muted tones of twigs over the forest floor.
-            o.mat = MAT_FLOOR;
+        if leaf < 0.12 {
+            // Bare crowns: the same stands, in the brown of twigs and fallen leaves.
+            o.mat = select(MAT_BARK, MAT_LITTER, cv_noise(world / 24.0, 412u) > 0.62);
             o.tone = o.tone * 0.6 + 0.3;
         }
     }

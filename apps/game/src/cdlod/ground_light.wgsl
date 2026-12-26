@@ -29,6 +29,18 @@ fn lt_at(xz: vec2<f32>) -> LatPoint {
     return lat_out[lat_slot(vec2<i32>(round(xz / lat.b.x)))];
 }
 
+// How much snow the season lays at a world point (art/weather.wgsl `winter_snow`).
+fn lt_winter(xz: vec2<f32>) -> f32 {
+    if !is_frosty() {
+        return 0.0;
+    }
+    let q = xz / cover_cell_m() - 0.5;
+    let c = vec2<i32>(floor(q));
+    let row0 = vec2<u32>(cover_texel(c).a, cover_texel(c + vec2<i32>(1, 0)).a) >> vec2<u32>(8u);
+    let row1 = vec2<u32>(cover_texel(c + vec2<i32>(0, 1)).a, cover_texel(c + vec2<i32>(1, 1)).a) >> vec2<u32>(8u);
+    return winter_snow(cold_between(row0, row1, fract(q)));
+}
+
 const CANOPY_TOP_M: f32 = 12.0;
 
 @compute @workgroup_size(8, 8)
@@ -93,7 +105,7 @@ fn light_dab(c: vec2<i32>, idx: u32) {
         // Facets: the ground is lit as world-fixed cells (never under an art pixel), each
         // tilted its own way at three nested sizes, the way a crown's leaf cells each face
         // the sun their own way. How faceted a material is is art's (art/ground.wgsl).
-        if snow_covers(n0, xz, art) {
+        if snow_covers(n0, xz, art, lt_winter(xz)) {
             id = MAT_SNOW;
         }
         var n = n0;

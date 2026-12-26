@@ -40,6 +40,7 @@ mod overseas;
 pub mod cargo_boats;
 mod ships;
 mod things;
+pub mod season;
 pub mod weather;
 mod gpu;
 mod forest;
@@ -511,6 +512,8 @@ pub struct CdlodRenderer {
     clock: web_time::Instant,
     time_override_s: Option<f32>,
     pub weather: weather::Weather,
+    /// The time of year: what the game's calendar says, or summer.
+    pub season: season::Season,
     compose: Compose,
     shadow_tex: wgpu::Texture,
     shadow_view: wgpu::TextureView,
@@ -684,6 +687,7 @@ impl CdlodRenderer {
                 texture_entry(7, wgpu::ShaderStages::FRAGMENT, nf),
                 texture_entry(8, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Uint),
                 storage_entry(9, wgpu::ShaderStages::FRAGMENT),
+                texture_entry(10, wgpu::ShaderStages::FRAGMENT, wgpu::TextureSampleType::Uint),
             ],
         });
         let light_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -785,6 +789,7 @@ impl CdlodRenderer {
             clock: web_time::Instant::now(),
             time_override_s: None,
             weather: weather::Weather::from_env(),
+            season: season::Season::from_env(),
             compose,
             shadow_tex,
             shadow_view,
@@ -2420,7 +2425,7 @@ impl CdlodRenderer {
         // What is in the air over the view.
         let mut air = birds::Air::new(target_world, eye_dir, half_width_m, out_w as f32 / out_h.max(1) as f32, art_px_m, time_s as f64, origin);
         if self.birds_on {
-            self.birds.draw(&mut air, &self.heights, season(), &self.weather);
+            self.birds.draw(&mut air, &self.heights, self.season.of, &self.weather);
         }
         let bird_buf = vertex_buf("cdlod birds", bytemuck::cast_slice(&air.birds));
         let bird_count = air.birds.len() as u32;
@@ -2449,6 +2454,7 @@ impl CdlodRenderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
         });
 
+        let (season, time_of_year) = self.season.uniform();
         let frame = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
             inv_view_proj: inv_view_proj.to_cols_array_2d(),
@@ -2457,7 +2463,7 @@ impl CdlodRenderer {
                 origin.origin_m.x as f32,
                 0.0,
                 origin.origin_m.z as f32,
-                season() as f32,
+                season,
             ],
             tile_rect,
             focus: [
@@ -2477,7 +2483,7 @@ impl CdlodRenderer {
                 w[1][3] = fire_heat * (1.0 - 0.45 * self.weather.rain);
                 w
             },
-            screen: [out_w as f32, out_h as f32, 0.0, 0.0],
+            screen: [out_w as f32, out_h as f32, time_of_year[0], time_of_year[1]],
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
 
@@ -2526,7 +2532,7 @@ impl CdlodRenderer {
             out_w as f32,
             out_h as f32,
             self.settlements_rev as f32,
-            season() as f32,
+            self.season.key(),
             hearth[0] + frame.origin[0],
             hearth[2] + frame.origin[2],
             hearth[3],
@@ -2588,6 +2594,7 @@ impl CdlodRenderer {
                 dab_px: dab_px(half_width_m, out_w),
                 reach,
                 hearth,
+                season: self.season,
                 marks: [deco_counts[0], deco_counts[1], self.settlements_rev],
                 has_cover: self.cover_view.is_some(),
                 focus_local,
@@ -2699,7 +2706,7 @@ impl CdlodRenderer {
             self.last_tracks = tracks.to_vec();
         }
         let things_key = ThingsKey {
-            view: [yaw_deg, pitch_deg, half_width_m, season() as f32],
+            view: [yaw_deg, pitch_deg, half_width_m, self.season.key()],
             settlements_rev: self.settlements_rev,
             places_rev,
             roads: (roads_on, self.played_roads.len()),
@@ -2831,6 +2838,10 @@ impl CdlodRenderer {
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(g_dab_view) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.borders.parcel_view) },
                 wgpu::BindGroupEntry { binding: 9, resource: self.borders.buf.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: wgpu::BindingResource::TextureView(self.cover_view.as_ref().expect("load_world uploads the land cover")),
+                },
             ],
         });
         self.things.light(&mut encoder, &self.things_light_pipeline, &light_bg, self.prof_r(10));
@@ -3664,7 +3675,7 @@ mod tests {
 
 /// Uploads worldgen's land cover (one texel per cell) for `cover.wgsl`:
 /// r = canopy | cover << 8, g = species_a | species_b << 8, b = species_mix | stand_age << 8,
-/// a = habitat.
+/// a = habitat | coldest month << 8 (season.rs `cold_byte`).
 fn create_cover_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -3677,7 +3688,7 @@ fn create_cover_texture(
         texels.push(u16::from(t.canopy[i]) | u16::from(t.cover[i]) << 8);
         texels.push(u16::from(t.species_a[i]) | u16::from(t.species_b[i]) << 8);
         texels.push(u16::from(t.species_mix[i]) | u16::from(t.stand_age[i]) << 8);
-        texels.push(u16::from(t.habitat[i]));
+        texels.push(u16::from(t.habitat[i]) | u16::from(season::cold_byte(t.cold_month_c[i])) << 8);
     }
     let size = wgpu::Extent3d {
         width: w as u32,
@@ -3710,16 +3721,4 @@ fn create_cover_texture(
         size,
     );
     tex.create_view(&wgpu::TextureViewDescriptor::default())
-}
-
-/// The season the trees and the far canopy show (cover.wgsl `season`): 0 summer, 1 autumn, 2 winter, 3 spring.
-/// From TREE_SEASON for now; the game's calendar will set it.
-pub(super) fn season() -> i32 {
-    static SEASON: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
-    *SEASON.get_or_init(|| match std::env::var("TREE_SEASON").as_deref() {
-        Ok("autumn") => 1,
-        Ok("winter") => 2,
-        Ok("spring") => 3,
-        _ => 0,
-    })
 }

@@ -6,6 +6,7 @@ use eframe::egui_wgpu::wgpu;
 use crate::band::{self, BandPlay};
 use crate::cdlod::borders::{self, HoverKind};
 use crate::cdlod::config::ScaleConfig;
+use crate::cdlod::season::Season;
 use crate::cdlod::weather::Weather;
 use crate::climate::Climate;
 use crate::cdlod::{self, CdlodRenderer, Looked};
@@ -1313,6 +1314,12 @@ impl ViewerApp {
         if let Some(town) = &self.town {
             self.cdlod.set_cart_roads(&town.cart_roads());
         }
+        self.cdlod.season = match &self.town {
+            Some(town) => town.season(),
+            // They settle on the first day of a spring.
+            None if self.band.is_some() => Season::of_day(0, sim::town::SEASON_DAYS),
+            None => Season::from_env(),
+        };
         self.cdlod.people_s = self
             .town
             .as_ref()

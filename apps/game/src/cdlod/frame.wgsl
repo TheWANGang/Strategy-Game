@@ -15,7 +15,7 @@ struct Frame {
     hearth: vec4<f32>,    // xyz: nearest settlement hearth (local), w: active (0/1)
     weather: vec4<f32>,   // x: cloud cover, y: rain, z: snowfall, w: lightning (0..1; weather.rs)
     weather_ground: vec4<f32>, // x: wetness, y: settled snow (0..1), z: wind (m/s), w: how well the hearth burns (1: as it mostly does)
-    screen: vec4<f32>,    // xy: the picture's size (pixels)
+    screen: vec4<f32>,    // xy: the picture's size (pixels), z: third of the season (0 early .. 2 late), w: °C above the coldest month's (season.rs)
 }
 
 @group(0) @binding(0) var<uniform> u: Frame;
