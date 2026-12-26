@@ -26,6 +26,8 @@ const SETTINGS: usize = AMBITIONS + 1;
 const CELLS: usize = SETTINGS + 1;
 /// How wide the card for the tool in hand is.
 pub(super) const CARD: f32 = 360.0;
+/// Over the goods.
+pub(super) const WHERE_IT_GOES: &str = "Click a good to see where it goes, and to decide it.";
 /// More at work or wanted than this is told in numbers and not scored.
 const MOST_SCORED: u32 = 10;
 /// How many notes the foot of a page has room for.
@@ -814,21 +816,22 @@ impl TownPlay {
     }
 
     /// What the village holds, how fast it comes and goes, and what it costs.
-    fn goods_page(&self, ui: &mut Ui, pen: Pen) {
+    fn goods_page(&mut self, ui: &mut Ui, pen: Pen) {
         let p = pen.p;
         pen.band(ui, "Of goods", Part::Goods)
             .on_hover_text(format!("The village's stock, and what each good costs here: wood for a home for a day, or one of anything else. A price rises when what is there would last less than {FAIR_DAYS} days, and falls when it would last longer. People buy what they need first and then what they want. What is short goes to townsfolk first"));
+        pen.words(ui, WHERE_IT_GOES, Face::Italic, 16.0, p.dim);
         let mut row = pen.bare_row(ui, 20.0);
         let end = row.width();
         let ends = [end - 180.0, end - 124.0, end - 74.0, end];
         for (x, head) in ends.into_iter().zip(["in store", "a day", "price", "lasts"]) {
             row.right(x, head, Face::Italic, 16.0, p.dim);
         }
-        let t = self.town();
-        let mut line = |icon: Icon, name: &str, has: u32, net: i64, price: Option<u32>, lasts: (String, Tone), hints: [String; 2]| {
+        let line = |ui: &mut Ui, on: bool, icon: Icon, name: &str, has: u32, net: i64, price: Option<u32>, lasts: (String, Tone), hints: [String; 2]| {
             let mut row = pen.row(ui, 37.0);
+            let clicked = row.ui.interact(row.rect, row.ui.scope_id().with(("goods", name)), Sense::click()).clicked();
             row.icon(0.0, icon);
-            row.left(46.0, name, Face::Text, 19.0, p.ink).on_hover_text(&hints[0]);
+            row.left(46.0, name, if on { Face::Bold } else { Face::Text }, 19.0, p.ink).on_hover_text(&hints[0]);
             row.right(ends[0], has, Face::Text, 19.0, p.ink).on_hover_text(&hints[0]);
             let (change, face, colour) = match net {
                 0 => ("0".to_string(), Face::Text, p.dim),
@@ -842,8 +845,10 @@ impl TownPlay {
             }
             let colour = if lasts.1 == Tone::Plain { p.dim } else { p.tone(lasts.1) };
             row.right(ends[3], lasts.0, Face::Text, 19.0, colour).on_hover_text(&hints[1]);
+            clicked
         };
         for g in self.known_goods() {
+            let t = self.town();
             let (made, used) = t.flow(g);
             let (has, net) = (t.stock().get(g), i64::from(made) - i64::from(used));
             let rots = match g.spoils() {
@@ -851,8 +856,12 @@ impl TownPlay {
                 n => format!(", of which {} went bad: {}.{}% of the stock does each day", t.spoils(g) / 1000, n / 10, n % 10),
             };
             let hint = format!("{made} made, {used} used{rots}. People eat more of the food that is cheap");
-            line(good_icon(g), good_name(g), has, net, Some(t.price(g)), lasts(has, net), ["What the village has of it".into(), hint]);
+            if line(ui, self.shares.is_open(g), good_icon(g), good_name(g), has, net, Some(t.price(g)), lasts(has, net), ["What the village has of it".into(), hint]) {
+                self.shares.turn_to(g);
+            }
+            self.shares_of(ui, pen, g);
         }
+        let t = self.town();
         if t.has(Resource::Hunt) {
             let net = i64::from(t.hunt_flow());
             let (left, hint) = match t.hunt_lasts() {
@@ -861,7 +870,7 @@ impl TownPlay {
                 None => (lasts(t.hunt(), net), "What grows back, less what the hunters kill"),
             };
             let where_from = format!("The meat still running about in the woods of this parcel, {HUNT_FULL} at most");
-            line(Icon::Hunt, "Game in the woods", t.hunt(), net, None, left, [where_from, hint.into()]);
+            line(ui, false, Icon::Hunt, "Game in the woods", t.hunt(), net, None, left, [where_from, hint.into()]);
         }
         pen.space(ui, 12.0);
     }
@@ -1102,9 +1111,15 @@ impl TownPlay {
             let good = good_name(r.good).to_lowercase();
             let should = self.county.should_have(&r);
             let there = self.county.towns[r.to].stock().get(r.good);
-            two_lines(&mut row, pen, format!("{}: {} days of {good}", name(r.to), r.days), format!("from {}, {there} of {should}, {}", name(r.from), going(r.going)));
+            let (what, how) = match r.a_day {
+                Some(n) => (format!("{}: {n} {good} a day", name(r.to)), format!("from {}, {}", name(r.from), if n == 0 { "none is to go" } else { going(r.going) })),
+                None => (format!("{}: {} days of {good}", name(r.to), r.days), format!("from {}, {there} of {should}, {}", name(r.from), going(r.going))),
+            };
+            two_lines(&mut row, pen, what, how);
             let button = |text| Button::new(pen.rich(text, Face::Text, 18.0));
-            if r.going == Going::Stopped {
+            if r.a_day.is_some() && r.going != Going::Stopped {
+                // It is set where the good is (shares.rs).
+            } else if r.going == Going::Stopped {
                 let can = self.county.is_players(r.from) && self.county.is_players(r.to);
                 let b = row.put_if(can, end - 130.0, vec2(68.0, 32.0), button("Start"));
                 if b.on_disabled_hover_text("Not while the town is not yours").clicked() {
@@ -1673,7 +1688,7 @@ const fn going(g: Going) -> &'static str {
     }
 }
 
-fn not_routed(why: RouteError) -> String {
+pub(super) fn not_routed(why: RouteError) -> String {
     match why {
         RouteError::NotTheirs => "Both towns have to be yours".into(),
         RouteError::NoTradingPost => "That needs a finished trading post".into(),
