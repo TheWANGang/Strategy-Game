@@ -1,11 +1,13 @@
 //! The main menu: what there is before a game, over a view of a world. Every game starts here, and
-//! starts the same way: with a band of settlers (band.rs), alone or with a friend.
+//! starts the same way: with a band of settlers (band.rs), alone or together with others who meet in
+//! a lobby.
 
 use eframe::egui::{self, Align2, Button, Ui, vec2};
 
 use crate::app::GenRequest;
+use crate::net::client::{Lobby, SEATS};
 use crate::style::{Face, Look, Pen, Style, Tone};
-use crate::town::{card, heading, look_rows};
+use crate::town::{card, heading, look_rows, players};
 use crate::world;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -23,11 +25,17 @@ pub enum Ask {
     /// The game that is stored, or the one before it.
     GoOn,
     GoBack,
-    /// A new game, perhaps with the door open for a friend.
-    New { together: bool },
+    /// A new game alone.
+    New,
+    /// A lobby for a new game with others.
+    Open,
+    /// In the lobby: all of them set out.
+    SetOut,
+    Ready(bool),
+    Leave,
     /// Another world for that, as its page is opened.
     Another,
-    /// To a friend's room, perhaps by way of another server.
+    /// To somebody's room, perhaps by way of another server.
     Join { room: String, signal: Option<String> },
     Tools,
     Quit,
@@ -36,9 +44,7 @@ pub enum Ask {
 #[derive(Default)]
 pub struct Menu {
     pub page: Page,
-    /// The new game is one with a friend.
-    together: bool,
-    /// Where the friend is, as typed.
+    /// Where the others are, as typed.
     address: String,
     /// The size of the interface while its slider is held.
     dragged: Option<u32>,
@@ -54,6 +60,20 @@ pub struct About<'a> {
     /// Why it did not work to join somebody.
     pub trouble: Option<&'a str>,
     pub look: &'a mut Look,
+    /// What the player is called.
+    pub name: &'a mut String,
+    pub lobby: Option<Room<'a>>,
+}
+
+/// The lobby the player is in.
+pub struct Room<'a> {
+    pub name: &'a str,
+    pub link: Option<&'a str>,
+    /// As the host tells of it. None till the first word from there.
+    pub lobby: Option<&'a Lobby>,
+    /// Who of them the player is.
+    pub me: &'a str,
+    pub is_host: bool,
 }
 
 /// How wide it is, on a page of the usual size.
@@ -118,8 +138,8 @@ impl Menu {
         }
         let mut ask = None;
         let title = match self.page {
+            _ if about.lobby.is_some() => "The lobby",
             Page::Main => "Strategy Game",
-            Page::New if self.together => "A new game together",
             Page::New => "A new game",
             Page::Together => "Play together",
             Page::Settings => "Settings",
@@ -130,9 +150,10 @@ impl Menu {
             heading(ui, pen, "", title, pen.p.ink);
             pen.space(ui, 14.0);
             match self.page {
+                _ if about.lobby.is_some() => ask = lobby(ui, pen, about),
                 Page::Main => ask = self.main(ui, pen, &about),
                 Page::New => ask = self.new_game(ui, pen, about),
-                Page::Together => ask = self.play_together(ui, pen, &about),
+                Page::Together => ask = self.play_together(ui, pen, about),
                 Page::Settings => {
                     look_rows(ui, pen, about.look, &mut self.dragged);
                     pen.space(ui, 14.0);
@@ -154,10 +175,10 @@ impl Menu {
             ask = Some(Ask::GoOn);
         }
         if entry(ui, pen, true, "New game", "Lead a band of settlers, and choose where to stay") {
-            (self.page, self.together) = (Page::New, false);
+            self.page = Page::New;
             ask = Some(Ask::Another);
         }
-        if entry(ui, pen, true, "Play together", "Two bands in one world, each on their own computer") {
+        if entry(ui, pen, true, "Play together", &format!("Up to {SEATS} bands in one world, each on their own computer")) {
             self.page = Page::Together;
         }
         if entry(ui, pen, true, "Settings", "") {
@@ -181,46 +202,8 @@ impl Menu {
     }
 
     fn new_game(&mut self, ui: &mut Ui, pen: Pen, about: About) -> Option<Ask> {
-        let (p, k) = (pen.p, pen.k);
-        let choice = |ui: &mut Ui, name: &str, id: &str, now: &mut usize, all: &[&str]| {
-            let mut row = pen.row(ui, 44.0);
-            let end = row.width();
-            row.left(0.0, name, Face::Text, 19.0, p.ink);
-            row.put(110.0, vec2(end - 110.0, 30.0), |ui: &mut Ui| {
-                let shown = pen.rich(capital(all[*now]), Face::Text, 18.0);
-                let choice = egui::ComboBox::from_id_salt(id).width(ui.available_width()).selected_text(shown);
-                choice
-                    .show_ui(ui, |ui| {
-                        for (i, name) in all.iter().enumerate() {
-                            ui.selectable_value(now, i, capital(name));
-                        }
-                    })
-                    .response
-            });
-        };
-        choice(ui, "World", "new world", &mut about.request.preset, &world::PRESETS);
-        choice(ui, "Land", "new land", &mut about.request.size, &world::ROOMS);
-        let mut row = pen.row(ui, 44.0);
-        let end = row.width();
-        row.left(0.0, "Number", Face::Text, 19.0, p.ink).on_hover_text("The same number gives the same world again");
-        row.put(110.0, vec2(end - 210.0, 30.0), |ui: &mut Ui| {
-            ui.spacing_mut().interact_size.x = ui.available_width();
-            ui.add(egui::DragValue::new(&mut about.request.seed).speed(1).custom_formatter(|n, _| format!("{n:.0}")))
-        });
-        let mut another = false;
-        if row.put(end - 90.0, vec2(90.0, 30.0), Button::new(pen.rich("Another", Face::Text, 17.0))).clicked() {
-            another = true;
-        }
-        pen.space(ui, 6.0);
-        let mut row = pen.bare_row(ui, 34.0 * k.min(1.0));
-        let wide = row.width();
-        row.put(0.0, vec2(wide, 30.0), |ui: &mut Ui| ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.checkbox(about.unknown, pen.rich("Nobody knows the land yet", Face::Text, 18.0))).inner)
-            .on_hover_text("You see only what your people have seen. Later, scouts find the rest");
-        pen.space(ui, 6.0);
-        if self.together {
-            pen.words(ui, "Once you are there, send your friend the link. Their band starts beside yours.", Face::Text, 17.0, p.ink);
-            pen.space(ui, 6.0);
-        }
+        let p = pen.p;
+        let another = world_rows(ui, pen, about.request, about.unknown);
         if let Some(game) = about.game {
             pen.words(ui, format!("Your game now ({game}) becomes the game before, if it is worth keeping."), Face::Italic, 16.0, p.dim);
             pen.space(ui, 6.0);
@@ -228,40 +211,41 @@ impl Menu {
         // A second click in the same place changes nothing.
         match pair(ui, pen, ["Back", "Set out"]) {
             [true, _] => {
-                self.page = if self.together { Page::Together } else { Page::Main };
+                self.page = Page::Main;
                 None
             }
-            [_, true] => Some(Ask::New { together: self.together }),
+            [_, true] => Some(Ask::New),
             _ => another.then_some(Ask::Another),
         }
     }
 
-    fn play_together(&mut self, ui: &mut Ui, pen: Pen, about: &About) -> Option<Ask> {
+    fn play_together(&mut self, ui: &mut Ui, pen: Pen, about: About) -> Option<Ask> {
         let p = pen.p;
         let mut ask = None;
         if let Some(why) = about.trouble {
             pen.words(ui, format!("{why}."), Face::Bold, 18.0, p.tone(Tone::Poor));
             pen.space(ui, 8.0);
         }
-        pen.words(ui, "You are both in the same world from the start, each with a band of settlers. Settle beside each other or far apart, and trade.", Face::Text, 18.0, p.ink);
+        pen.words(ui, format!("Up to {SEATS} of you in one world from the start, each with a band of settlers and a place of their own. Settle, and trade with each other."), Face::Text, 18.0, p.ink);
+        pen.space(ui, 10.0);
+        name_row(ui, pen, about.name);
         pen.space(ui, 12.0);
-        if entry(ui, pen, true, "Start a new game together", "Your friend joins by a link that you send") {
-            (self.page, self.together) = (Page::New, true);
-            ask = Some(Ask::Another);
+        if entry(ui, pen, true, "Open a lobby", "The others join by a link that you send") {
+            ask = Some(Ask::Open);
         }
-        pen.words(ui, "Or join a friend, by their link or the name of their room:", Face::Text, 18.0, p.ink);
+        pen.words(ui, "Or join one, by its link or name:", Face::Text, 18.0, p.ink);
         pen.space(ui, 4.0);
         let mut row = pen.bare_row(ui, 42.0);
         let end = row.width();
         let to = address(&self.address);
-        let field = row.put(0.0, vec2(end - 100.0, 34.0), egui::TextEdit::singleline(&mut self.address).font(pen.font(Face::Text, 18.0)).hint_text("amber-birch-123"));
+        let field = row.put(0.0, vec2(end - 100.0, 34.0), egui::TextEdit::singleline(&mut self.address).font(pen.font(Face::Text, 18.0)).hint_text(pen.rich("amber-birch-123", Face::Text, 18.0)));
         let entered = field.lost_focus() && ui_enter(&field);
         let clicked = row.put_if(to.is_some(), end - 90.0, vec2(90.0, 34.0), Button::new(pen.rich("Join", Face::Bold, 18.0))).clicked();
         if let Some((room, signal)) = to.filter(|_| entered || clicked) {
             ask = Some(Ask::Join { room, signal });
         }
         if let Some(game) = about.game {
-            pen.words(ui, format!("To play on with {game}, press Continue. A friend can be invited there too, and one who has played along before comes back to what is theirs."), Face::Italic, 16.0, p.dim);
+            pen.words(ui, format!("To play on with {game}, press Continue. Others can be let in there too, and who has played along before comes back to what is theirs."), Face::Italic, 16.0, p.dim);
         }
         pen.space(ui, 10.0);
         if pair(ui, pen, ["Back", ""])[0] {
@@ -269,6 +253,118 @@ impl Menu {
         }
         ask
     }
+}
+
+/// What the player is called. It is made tidy once they have typed it.
+fn name_row(ui: &mut Ui, pen: Pen, name: &mut String) {
+    let mut row = pen.bare_row(ui, 42.0);
+    let end = row.width();
+    row.left(0.0, "Your name", Face::Text, 19.0, pen.p.ink);
+    row.put(110.0, vec2(end - 110.0, 34.0), egui::TextEdit::singleline(name).id_salt("player's name").font(pen.font(Face::Text, 18.0)).char_limit(16));
+}
+
+/// Who is there, the world they set out in, and when.
+fn lobby(ui: &mut Ui, pen: Pen, about: About) -> Option<Ask> {
+    let p = pen.p;
+    let mut ask = None;
+    let room = about.lobby?;
+    if let Some(why) = about.trouble {
+        pen.words(ui, format!("{why}."), Face::Bold, 18.0, p.tone(Tone::Poor));
+        pen.space(ui, 6.0);
+    }
+    let mut row = pen.bare_row(ui, 40.0);
+    let end = row.width();
+    row.left(0.0, room.name, Face::Bold, 21.0, p.ink).on_hover_text("The name of the lobby, by which others can join");
+    let (copies, what) = room.link.map_or(("Copy name", room.name), |link| ("Copy link", link));
+    if row.put(end - 130.0, vec2(130.0, 32.0), Button::new(pen.rich(copies, Face::Text, 17.0))).on_hover_text(what).clicked() {
+        row.ui.ctx().copy_text(what.into());
+    }
+    pen.space(ui, 6.0);
+    name_row(ui, pen, about.name);
+    pen.space(ui, 6.0);
+    let Some(lobby) = room.lobby else {
+        pen.words(ui, "One moment…", Face::Italic, 17.0, p.dim);
+        pen.space(ui, 10.0);
+        return pair(ui, pen, ["Leave", ""])[0].then_some(Ask::Leave);
+    };
+    players::seated(ui, pen, &lobby.players, room.me);
+    let free = SEATS.saturating_sub(lobby.players.len());
+    pen.words(ui, if free == 0 { "The lobby is full.".to_string() } else { format!("Room for {free} more. Others can still join once you have set out.") }, Face::Italic, 16.0, p.dim);
+    pen.space(ui, 8.0);
+    if room.is_host {
+        if world_rows(ui, pen, about.request, about.unknown) {
+            ask = Some(Ask::Another);
+        }
+    } else {
+        let world = &lobby.world;
+        let land = world::ROOMS.get(world.size).copied().unwrap_or_default();
+        pen.words(ui, format!("{}, {} land, number {}{}", capital(&world.preset), land.to_lowercase(), world.seed, if lobby.unknown { ". Nobody knows the land yet" } else { "" }), Face::Text, 18.0, p.ink);
+        pen.space(ui, 6.0);
+    }
+    pen.words(ui, "Each starts on their own land, a few days' walk from the others.", Face::Italic, 16.0, p.dim);
+    if let Some(game) = about.game {
+        pen.words(ui, format!("Your game now ({game}) becomes the game before, if it is worth keeping."), Face::Italic, 16.0, p.dim);
+    }
+    pen.space(ui, 8.0);
+    let ready = lobby.players.iter().find(|s| s.id == room.me).is_some_and(|s| s.ready);
+    let does = match (room.is_host, ready) {
+        (true, _) => "Set out",
+        (_, true) => "Not ready",
+        (_, false) => "Ready",
+    };
+    let waits = lobby.players.iter().filter(|s| !s.ready).count();
+    if room.is_host && waits > 0 {
+        pen.words(ui, format!("{} not ready yet. You can set out all the same.", if waits == 1 { "One is".into() } else { format!("{waits} are") }), Face::Text, 17.0, p.tone(Tone::Fair));
+        pen.space(ui, 4.0);
+    }
+    match pair(ui, pen, ["Leave", does]) {
+        [true, _] => Some(Ask::Leave),
+        [_, true] if room.is_host => Some(Ask::SetOut),
+        [_, true] => Some(Ask::Ready(!ready)),
+        _ => ask,
+    }
+}
+
+/// The choice of a world. True if the player wants just any other.
+fn world_rows(ui: &mut Ui, pen: Pen, request: &mut GenRequest, unknown: &mut bool) -> bool {
+    let (p, k) = (pen.p, pen.k);
+    let choice = |ui: &mut Ui, name: &str, id: &str, now: &mut usize, all: &[&str]| {
+        let mut row = pen.row(ui, 44.0);
+        let end = row.width();
+        row.left(0.0, name, Face::Text, 19.0, p.ink);
+        row.put(110.0, vec2(end - 110.0, 30.0), |ui: &mut Ui| {
+            let shown = pen.rich(capital(all[*now]), Face::Text, 18.0);
+            let choice = egui::ComboBox::from_id_salt(id).width(ui.available_width()).selected_text(shown);
+            choice
+                .show_ui(ui, |ui| {
+                    for (i, name) in all.iter().enumerate() {
+                        ui.selectable_value(now, i, capital(name));
+                    }
+                })
+                .response
+        });
+    };
+    choice(ui, "World", "new world", &mut request.preset, &world::PRESETS);
+    choice(ui, "Land", "new land", &mut request.size, &world::ROOMS);
+    let mut row = pen.row(ui, 44.0);
+    let end = row.width();
+    row.left(0.0, "Number", Face::Text, 19.0, p.ink).on_hover_text("The same number gives the same world again");
+    row.put(110.0, vec2(end - 210.0, 30.0), |ui: &mut Ui| {
+        ui.spacing_mut().interact_size = ui.available_size();
+        ui.style_mut().override_font_id = Some(pen.font(Face::Text, 18.0));
+        ui.add(egui::DragValue::new(&mut request.seed).speed(1).custom_formatter(|n, _| format!("{n:.0}")))
+    });
+    let mut another = false;
+    if row.put(end - 90.0, vec2(90.0, 30.0), Button::new(pen.rich("Another", Face::Text, 17.0))).clicked() {
+        another = true;
+    }
+    pen.space(ui, 6.0);
+    let mut row = pen.bare_row(ui, 34.0 * k.min(1.0));
+    let wide = row.width();
+    row.put(0.0, vec2(wide, 30.0), |ui: &mut Ui| ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.checkbox(unknown, pen.rich("Nobody knows the land yet", Face::Text, 18.0))).inner)
+        .on_hover_text("You see only what your people have seen. Later, scouts find the rest");
+    pen.space(ui, 6.0);
+    another
 }
 
 fn ui_enter(field: &egui::Response) -> bool {
@@ -324,6 +420,8 @@ mod tests {
         request: GenRequest,
         unknown: bool,
         game: Option<&'static str>,
+        name: String,
+        lobby: Option<(Lobby, bool)>,
     }
 
     impl Desk {
@@ -331,7 +429,7 @@ mod tests {
             let ctx = egui::Context::default();
             let look = Look::default();
             let style = Style::new(&ctx, look);
-            Self { ctx, style, look, menu: Menu::default(), request: GenRequest::first(), unknown: false, game }
+            Self { ctx, style, look, menu: Menu::default(), request: GenRequest::first(), unknown: false, game, name: "Ben".into(), lobby: None }
         }
 
         fn frame(&mut self, events: Vec<egui::Event>) -> (Option<Ask>, Vec<(String, egui::Pos2)>) {
@@ -339,7 +437,7 @@ mod tests {
             let mut ask = None;
             let ctx = self.ctx.clone();
             let out = ctx.run_ui(input, |ui| {
-                let about = About { game: self.game, before: None, request: &mut self.request, unknown: &mut self.unknown, trouble: None, look: &mut self.look };
+                let about = About { game: self.game, before: None, request: &mut self.request, unknown: &mut self.unknown, trouble: None, look: &mut self.look, name: &mut self.name, lobby: self.lobby.as_ref().map(|(l, is_host)| Room { name: "amber-birch-1", link: None, lobby: Some(l), me: if *is_host { "a" } else { "b" }, is_host: *is_host }) };
                 ask = self.menu.show(ui.ctx(), &self.style, about);
             });
             (ask, crate::town::tests::words(out))
@@ -362,15 +460,32 @@ mod tests {
         desk.frame(Vec::new());
         assert!(!desk.frame(Vec::new()).1.iter().any(|t| t.0 == "Continue"), "there is none to go on with");
         assert_eq!(desk.click("New game"), Some(Ask::Another));
-        assert_eq!(desk.click("Set out"), Some(Ask::New { together: false }));
+        assert_eq!(desk.click("Set out"), Some(Ask::New));
         desk.click("Back");
         desk.click("Play together");
-        desk.click("Start a new game together");
-        assert_eq!(desk.click("Set out"), Some(Ask::New { together: true }));
-        desk.click("Back");
-        assert_eq!(desk.menu.page, Page::Together);
+        assert_eq!(desk.click("Open a lobby"), Some(Ask::Open));
         desk.menu.address = "Amber birch 12".into();
         assert_eq!(desk.click("Join"), Some(Ask::Join { room: "amber-birch-12".into(), signal: None }));
+    }
+
+    #[test]
+    fn the_host_says_when_and_the_others_whether_they_are_ready() {
+        let seat = |id: &str, name: &str, seat, ready| crate::net::client::Seated { id: id.into(), name: name.into(), seat, ready };
+        let world = crate::net::client::WorldSpec { preset: "continents".into(), seed: 7, size: 1, players: 4, shape: world::Shape::default() };
+        let lobby = Lobby { players: vec![seat("a", "Ben", 0, true), seat("b", "Sam", 1, false), seat("c", "Iulia", 2, true)], world, unknown: false };
+        let mut desk = Desk::new(None);
+        desk.lobby = Some((lobby.clone(), true));
+        desk.frame(Vec::new());
+        let says: Vec<String> = desk.frame(Vec::new()).1.into_iter().map(|t| t.0).collect();
+        for what in ["Ben (you)", "Sam", "Iulia", "not ready yet", "amber-birch-1"] {
+            assert!(says.iter().any(|t| t == what), "{what} in {says:?}");
+        }
+        assert_eq!(desk.click("Set out"), Some(Ask::SetOut));
+        assert_eq!(desk.click("Leave"), Some(Ask::Leave));
+        desk.lobby = Some((lobby, false));
+        desk.frame(Vec::new());
+        assert!(!desk.frame(Vec::new()).1.iter().any(|t| t.0 == "Set out" || t.0 == "Another"), "that is the host's");
+        assert_eq!(desk.click("Ready"), Some(Ask::Ready(true)));
     }
 
     #[test]

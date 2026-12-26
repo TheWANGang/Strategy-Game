@@ -15,34 +15,34 @@ use super::{Good, Town};
 impl County {
     /// Whether a village is another player's.
     #[must_use]
-    pub fn is_friends(&self, town: usize) -> bool {
-        self.friends.contains(&town)
+    pub fn is_others(&self, town: usize) -> bool {
+        self.others.contains(&town)
     }
 
     /// Whether anybody else plays along.
     #[must_use]
     pub fn is_shared(&self) -> bool {
-        !self.friends.is_empty()
+        !self.others.is_empty()
     }
 
     /// What there is of another player's county for somebody who has no village yet: one that is
     /// theirs, and nothing here goes by the rules.
     #[must_use]
-    pub fn of_a_friend(town: Town) -> Self {
+    pub fn of_another(town: Town) -> Self {
         let mut c = Self::new(town);
         c.neighbours.push(0);
-        c.friends.push(0);
+        c.others.push(0);
         c
     }
 
     /// A village that another player has: at the end of a new road of so many metres from a village
     /// there is, or without one. Boats can get there once there is a lane ([`County::add_lane`]).
     /// Returns its number.
-    pub fn add_friends(&mut self, town: Town, road: Option<(usize, u32)>) -> usize {
+    pub fn add_others(&mut self, town: Town, road: Option<(usize, u32)>) -> usize {
         self.towns.push(town);
         let new = self.towns.len() - 1;
         self.neighbours.push(new);
-        self.friends.push(new);
+        self.others.push(new);
         if let Some((from, metres)) = road.filter(|r| r.0 < new) {
             self.join(from, new, metres);
         }
@@ -54,10 +54,10 @@ impl County {
     /// that can be theirs.
     pub fn hand_over(&mut self, town: usize) -> bool {
         let is_neighbours = town < self.towns.len() && !self.is_players(town);
-        if !is_neighbours || self.is_friends(town) || self.has_left(town) {
+        if !is_neighbours || self.is_others(town) || self.has_left(town) {
             return false;
         }
-        self.friends.push(town);
+        self.others.push(town);
         self.merchants.retain(|m| m.from != town && m.to != town);
         self.requests.retain(|r| r.village != town);
         true
@@ -65,9 +65,9 @@ impl County {
 
     /// The other player has gone, and their village looks after itself.
     pub fn take_back(&mut self, town: usize) -> bool {
-        let was = self.is_friends(town);
+        let was = self.is_others(town);
         if was {
-            self.friends.retain(|k| *k != town);
+            self.others.retain(|k| *k != town);
             self.merchants.push(Merchant::new(town, town, 1));
         }
         was
@@ -75,7 +75,7 @@ impl County {
 
     /// How another player's town is now. False if it is not one of theirs.
     pub fn picture(&mut self, town: usize, is: Town) -> bool {
-        let theirs = self.is_friends(town);
+        let theirs = self.is_others(town);
         if theirs {
             self.towns[town] = is;
         }
@@ -94,7 +94,7 @@ impl County {
         amount: u32,
         costs: u32,
     ) -> Result<(), SendError> {
-        if to >= self.towns.len() || self.is_friends(to) {
+        if to >= self.towns.len() || self.is_others(to) {
             return Err(SendError::NowhereToSend);
         }
         self.towns[to].add_stock(good, amount);

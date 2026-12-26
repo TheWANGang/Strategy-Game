@@ -32,6 +32,8 @@ mod saves;
 #[cfg(feature = "ui")]
 mod style;
 #[cfg(feature = "ui")]
+mod starts;
+#[cfg(feature = "ui")]
 mod rail;
 #[cfg(feature = "ui")]
 mod town;

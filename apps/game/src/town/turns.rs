@@ -166,7 +166,7 @@ impl TownPlay {
 
     /// Whether days go by at the speed chosen.
     pub(super) fn is_running(&self) -> bool {
-        !self.paused && !self.friend_has_paused() && (!self.is_by_turns() || self.turns.playing.is_some())
+        !self.paused && !self.others.has_paused() && (!self.is_by_turns() || self.turns.playing.is_some())
     }
 
     /// How many days pass in a second now, and how much faster than usual people go.

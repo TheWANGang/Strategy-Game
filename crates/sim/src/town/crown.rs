@@ -153,8 +153,8 @@ impl County {
 
     /// Whether merchants go from one village to another at all. They leave those of other players alone.
     pub(super) fn lets_through(&self, from: usize, to: usize) -> bool {
-        let is_friends = self.is_friends(from) || self.is_friends(to);
-        !is_friends
+        let is_others = self.is_others(from) || self.is_others(to);
+        !is_others
             && (self.border() != Border::Closed || self.is_players(from) == self.is_players(to))
     }
 

@@ -985,6 +985,15 @@ impl CdlodRenderer {
         (place, why, self.ratings(world, &parcel))
     }
 
+    /// Whether a village would have room at a place if there were no others.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn has_room(&self, world: &World, at: glam::DVec2) -> bool {
+        let Some(parcel) = neighbour::parcel_at(world, self.scale.cell_m, at) else { return false };
+        let rivers = neighbour::rivers_near(&self.river_segs[..self.river_count as usize], self.scale.cell_m, at, &[(parcel, at / self.scale.cell_m)]);
+        let on = neighbour::Ground { world, scale: &self.scale, rivers: &rivers, kept: &[], found: &[] };
+        neighbour::lay_at(&on, &[], &[parcel], at).1.is_none()
+    }
+
     /// Founds the village just tried by `try_settling`, at the end of a road from the nearest of
     /// `from` that one can go to, if any. Also that settlement and the road.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]

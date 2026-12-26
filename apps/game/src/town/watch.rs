@@ -45,9 +45,7 @@ impl TownPlay {
 
     /// Every frame: how long it took (s), and whether the player touched anything.
     pub(super) fn watch(&mut self, dt: f32, touched: bool) {
-        if let Some(f) = &mut self.friend {
-            f.grow_older(dt);
-        }
+        self.others.grow_older(dt);
         if let Some((_, left)) = &mut self.watch.letter {
             *left -= dt;
             if *left <= 0.0 {
@@ -105,7 +103,7 @@ impl TownPlay {
             }
         }
         let Some(wrong) = self.news_of_wrongs(today) else { return false };
-        // With a friend the world goes on.
+        // With others here the world goes on.
         if self.watch.away.is_some() && !self.is_shared() {
             (self.paused, self.watch.waits) = (true, Some(wrong));
             return true;

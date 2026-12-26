@@ -231,6 +231,9 @@ impl TownPlay {
     }
 
     fn wants(&self, town: usize) -> Vec<(Good, Want)> {
+        if self.is_closed(town) {
+            return Vec::new();
+        }
         let t = &self.county.towns[town];
         let asks = self.county.requests().iter().filter(|r| r.village == town).map(|r| (r.good, Want::Asks(r.amount)));
         let short = Good::ALL.into_iter().filter(|g| t.population() > 0 && runs_short(t, *g));
@@ -272,7 +275,7 @@ impl TownPlay {
         for (_, c) in survey.lands.iter().zip(&mut all).filter(|(l, _)| !self.knows(l.middle)) {
             *c = Color32::TRANSPARENT;
         }
-        for (k, t) in self.county.towns.iter().enumerate().filter(|(k, _)| self.knows(self.villages[*k].hearth)) {
+        for (k, t) in self.county.towns.iter().enumerate().filter(|(k, _)| self.knows(self.villages[*k].hearth) && !self.is_closed(*k)) {
             let Some(p) = survey.parcel_at(self.villages[k].hearth) else { continue };
             match view {
                 MapView::People => all[p] = over(RAMP[crowd(t.population())], 190),
@@ -382,6 +385,9 @@ impl TownPlay {
 
     /// More about a town, under its name.
     fn town_marks(&self, painter: &egui::Painter, pen: Pen, view: MapView, town: usize, at: Pos2) {
+        if self.is_closed(town) {
+            return;
+        }
         let t = &self.county.towns[town];
         let (side, gap) = (22.0 * pen.k, 4.0 * pen.k);
         let mut said: Vec<(Icon, String, Tone)> = Vec::new();

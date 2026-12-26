@@ -144,9 +144,9 @@ pub struct County {
     pub(super) requests: Vec<Request>,
     /// The numbers of the villages that are not the player's.
     pub(super) neighbours: Vec<usize>,
-    /// Those of them that are another player's (friends.rs).
+    /// Those of them that are another player's (others.rs).
     #[serde(default)]
-    pub(super) friends: Vec<usize>,
+    pub(super) others: Vec<usize>,
     /// Each town that was given to a governor, and the town the governor is mayor of.
     pub(super) given: Vec<(usize, usize)>,
     pub(super) decrees: Vec<Standing>,
@@ -187,7 +187,7 @@ impl County {
             merchants: Vec::new(),
             requests: Vec::new(),
             neighbours: Vec::new(),
-            friends: Vec::new(),
+            others: Vec::new(),
             given: Vec::new(),
             decrees: Vec::new(),
             ties: Vec::new(),
@@ -376,7 +376,7 @@ impl County {
             let left = self.still_asked(to, good);
             let each = self.request(to, good).map_or(0, |r| r.pays);
             let purse = self.towns[to].treasury();
-            if self.has_left(to) || self.is_friends(to) {
+            if self.has_left(to) || self.is_others(to) {
                 let buys = purse.checked_div(each).unwrap_or(0);
                 pays = amount.min(left).min(buys) * each;
             } else if amount > left {
@@ -430,10 +430,10 @@ impl County {
         let mut treasury = self.towns[self.seat()].treasury();
         let tomorrow = self.today() + 1;
         for k in 0..self.towns.len() {
-            let (is_players, is_friends) = (self.is_players(k), self.is_friends(k));
+            let (is_players, is_others) = (self.is_players(k), self.is_others(k));
             let t = &mut self.towns[k];
             // Its day passes in its player's county.
-            if is_friends {
+            if is_others {
                 t.tick = t.tick.max(tomorrow);
                 continue;
             }
@@ -557,7 +557,7 @@ impl County {
         for k in &self.neighbours {
             h.write_u64(*k as u64);
         }
-        for k in &self.friends {
+        for k in &self.others {
             h.write_u64(*k as u64 + 1);
         }
         for m in &self.merchants {

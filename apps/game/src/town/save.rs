@@ -5,6 +5,8 @@
 //! Builds come out several times a day, and each has to read what those before it wrote. So
 //! everything goes by name, and a field added here needs `#[serde(default)]`.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use sim::ambition::{Ambition, Ambitions, Realm};
 use sim::town::council::Matter;
@@ -63,9 +65,9 @@ struct Game {
     /// Where settlers at sea are bound for.
     #[serde(default)]
     bound: Vec<voyages::Bound>,
-    /// Since the friend has gone, if there was one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    apart: Option<Apart>,
+    /// Since each of the others has gone.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    away: BTreeMap<String, Apart>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -75,9 +77,9 @@ struct Place {
     /// The village it was founded from, and the road there. None for the first, and for one across
     /// the water.
     from: Option<(usize, RoadPlan)>,
-    /// Its number in the county of the friend who has it.
+    /// The player who has it, if it is another's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    theirs: Option<usize>,
+    whose: Option<together::Whose>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -196,7 +198,7 @@ impl TownPlay {
             name: v.name.clone(),
             hearth: v.hearth.to_array(),
             from: v.from.as_ref().map(|(from, points)| (*from, road(v.settlement).unwrap_or_else(|| RoadPlan::along(points)))),
-            theirs: v.theirs,
+            whose: v.whose.clone(),
         };
         let cards = |t: &ambitions::Table| Cards { game: t.game.clone(), realms: t.realms.clone(), picked: t.picked.clone(), goes_on: t.goes_on };
         let game = Game {
@@ -214,7 +216,7 @@ impl TownPlay {
             journeys: self.journeys(),
             table: self.table.as_ref().map(cards),
             bound: self.bound.clone(),
-            apart: self.apart.clone(),
+            away: self.apart.clone(),
             seen: Seen {
                 rank: self.rank,
                 towns_away: self.heard.away.clone(),
@@ -233,7 +235,7 @@ impl TownPlay {
     /// Goes on with a saved game, paused, on its villages as the renderer has laid them out again.
     /// None if there are no villages in it yet.
     pub fn go_on_with(save: Save, laid: Vec<(PlayedVillage, Vec<DVec2>, Climate)>, trees: impl Fn(DVec2) -> f64) -> Option<Self> {
-        let Game { mut county, villages, here, send_to, people_s, speed, labels, log, tempo, playing, turns, journeys, table, seen, bound, apart } = save.game?;
+        let Game { mut county, villages, here, send_to, people_s, speed, labels, log, tempo, playing, turns, journeys, table, seen, bound, away } = save.game?;
         let mut moved = Vec::new();
         let mut out: Vec<Village> = Vec::new();
         for (k, ((mut laid, road, climate), was)) in laid.into_iter().zip(villages).enumerate() {
@@ -249,11 +251,10 @@ impl TownPlay {
                 county.add_lane(*to, k, length_m(line));
             }
             let from = was.from.map(|(from, _)| (from, road));
-            out.push(Village { lanes, theirs: was.theirs, name: was.name, climate, dress: climate.into(), ..Village::new(k, laid, from) });
+            out.push(Village { lanes, whose: was.whose, name: was.name, climate, dress: climate.into(), ..Village::new(k, laid, from) });
         }
-        // It is played alone until the friend is back.
-        for (k, v) in out.iter_mut().enumerate().filter(|(k, _)| county.is_friends(*k)).collect::<Vec<_>>() {
-            v.name = together::on_its_own(&v.name);
+        // It is played alone until the others are back.
+        for k in 0..out.len() {
             county.take_back(k);
         }
         let first = out.remove(0);
@@ -261,7 +262,12 @@ impl TownPlay {
         play.villages.extend(out);
         let n = play.villages.len();
         // Whoever was there till the end is gone from now on.
-        play.apart = apart.or_else(|| play.villages.iter().any(|v| v.theirs.is_some()).then(|| Apart::since(play.today())));
+        play.apart = away;
+        let whose: Vec<String> = play.villages.iter().filter_map(|v| Some(v.whose.as_ref()?.who.clone())).filter(|w| !w.is_empty()).collect();
+        for who in whose {
+            let today = play.today();
+            play.apart.entry(who).or_insert_with(|| Apart::since(today));
+        }
         (play.here, play.send_to) = (here.min(n - 1), send_to.min(n - 1));
         (play.people_s, play.labels, play.log) = (people_s, labels, log);
         play.turns.tempo = Tempo::named(&tempo).unwrap_or_default();

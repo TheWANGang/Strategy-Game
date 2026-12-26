@@ -2,6 +2,8 @@
 //! hand. It shows what `TownPlay` knows and turns clicks into orders. On a phone it lies open
 //! beside the world with a clock over it; on a computer its pages are in windows (`desk.rs`).
 
+use std::collections::BTreeMap;
+
 use eframe::egui::{self, Align2, Button, Pos2, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 
 use sim::town::county::METRES_A_DAY;
@@ -83,7 +85,7 @@ const ALONE: &str = "They look after themselves, with a treasury of their own. M
 /// What the player asked for that is not the village's to do.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Asks {
-    /// Let a friend join, or no more.
+    /// Let others join, or no more.
     pub company: bool,
     pub end: bool,
     pub tools: bool,
@@ -140,6 +142,7 @@ impl TownPlay {
         self.tabs(ctx, pen, notes.iter().any(|n| n.tone == Tone::Poor));
         self.clock(ctx, pen);
         self.view_buttons(ctx, pen);
+        self.players(ctx, pen);
         let asks = if self.settings { self.settings_card(ctx, pen, look) } else { Asks::default() };
         self.order_card(ctx, pen);
         if !self.scouts_card(ctx, pen) {
@@ -158,6 +161,7 @@ impl TownPlay {
 
     pub(super) fn page_is_here(&self, page: Page) -> bool {
         match page {
+            _ if self.is_private() => false,
             Page::Building => self.is_ours(),
             Page::Hall if self.is_at_all() => true,
             Page::Hall => self.is_ours() && self.town().hall().is_some(),
@@ -317,18 +321,24 @@ impl TownPlay {
         asks
     }
 
-    /// Playing with a friend. True if the player wants to begin or end it.
+    /// The list of who plays, while it lies open.
+    pub(super) fn players(&mut self, ctx: &egui::Context, pen: Pen) {
+        let (corner, gap) = if is_phone(ctx) { (Align2::LEFT_TOP, vec2(26.0, 90.0)) } else { (Align2::CENTER_CENTER, vec2(0.0, 0.0)) };
+        let towns: BTreeMap<String, usize> = self.others.known.iter().map(|k| (k.id.clone(), self.towns_of(&k.id))).collect();
+        self.others.list(ctx, pen, corner, gap, |id| towns.get(id).copied().unwrap_or(0));
+    }
+
+    /// Playing with others. True if the player wants to begin or end it.
     fn company_card(&mut self, ui: &mut Ui, pen: Pen) -> bool {
         let p = pen.p;
         let button = |text: &str| Button::new(pen.rich(text, Face::Text, 18.0));
-        let (says, does) = self.company.says(self.is_shared());
+        let (says, does) = self.others.company.says(self.others.count());
         pen.words(ui, says, Face::Text, 17.0, p.ink);
         pen.space(ui, 4.0);
         let mut copies = None;
         let mut row = pen.bare_row(ui, 42.0);
         let half = (row.width() - 10.0) / 2.0;
-        if let Some(link) = self.company.link()
-            && !self.is_shared()
+        if let Some(link) = self.others.company.link()
             && row.put(half + 10.0, vec2(half, 36.0), button("Copy the link")).on_hover_text(link).clicked()
         {
             copies = Some(link.to_string());
@@ -336,6 +346,13 @@ impl TownPlay {
         let asked = row.put(0.0, vec2(half, 36.0), button(does)).clicked();
         if let Some(link) = copies {
             ui.ctx().copy_text(link);
+        }
+        if !self.others.known.is_empty() {
+            let mut row = pen.bare_row(ui, 42.0);
+            let wide = row.width();
+            if row.put(0.0, vec2(wide, 36.0), button("Players")).clicked() {
+                (self.others.open, self.settings) = (true, false);
+            }
         }
         asked
     }
@@ -377,8 +394,10 @@ impl TownPlay {
 
     /// What is amiss, and with it whether the game is not being saved.
     pub(super) fn notes_and_saving(&self) -> Vec<Note> {
-        let mut out = self.notes();
-        out.extend(self.friend_notes());
+        // What others did is soon gone.
+        let mut out = self.news_notes();
+        out.extend(self.notes());
+        out.extend(self.others_notes());
         if let Some(why) = self.kept.why_not() {
             out.insert(0, Note { tone: Tone::Poor, icon: Icon::Read, text: "This game is not being saved".into(), hint: why.into() });
         }
@@ -399,8 +418,8 @@ impl TownPlay {
         } else {
             pen.space(ui, 6.0);
             let (who, what) = match () {
-                () if self.county.is_friends(self.here) && self.villages[self.here].name.ends_with(NEIGHBOUR) => ("Your friend's neighbour", "They look after themselves, near your friend. You can send them goods, but they buy from your friend."),
-                () if self.county.is_friends(self.here) => ("Your friend's", "Your friend looks after it, with a treasury of their own. Send each other goods from a trading post, by road or by boat."),
+                () if self.owner(self.here).is_some() => ("Another player's", "They have a treasury of their own. You can send each other goods from a trading post, by road or by boat."),
+                () if self.county.is_others(self.here) => ("Another player's neighbour", "They look after themselves. You can send them goods, but they buy from the player near them."),
                 () if self.county.has_left(self.here) => ("Once yours", ALONE),
                 () => ("Your neighbour", ALONE),
             };
@@ -424,6 +443,9 @@ impl TownPlay {
     pub(super) fn page_of(&mut self, ui: &mut Ui, pen: Pen, page: Page, notes: &[Note]) {
         if self.is_at_all() && !matches!(page, Page::Chronicle | Page::Realm) {
             return self.page_of_all(ui, pen, page);
+        }
+        if self.is_private() {
+            return;
         }
         self.keepers_strip(ui, pen, page);
         match page {
@@ -484,9 +506,10 @@ impl TownPlay {
                     all = response.on_hover_text("All your towns, one to a row (T)").clicked();
                 }
                 for (n, (v, t)) in self.villages.iter().zip(&self.county.towns).enumerate() {
-                    let (on, hard) = (n == self.here && !at_all, is_hard(t));
+                    let closed = self.is_closed(n);
+                    let (on, hard) = (n == self.here && !at_all, !closed && is_hard(t));
                     let colour = if hard { p.tone(Tone::Poor) } else { p.ink };
-                    let text = format!("{} · {}", v.name, t.population());
+                    let text = if closed { v.name.clone() } else { format!("{} · {}", v.name, t.population()) };
                     let galley = ui.painter().layout_no_wrap(text, pen.font(if on { Face::Bold } else { Face::Text }, 18.0), colour);
                     let (rect, response) = ui.allocate_exact_size(galley.size() + vec2(20.0, 8.0) * k, Sense::click());
                     if on || response.hovered() {
@@ -495,7 +518,7 @@ impl TownPlay {
                     }
                     ui.painter().galley(rect.min + vec2(10.0, 3.0) * k, galley, colour);
                     let hint = if hard { "Life is too hard there. V: the next village" } else { "V: the next village" };
-                    let whose = if self.county.is_players(n) { "" } else if self.county.has_left(n) { "Once yours. " } else { "Your neighbour. " };
+                    let whose = if self.county.is_players(n) { "" } else if self.county.has_left(n) { "Once yours. " } else if closed { "Another player's. " } else { "Your neighbour. " };
                     if response.on_hover_text(format!("{whose}{hint}")).clicked() {
                         to = Some(n);
                     }
@@ -1055,7 +1078,7 @@ impl TownPlay {
     /// What neighbours ask for, goods asked for and sent, those on the road, and the merchants.
     pub(super) fn trade(&mut self, ui: &mut Ui, pen: Pen) {
         let p = pen.p;
-        let others: Vec<usize> = (0..self.villages.len()).filter(|k| *k != self.here && self.is_ours() && !self.is_at_all() && (self.county.is_players(*k) || self.county.has_left(*k) || self.county.is_friends(*k) && self.county.away(self.here, *k).is_some())).collect();
+        let others: Vec<usize> = (0..self.villages.len()).filter(|k| *k != self.here && self.is_ours() && !self.is_at_all() && (self.county.is_players(*k) || self.county.has_left(*k) || self.county.is_others(*k) && self.county.away(self.here, *k).is_some())).collect();
         if !others.contains(&self.send_to) {
             self.send_to = others.first().copied().unwrap_or(1);
         }
@@ -1126,6 +1149,7 @@ impl TownPlay {
             let there = self.county.towns[r.to].stock().get(r.good);
             let (what, how) = match r.a_day {
                 Some(n) => (format!("{}: {n} {good} a day", name(r.to)), format!("from {}, {}", name(r.from), if n == 0 { "none is to go" } else { going(r.going) })),
+                None if self.is_closed(r.to) => (format!("{}: {} days of {good}", name(r.to), r.days), format!("from {}, {}", name(r.from), going(r.going))),
                 None => (format!("{}: {} days of {good}", name(r.to), r.days), format!("from {}, {there} of {should}, {}", name(r.from), going(r.going))),
             };
             two_lines(&mut row, pen, what, how);

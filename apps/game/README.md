@@ -162,11 +162,15 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   find their way by what has been seen, and each evening go round what turned out to be in it. The rules are
   `sim::town::scouts`, the rest `src/town/scouts.rs`. A band sees the land in the same way before it settles, and parties on
   foot share their controls (`src/lead.rs`). The more land has been seen, the further out the view goes (`Camera::stay_near`). Off unless asked for.
-- Two can play together in one world (`src/town/together.rs`, `sim::town::friends`), from their bands on. Each has a `County` of their own with
-  their villages and neighbours. The friend's are in it too, as pictures sent every evening (`Village::theirs` has their number over there); only goods
-  cross over. Each saves their own game, with the room and who the friend was, so that they find each other again. The words go over
+- Several can play in one world, from their bands on: as many as a room takes (`protocol::MAX_PEERS`, 8 for now). They meet in a lobby
+  (`src/menu.rs`, `net::client::Phase`), where the host chooses the world. Each starts on land of their own, worked out from the world
+  alone (`src/starts.rs`). Each has a `County` of their own with their villages and neighbours. The others' are in it too, as pictures sent
+  every evening (`src/town/together.rs`, `sim::town::others`; `Village::whose` tells who has it and its number there); only goods cross
+  over. Of another player's town only the name and what stands there can be seen (`TownPlay::is_closed`). This is a matter of what is
+  shown: the other games do get its figures. Each saves their own game, with the room and who else played, so that they find each
+  other again. New players are let in by whoever is there with the lowest seat, so it goes on when the host leaves. The words go over
   the same mesh as the shared table (`net::client::Msg::Piece`), signed with a key made for each visit. This needs the `net` feature,
-  which the browser build has. To try it natively, run `cargo run -p signaling`, then the game twice with `--features net` and
+  which the browser build has. To try it natively, run `cargo run -p signaling`, then the game several times with `--features net` and
   `VIEWER_SIGNAL=ws://127.0.0.1:9000`, and join by the room's name under "Play together".
 - It saves itself every few seconds and when the page is left or covered, in the browser's storage for this page (natively
   in the app's folder), and opens again paused where it was. The main menu has a new game, which keeps the last one, and the way

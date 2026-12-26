@@ -326,7 +326,7 @@ fn those_who_can_do_most_find_a_bed_first() {
 }
 
 #[test]
-fn nobody_goes_to_a_friends_village() {
+fn nobody_goes_to_another_players_village() {
     let mut c = two();
     c.neighbours.push(1);
     let walking = Leg::Walking {

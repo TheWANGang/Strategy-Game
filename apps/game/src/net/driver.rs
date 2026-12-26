@@ -4,7 +4,7 @@
 //! (on the page's event loop, `transport-web`). The app never blocks: it sends commands and
 //! drains events once a frame.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::future::Future;
 
 use ed25519_dalek::{Signer as _, SigningKey, VerifyingKey};
@@ -170,6 +170,13 @@ async fn run<T, C>(
             match cmds.try_recv() {
                 Ok(Cmd::Send(to, bytes)) => waiting.push_back((to, bytes)),
                 Ok(Cmd::Leave) | Err(TryRecvError::Closed) => {
+                    // The last words, and a moment for them to go.
+                    for (to, bytes) in waiting.drain(..) {
+                        if mesh.status(to).is_some_and(|s| s.can_send()) {
+                            let _ = mesh.send(to, &bytes).await;
+                        }
+                    }
+                    clock.sleep_until(clock.now_ms() + 150).await;
                     let _ = mesh.leave().await;
                     emit(NetEvent::Closed);
                     return;
@@ -177,27 +184,29 @@ async fn run<T, C>(
                 Err(TryRecvError::Empty) => break,
             }
         }
-        // Send in order, stopping at the first peer that is not reachable yet.
-        while let Some((to, _)) = waiting.front() {
-            if !mesh.status(*to).is_some_and(|s| s.can_send()) {
+        // Send in order to each. Who is not reachable yet does not keep the others waiting.
+        let mut held: VecDeque<(PeerId, Vec<u8>)> = VecDeque::new();
+        let mut away: BTreeSet<PeerId> = BTreeSet::new();
+        while let Some((to, bytes)) = waiting.pop_front() {
+            if away.contains(&to) || !mesh.status(to).is_some_and(|s| s.can_send()) {
                 let since = *stalled_since.get_or_insert(clock.now_ms());
                 if clock.now_ms().saturating_sub(since) > 5_000 {
-                    log::warn!(
-                        "net: {} message(s) waiting for {to:?}, status {:?}",
-                        waiting.len(),
-                        mesh.status(*to)
-                    );
+                    log::warn!("net: message(s) waiting for {to:?}, status {:?}", mesh.status(to));
                     stalled_since = Some(clock.now_ms());
                 }
-                break;
+                away.insert(to);
+                held.push_back((to, bytes));
+                continue;
             }
-            stalled_since = None;
-            let (to, bytes) = waiting.pop_front().expect("front exists");
             log::debug!("net: sending {} bytes to {to:?}", bytes.len());
             if let Err(e) = mesh.send(to, &bytes).await {
                 emit(NetEvent::Failed(format!("send failed: {e}")));
             }
         }
+        if away.is_empty() {
+            stalled_since = None;
+        }
+        waiting = held;
         // Drive the mesh for a short while, then look at commands again.
         let deadline = clock.now_ms() + 25;
         let next = std::pin::pin!(mesh.next_event());
@@ -210,7 +219,11 @@ async fn run<T, C>(
                 match event {
                     Event::Joined { peers } => emit(NetEvent::Joined(peers)),
                     Event::PeerDirect(p) | Event::PeerRelayed(p) => emit(NetEvent::Up(p)),
-                    Event::PeerUnreachable(p) => emit(NetEvent::Down(p)),
+                    Event::PeerUnreachable(p) => {
+                        // They are told all of it anew if they come back.
+                        waiting.retain(|(to, _)| *to != p);
+                        emit(NetEvent::Down(p));
+                    }
                     Event::Payload { from, bytes } => emit(NetEvent::Payload(from, bytes)),
                     Event::JoinRejected(r) => emit(NetEvent::Failed(format!("rejected: {r:?}"))),
                     Event::SignalingClosed => {}

@@ -21,7 +21,7 @@ fn both() -> [County; 2] {
     let all = [port(), port()];
     [0, 1].map(|k: usize| {
         let mut c = County::new(all[k].clone());
-        assert_eq!(c.add_friends(all[1 - k].clone(), None), 1);
+        assert_eq!(c.add_others(all[1 - k].clone(), None), 1);
         c.add_lane(0, 1, 2_000);
         c.build_boat(0, 1).expect("a boat");
         c
@@ -46,7 +46,7 @@ fn day(both: &mut [County; 2]) {
 fn each_has_their_own_town_and_sees_the_other() {
     let mut both = both();
     for c in &both {
-        assert!(c.is_players(0) && !c.is_players(1) && c.is_friends(1) && c.seat() == 0);
+        assert!(c.is_players(0) && !c.is_players(1) && c.is_others(1) && c.seat() == 0);
     }
     for _ in 0..60 {
         day(&mut both);
@@ -82,10 +82,10 @@ fn a_picture_from_tomorrow_changes_nothing_about_today() {
 }
 
 #[test]
-fn a_road_to_a_friends_village_is_one_like_any_other() {
+fn a_road_to_another_players_village_is_one_like_any_other() {
     let mut c = County::new(port());
-    let k = c.add_friends(port(), Some((0, 900)));
-    let further = c.add_friends(port(), Some((k, 900)));
+    let k = c.add_others(port(), Some((0, 900)));
+    let further = c.add_others(port(), Some((k, 900)));
     assert!(c.road(0, k).is_some() && c.way(0, further).is_some());
     c.send(0, k, Good::Wood, 5).expect("by road");
     assert_eq!(c.merchants().len(), 0, "their merchants go round there");
@@ -136,7 +136,7 @@ fn merchants_leave_the_villages_of_others_alone() {
     for _ in 0..60 {
         day(&mut both);
         for c in &both {
-            let theirs = |m: &&Merchant| c.is_friends(m.to) || c.is_friends(m.from);
+            let theirs = |m: &&Merchant| c.is_others(m.to) || c.is_others(m.from);
             assert_eq!(c.merchants().iter().filter(theirs).count(), 0);
         }
     }
@@ -182,11 +182,11 @@ fn it_is_kept_and_older_games_are_played_alone() {
     assert_eq!(back, here);
     assert_ne!(here.state_hash(), {
         let mut alone = here.clone();
-        alone.friends.clear();
+        alone.others.clear();
         alone.state_hash()
     });
     let mut old: serde_json::Value = serde_json::from_str(&text).expect("read");
-    old.as_object_mut().expect("a county").remove("friends");
+    old.as_object_mut().expect("a county").remove("others");
     let old: County = serde_json::from_value(old).expect("an older save");
     assert!(!old.is_shared());
 }

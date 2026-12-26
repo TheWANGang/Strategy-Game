@@ -9,7 +9,7 @@ natively. Mesh transport is specified in [docs/net](docs/net/README.md).
 yourself, which is faster.
 
 You lead a band of settlers through a generated world, choose where to stay, and build up a medieval village there,
-alone or with a friend. You need [Rust](https://rustup.rs):
+alone or with others. You need [Rust](https://rustup.rs):
 
 ```bash
 cargo run --profile fast --manifest-path apps/game/Cargo.toml --features net

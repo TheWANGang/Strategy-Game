@@ -53,15 +53,18 @@ Or play by turns, under Settings. Then nothing moves until you press **Next turn
 speed you choose while you go on giving orders, until they are over or you press **End turn**, which lets the rest go by in a
 moment. A turn can be anything from 4 days to a year, and ends with the same report.
 
-**Playing with a friend.** In the main menu, press **Play together**, start a game and send them the link. You are both in the same world from
-the start, each with a band of your own, and see each other walk. Settle where you like. Any game can be opened to a friend later, too: they start
-with a band near you. Whoever invites has to have the game in front for the friend to get in.
+**Playing with others.** In the main menu, press **Play together**, say what you are called, and open a lobby. Send the others the link, choose
+the world, and press **Set out** when all are ready. There is room for 8. You are all in the same world from the start, each with a band on
+land of your own a few days' walk from the others, and see each other walk. Others can still join later by the same link. Whoever opened the
+lobby has to have the game in front for the first ones to get in.
 
-- You share one clock. It goes as slowly as the slower of you wants, and stands still while one of you has paused.
-- You see each other's villages, a day at a time, and can send each other goods. If you settle within reach, a road joins you. By boat, you both need a dock.
-- If one of you steps away, the world goes on for both.
-- Each of you keeps your own game. When one leaves, their villages look after themselves for the other, and **Continue** brings you together again.
-- Not yet: more than two players, seeing each other's boats, and people who move from one of you to the other.
+- You share one clock. It goes as slowly as the slowest of you wants, and stands still while one of you has paused.
+- You see each other's towns on the map, but not how they are doing: that is their own affair. NPC villages are open to all.
+- You can send each other goods. If you settle within reach, a road joins you. By boat, you both need a dock.
+- **Players**, by the clock or in Settings, lists who plays, who is here and how many towns they have.
+- If one of you steps away, the world goes on for the others.
+- Each of you keeps your own game. When one leaves, also the one who opened the lobby, the others play on. Their villages stay theirs and look after themselves, and **Continue** brings you together again.
+- Not yet: seeing each other's boats, and people who move from one of you to the other. Two who settle in the very same moment get no road between them.
 
 Your village begins with the 8 of them, 2 houses and what they carried. Later you can found
 more in the parcels around it. A neighbour of 48 people lives next door from the start. It is not yours, but

@@ -52,15 +52,15 @@ move in bursts. Whatever takes days has to be fitted to the length of a turn. Wi
   to what cannot wait: food, warmth and pay. The others are told who is away.
 - **Orders count from the next day,** in the same order for everybody. So it does not matter who clicked first or has the quicker line.
 
-**What is built, for two players.** Both are in one world from the start, each with a band of settlers that founds its own village.
-Each computer works out its own player's towns and tells the other every evening how they are, and what goods have arrived. This differs from the above:
+**What is built, for up to 8 players.** All are in one world from the start, each with a band of settlers that founds its own village.
+Each computer works out its own player's towns and tells the others every evening how they are, and what goods have arrived. This differs from the above:
 
-- Time goes as fast as the slower of the two wants. Either can pause, without a limit.
+- Time goes as fast as the slowest of them wants. Anybody can pause, without a limit.
 - Nobody waits for a slow computer or a covered window: whoever is behind catches up at once.
-- There is no steward, and nobody is told that the other is away.
+- There is no steward, and nobody is told that a player has stepped away from the screen.
 - Orders count at once, as each player gives them only to their own towns.
 
-It does not check that the other player keeps to the rules, so it is for friends. Issue #152 plans one shared world in which all orders
+It does not check that the other players keep to the rules. Their towns are closed to view, but only on screen: each game is sent the figures. Issue #152 plans one shared world in which all orders
 are sent and checked. That would replace how the two games talk to each other, and keep the clock and how one joins.
 
 ### 6. Turns stay as a choice
