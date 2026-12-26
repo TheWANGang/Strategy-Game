@@ -111,11 +111,9 @@ impl TownPlay {
         pen.words(ui, text, Face::Italic, 17.0, p.dim);
         pen.space(ui, 6.0);
         match clicked {
-            Some((d, true)) => {
-                self.county.repeal(d);
-            }
+            Some((d, true)) => _ = self.bid(Order::Repeal(d)),
             // The buttons only offer what is allowed.
-            Some((d, false)) => _ = self.county.decree(d),
+            Some((d, false)) => _ = self.bid(Order::Decree(d)),
             None => {}
         }
     }
@@ -157,8 +155,8 @@ impl TownPlay {
         });
         if chosen != now {
             match chosen {
-                Some(seat) => _ = self.county.give(town, seat),
-                None => _ = self.county.take_from_governor(town),
+                Some(seat) => _ = self.bid(Order::Give { town, governor: seat }),
+                None => _ = self.bid(Order::TakeBack { town }),
             }
         }
     }

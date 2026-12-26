@@ -125,7 +125,7 @@ impl TownPlay {
     }
 
     fn welcome_back(&mut self, town: usize) {
-        if self.county.welcome(town) {
+        if self.bid(Order::Welcome { town }).is_ok() {
             let v = &mut self.villages[town];
             v.name = v.name.trim_end_matches(NEIGHBOUR).into();
             self.write(town, "They are yours again".into(), Tone::Good);

@@ -340,19 +340,14 @@ impl TownPlay {
                     self.order(c);
                 }
             }
-            Whom::Town(to) => self.refusal = self.county.send_daily(self.here, to, good, n).err().map(ledger::not_routed),
+            Whom::Town(to) => self.want(Order::SendDaily { from: self.here, to, good, a_day: n }),
         }
     }
 
     fn leave_to_them(&mut self, whom: Whom, good: Good) {
         match whom {
             Whom::Work(kind) => self.order(Command::SetShare { kind, good, a_day: None }),
-            Whom::Town(to) => {
-                let is_it = |r: &sim::town::routes::Route| (r.from, r.to, r.good) == (self.here, to, good);
-                if let Some(k) = self.county.routes().iter().position(is_it) {
-                    self.county.end_route(k);
-                }
-            }
+            Whom::Town(to) => _ = self.bid(Order::EndRoute { from: self.here, to, good }),
         }
     }
 }

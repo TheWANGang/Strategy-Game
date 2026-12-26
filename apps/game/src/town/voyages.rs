@@ -70,8 +70,8 @@ impl TownPlay {
     /// Sends settlers off to the village tried.
     pub(super) fn embark(&mut self, seed: u64, hearth: DVec2, p: Passage) {
         let from = self.here;
-        if let Err(why) = self.county.embark(from, seed, p.metres as u32) {
-            self.refusal = Some(cannot_found(why));
+        if let Err(why) = self.bid(Order::Embark { from, seed, metres: p.metres as u32 }) {
+            self.refusal = Some(self.refused(why));
             return;
         }
         self.bound.push(Bound { hearth: hearth.to_array(), at: p.at.to_array(), yaw: p.yaw });
@@ -99,16 +99,16 @@ impl TownPlay {
         let from = self.county.voyages()[voyage].from;
         self.bound.remove(voyage);
         let Some(v) = v else {
-            self.county.turn_back(voyage);
+            _ = self.bid(Order::TurnBack { from });
             self.write(from, "The settlers found no land to live on, and have come home".into(), Tone::Poor);
             return;
         };
         let number = self.villages.len();
         let seed = seed.wrapping_add(number as u64);
-        if self.county.land(voyage, seed, plots_of(&v, trees), has).is_none() {
+        let land = self.lay(seed, &v, has, trees);
+        if self.bid(Order::Land { from, land }).is_err() {
             return;
         }
-        self.county.towns[number].set_waters(waters_of(&v));
         self.add_village(v, None);
         self.set_climate(climate);
         self.settle_in(number);

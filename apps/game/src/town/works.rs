@@ -203,7 +203,7 @@ impl TownPlay {
             },
         };
         pen.space(ui, 4.0);
-        if big_button(ui, pen, work_icon(work), &format!("Begin {}", hall::lower_first(&self.project_name(p))), &under, can.is_ok()) && self.county.begin_work(p).is_ok() {
+        if big_button(ui, pen, work_icon(work), &format!("Begin {}", hall::lower_first(&self.project_name(p))), &under, can.is_ok()) && self.bid(Order::BeginWork(p)).is_ok() {
             self.tell(self.today(), format!("{} is begun", self.project_name(p)), Tone::Good);
             self.court.plans = Plans::default();
         }
@@ -240,7 +240,7 @@ impl TownPlay {
         let hint = "The goods that have come stay in that town. The coins are gone";
         if row.put(0.0, vec2(if sure { 230.0 } else { 100.0 }, 32.0), button).on_hover_text(hint).clicked() {
             if sure {
-                self.county.give_up_work();
+                _ = self.bid(Order::GiveUpWork);
                 self.tell(self.today(), format!("You gave up {}", hall::lower_first(&self.project_name(p))), Tone::Fair);
             }
             self.court.plans.gives_up = !sure;
@@ -291,7 +291,7 @@ impl TownPlay {
             }
         }
         for (k, s) in chosen {
-            self.county.set_share(k, s);
+            _ = self.bid(Order::SetShare { town: k, share: s });
         }
         let text = format!("A fair share takes {}% of a town's people, a heavy one {}%. They are missing at their work, and towns mind a heavy share.", FAIR_HANDS.get() / 10, HEAVY_HANDS.get() / 10);
         pen.words(ui, text, Face::Italic, 16.0, pen.p.dim);
