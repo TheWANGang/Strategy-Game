@@ -1,4 +1,4 @@
-//! Which resources each map parcel has for the village demo (town.rs). This is the demo's own
+//! Which resources each map parcel has for the game of the villages (town.rs). This is its own
 //! list, apart from the deposits that world generation marks in the ground: every resource here
 //! has a rule of its own for where it is found. How good the soil is (`sim::town::Soil`) does follow
 //! from what world generation puts in the ground ([`grows`]).

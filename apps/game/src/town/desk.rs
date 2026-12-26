@@ -249,8 +249,8 @@ impl TownPlay {
             self.settings_card(ctx, pen, look)
         } else {
             // The report says the same.
-            if !self.desk.away && !self.shows_report() {
-                self.slips(ctx, pen, &notes);
+            if !self.shows_report() {
+                self.slips(ctx, pen, if self.desk.away { &[] } else { &notes });
             }
             ledger::Asks::default()
         };
@@ -866,7 +866,8 @@ impl TownPlay {
         let refused = usize::from(self.refusal.is_some());
         let said = if self.tool.is_some() { refused } else { 0 };
         let worst: Vec<&Note> = notes.iter().enumerate().skip(said).filter(|(n, note)| note.tone == Tone::Poor || *n < refused).map(|n| n.1).take(2).collect();
-        let letter = self.letter().map(|text| Note { tone: Tone::Plain, icon: Icon::Read, text: text.into(), hint: "Read the report. It is also there when you click the date".into() });
+        // From afar there is only what the friend does.
+        let letter = self.letter().filter(|_| !self.desk.away).map(|text| Note { tone: Tone::Plain, icon: Icon::Read, text: text.into(), hint: "Read the report. It is also there when you click the date".into() });
         let friends = self.friend_notes();
         if worst.is_empty() && letter.is_none() && friends.is_empty() {
             return;
@@ -970,7 +971,7 @@ impl TownPlay {
                     pen.words(ui, format!("and by road or boat to {further} more"), Face::Italic, 17.0, p.dim);
                 }
             }
-            if let Some(from) = from.filter(|_| !beside.is_empty() && !self.is_shared()) {
+            if let Some(from) = from.filter(|_| !beside.is_empty()) {
                 pen.space(ui, 10.0);
                 let mut row = pen.bare_row(ui, 38.0);
                 let wide = row.width();

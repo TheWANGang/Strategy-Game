@@ -1,4 +1,4 @@
-//! A game of the demo as it is kept from one visit to the next: all that the rules know (`County`),
+//! A game as it is kept from one visit to the next: all that the rules know (`County`),
 //! where the villages and roads lie, and what the player has seen and chosen. What is only on the
 //! screen is not kept. Before there is a village it is the band (`band::Kept`). The land is laid out anew from the world's recipe when it is opened.
 //!
@@ -11,6 +11,7 @@ use sim::town::council::Matter;
 
 use super::realm::{Moment, VERSION};
 use super::turns::Playing;
+use super::together::{Apart, With};
 use super::*;
 use crate::band;
 use crate::cdlod::RoadPlan;
@@ -32,6 +33,9 @@ pub struct Save {
     game: Option<Game>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     band: Option<band::Kept>,
+    /// Whom it is shared with, if anybody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with: Option<With>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -59,6 +63,9 @@ struct Game {
     /// Where settlers at sea are bound for.
     #[serde(default)]
     bound: Vec<voyages::Bound>,
+    /// Since the friend has gone, if there was one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    apart: Option<Apart>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -68,6 +75,9 @@ struct Place {
     /// The village it was founded from, and the road there. None for the first, and for one across
     /// the water.
     from: Option<(usize, RoadPlan)>,
+    /// Its number in the county of the friend who has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    theirs: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -170,7 +180,7 @@ impl Save {
 impl Save {
     /// The game before there is a village.
     pub fn of_band(world: WorldSpec, band: band::Kept) -> Self {
-        Self { format: FORMAT, build: VERSION.into(), world, wild: true, game: None, band: Some(band) }
+        Self { format: FORMAT, build: VERSION.into(), world, wild: true, game: None, band: Some(band), with: None }
     }
 
     /// The band, if it has not settled yet.
@@ -186,6 +196,7 @@ impl TownPlay {
             name: v.name.clone(),
             hearth: v.hearth.to_array(),
             from: v.from.as_ref().map(|(from, points)| (*from, road(v.settlement).unwrap_or_else(|| RoadPlan::along(points)))),
+            theirs: v.theirs,
         };
         let cards = |t: &ambitions::Table| Cards { game: t.game.clone(), realms: t.realms.clone(), picked: t.picked.clone(), goes_on: t.goes_on };
         let game = Game {
@@ -203,6 +214,7 @@ impl TownPlay {
             journeys: self.journeys(),
             table: self.table.as_ref().map(cards),
             bound: self.bound.clone(),
+            apart: self.apart.clone(),
             seen: Seen {
                 rank: self.rank,
                 towns_away: self.heard.away.clone(),
@@ -215,13 +227,13 @@ impl TownPlay {
                 leader: self.court.leader.clone(),
             },
         };
-        Save { format: FORMAT, build: VERSION.into(), world, wild, game: Some(game), band: None }
+        Save { format: FORMAT, build: VERSION.into(), world, wild, game: Some(game), band: None, with: None }
     }
 
     /// Goes on with a saved game, paused, on its villages as the renderer has laid them out again.
     /// None if there are no villages in it yet.
     pub fn go_on_with(save: Save, laid: Vec<(PlayedVillage, Vec<DVec2>, Climate)>, trees: impl Fn(DVec2) -> f64) -> Option<Self> {
-        let Game { mut county, villages, here, send_to, people_s, speed, labels, log, tempo, playing, turns, journeys, table, seen, bound } = save.game?;
+        let Game { mut county, villages, here, send_to, people_s, speed, labels, log, tempo, playing, turns, journeys, table, seen, bound, apart } = save.game?;
         let mut moved = Vec::new();
         let mut out: Vec<Village> = Vec::new();
         for (k, ((mut laid, road, climate), was)) in laid.into_iter().zip(villages).enumerate() {
@@ -237,9 +249,9 @@ impl TownPlay {
                 county.add_lane(*to, k, length_m(line));
             }
             let from = was.from.map(|(from, _)| (from, road));
-            out.push(Village { lanes, name: was.name, climate, dress: climate.into(), ..Village::new(k, laid, from) });
+            out.push(Village { lanes, theirs: was.theirs, name: was.name, climate, dress: climate.into(), ..Village::new(k, laid, from) });
         }
-        // It is played alone until somebody joins again.
+        // It is played alone until the friend is back.
         for (k, v) in out.iter_mut().enumerate().filter(|(k, _)| county.is_friends(*k)).collect::<Vec<_>>() {
             v.name = together::on_its_own(&v.name);
             county.take_back(k);
@@ -248,6 +260,8 @@ impl TownPlay {
         let mut play = Self::on(county, first);
         play.villages.extend(out);
         let n = play.villages.len();
+        // Whoever was there till the end is gone from now on.
+        play.apart = apart.or_else(|| play.villages.iter().any(|v| v.theirs.is_some()).then(|| Apart::since(play.today())));
         (play.here, play.send_to) = (here.min(n - 1), send_to.min(n - 1));
         (play.people_s, play.labels, play.log) = (people_s, labels, log);
         play.turns.tempo = Tempo::named(&tempo).unwrap_or_default();

@@ -119,7 +119,7 @@ seconds of real time; playtests must check this.
 ## Open questions
 
 1. In multiplayer, players reach tiers at different times. Whose tier sets the shared
-   turn length? (Deferred: the first demo is a single band.)
+   turn length? (Deferred: two players start with a band each and share one clock, see [ADR 0046](0046-slow-real-time.md).)
 2. Can an event end a long turn early so players can react?
 3. Speeds slower than one day per turn.
 4. World size for a medium game.

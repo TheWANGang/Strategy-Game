@@ -15,26 +15,27 @@ This describes the demo, not the finished game. What was decided along the way, 
 
 ## Run it
 
-**[Play it in the browser](https://thewangang.github.io/Strategy-Game/main/?town=1)**: it needs WebGPU, so a recent Chrome or Edge, or Safari 26. Running it
+**[Play it in the browser](https://thewangang.github.io/Strategy-Game/main/)**: it needs WebGPU, so a recent Chrome or Edge, or Safari 26. Running it
 yourself is faster:
 
 You need [Rust](https://rustup.rs) and a graphics card with Vulkan, Metal or DirectX 12. From the
-root of the repository, on macOS or Linux:
+root of the repository:
 
 ```bash
-VIEWER_TOWN=1 cargo run --profile fast --manifest-path apps/game/Cargo.toml -- continents 42
+cargo run --profile fast --manifest-path apps/game/Cargo.toml --features net
 ```
 
-The first build takes a few minutes. On Windows, or to pick your own world, leave out
-`VIEWER_TOWN=1` and click **Play the village demo** in the World panel at the top left.
-
-`continents` is the kind of world and `42` its seed. The demo is tried out on this one; others
-should work, as long as the world has a settlement.
+The first build takes a few minutes. `--features net` is for playing together. The game opens on its main menu, where a
+new game lets you choose the world.
 
 To build the browser version yourself, see the
-[viewer's README](../../apps/game/README.md#run-locally) and add `?town=1` to the address.
+[viewer's README](../../apps/game/README.md#run-locally).
 
 ## How to play
+
+**You start with a band of 8 settlers** in a world you choose under **New game**. Click the ground to send them. They carry food and
+wood, and see what the land has as they go by. **Settle here** shows the village there would be, and
+founds it if you like it. Some places have water for boats, and most do not.
 
 You can play for secret ambitions: press the cards by the clock, and keep two of four. The first to fulfil both ends the game, and
 a bell rings whenever anybody fulfils one. Six of the twelve cannot be fulfilled yet,
@@ -52,16 +53,17 @@ Or play by turns, under Settings. Then nothing moves until you press **Next turn
 speed you choose while you go on giving orders, until they are over or you press **End turn**, which lets the rest go by in a
 moment. A turn can be anything from 4 days to a year, and ends with the same report.
 
-**Playing with a friend.** Under Settings, press **Invite a friend** and send them the link. They take over a neighbour's village as it is by then:
-the one across the water, or the one next door if there is none. Whoever invites has to have the game in front for the friend to get in.
+**Playing with a friend.** In the main menu, press **Play together**, start a game and send them the link. You are both in the same world from
+the start, each with a band of your own, and see each other walk. Settle where you like. Any game can be opened to a friend later, too: they start
+with a band near you. Whoever invites has to have the game in front for the friend to get in.
 
 - You share one clock. It goes as slowly as the slower of you wants, and stands still while one of you has paused.
-- You see each other's villages, a day at a time, and can send each other goods. By boat, you both need a dock.
+- You see each other's villages, a day at a time, and can send each other goods. If you settle within reach, a road joins you. By boat, you both need a dock.
 - If one of you steps away, the world goes on for both.
-- The game is kept by whoever invited. When the friend leaves, their village looks after itself, and somebody can take it over again.
-- Not yet: more than two players, founding villages while you play together, seeing each other's boats, and people who move from one of you to the other.
+- Each of you keeps your own game. When one leaves, their villages look after themselves for the other, and **Continue** brings you together again.
+- Not yet: more than two players, seeing each other's boats, and people who move from one of you to the other.
 
-It starts with one village: 8 peasants, 2 houses and some supplies. Later you can found
+Your village begins with the 8 of them, 2 houses and what they carried. Later you can found
 more in the parcels around it. A neighbour of 48 people lives next door from the start. It is not yours, but
 its merchant is already in your village.
 
@@ -214,7 +216,7 @@ on one page, once you have two.
 | Building graphics | Placeholders |
 | Interface | Barebones on purpose |
 | Saving | Done: the game saves itself |
-| Multiplayer | Two players, each with a village of their own |
+| Multiplayer | Two players in one world, each from their own band of settlers on |
 
 ## The design
 

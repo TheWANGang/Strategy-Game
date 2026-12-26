@@ -58,12 +58,12 @@ fn on_foot(world: &World, cell_m: f64, from: usize) -> Vec<f64> {
     far
 }
 
-/// A village like that, seen from the first of `towns`: the nearest with `plots` plots by its
+/// A village like that, seen from `home`, one of `towns` by its number: the nearest with `plots` plots by its
 /// streets, or else the one with the most. `on.rivers`: all there are.
-pub fn village(on: &Ground, towns: &[Settlement], waters: &Waters, plots: usize) -> Option<Settlement> {
+pub fn village(on: &Ground, towns: &[Settlement], home: usize, waters: &Waters, plots: usize) -> Option<Settlement> {
     let (world, cell_m) = (on.world, on.scale.cell_m);
     let t = &world.terrain;
-    let home = towns.first()?;
+    let home = towns.get(home)?;
     let cell = |at: DVec2| ((at.x / cell_m).floor() as i64, (at.y / cell_m).floor() as i64);
     let index = |at: DVec2| { let c = cell(at); t.index(c.0, c.1) };
     let walk = on_foot(world, cell_m, index(home.hearth)?);
@@ -228,7 +228,7 @@ mod tests {
             let towns = towns_of(&world, &scale, &rivers);
             let on = Ground { world: &world, scale: &scale, rivers: &rivers, kept: &[], found: &[] };
             let began = std::time::Instant::now();
-            let st = village(&on, &towns, &ways.waters, 20);
+            let st = village(&on, &towns, 0, &ways.waters, 20);
             println!("{preset} {seed}: {} in {:?}", st.is_some(), began.elapsed());
             let Some(st) = st else { continue };
             found += 1;

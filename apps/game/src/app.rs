@@ -1,4 +1,4 @@
-//! The viewer application: egui tooling around the world view.
+//! The application: the main menu, the game being played, and the tools for looking at worlds.
 
 use eframe::egui;
 use eframe::egui_wgpu::wgpu;
@@ -10,7 +10,8 @@ use crate::cdlod::season::Season;
 use crate::cdlod::weather::Weather;
 use crate::climate::Climate;
 use crate::cdlod::{self, CdlodRenderer, Looked};
-use crate::net::client::{Client, Ctx, Role, Sync, WorldSpec};
+use crate::menu::{self, Menu};
+use crate::net::client::{Client, Ctx, Refusal, Role, Sync, WorldSpec};
 use crate::net::driver::{self, NetEvent, NetHandle};
 use crate::pacing::{self, Pacing};
 #[cfg(not(target_arch = "wasm32"))]
@@ -22,7 +23,7 @@ use crate::saves::Saves;
 use crate::style::{Dress, Look, Style};
 use crate::town::save::Save;
 use crate::town::scouts::Wilds;
-use crate::town::together::{Company, Word};
+use crate::town::together::{Company, Friend, Settled, With, Word};
 use crate::town::{Chosen, FAR_M, Land, Map, Spot, Survey, TownPlay};
 use crate::view::{self, Camera};
 use crate::walk;
@@ -30,15 +31,20 @@ use crate::world::{self, World};
 use sim::town::scouts::Known;
 
 #[derive(Debug, Clone, PartialEq)]
-struct GenRequest {
-    preset: usize,
-    seed: u64,
-    size: usize,
+pub struct GenRequest {
+    pub preset: usize,
+    pub seed: u64,
+    pub size: usize,
     players: u32,
     shape: world::Shape,
 }
 
 impl GenRequest {
+    /// The world there is before the player chooses one.
+    pub fn first() -> Self {
+        Self { preset: 1, seed: 42, size: 1, players: 4, shape: world::Shape::default() }
+    }
+
     /// None if this build does not know such worlds.
     fn of(spec: &WorldSpec) -> Option<Self> {
         let preset = world::PRESETS.iter().position(|p| *p == spec.preset)?;
@@ -77,11 +83,12 @@ pub struct ViewerApp {
     /// How the interface looks, and what the player chose of it.
     style: Style,
     look: Look,
-    /// The village demo, while it is being played (town.rs).
+    /// What there is before a game.
+    menu: Menu,
+    /// The game of the villages, while it is being played (town.rs).
     town: Option<TownPlay>,
-    /// Whether people were shown before the demo, which shows them.
-    people_before: bool,
-    /// Start the village demo once the world is drawn.
+    /// Start on the first settlement and not with a band, once the world is drawn: for trying
+    /// things out (`?town=1`).
     start_town: bool,
     /// The band that has not settled yet, if the game starts with one (band.rs).
     band: Option<BandPlay>,
@@ -91,16 +98,20 @@ pub struct ViewerApp {
     unknown: bool,
     /// Where games are kept from one visit to the next.
     saves: Saves,
-    /// The player has asked to go on with the stored game.
-    go_on: bool,
     /// The game to go on with once its world is drawn.
     resume: Option<Box<Save>>,
-    /// It is a friend's game, and this is the number of the village to take over in it.
-    joins: Option<usize>,
-    /// Who shares the village game.
+    /// Whom this game is shared with, if anybody.
+    with: Option<With>,
+    /// The friend's villages, till the player has one (`TownPlay::of_a_friend`).
+    far: Option<TownPlay>,
+    /// On the way to a friend's room, without a game yet.
+    joining: bool,
+    /// Who shares the game now.
     friend: Option<mesh::PeerId>,
-    /// Why nobody can join, if so.
+    /// Why nobody can join, or be joined, if so.
     no_room: Option<String>,
+    /// When to try the room again.
+    retry: Option<web_time::Instant>,
     /// Why the saved game could not be opened, till the player says what to do.
     unread: Option<String>,
     /// The game played, or the last one, began with a band.
@@ -119,7 +130,7 @@ pub struct ViewerApp {
     signal_url: String,
     room: String,
     notes: Vec<String>,
-    /// Connect once the first world is ready (the page link named a room).
+    /// Connect once there is a game, or a world to join a friend from.
     auto_connect: bool,
     /// G was pressed: grow the selected region into some neighbouring parcel (for testing).
     grow_key: bool,
@@ -164,6 +175,17 @@ fn query_param(name: &str) -> Option<String> {
     }
 }
 
+/// How long until a room is tried again (s).
+const AGAIN_S: u64 = 4;
+
+/// A band that joins another starts this far from it, or so far from a village (m).
+const APART_M: [f64; 2] = [60.0, 350.0];
+
+/// Something to know a game by.
+fn random_name() -> String {
+    driver::Identity::new().id().as_bytes()[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn asked(name: &str) -> bool {
     query_param(name).is_some_and(|v| v != "0")
 }
@@ -179,7 +201,7 @@ fn folder() -> String {
     String::new()
 }
 
-fn random_seed() -> u64 {
+pub fn random_seed() -> u64 {
     web_time::SystemTime::now()
         .duration_since(web_time::UNIX_EPOCH)
         .map_or(1, |d| d.as_nanos() as u64)
@@ -207,13 +229,7 @@ impl ViewerApp {
             .wgpu_render_state
             .as_ref()
             .expect("the viewer needs the wgpu renderer (WebGPU in the browser)");
-        let mut request = GenRequest {
-            preset: 1,
-            seed: 42,
-            size: 1,
-            players: 4,
-            shape: world::Shape::default(),
-        };
+        let mut request = GenRequest::first();
         let named = initial.is_some();
         if let Some((preset, seed, size)) = initial {
             if let Some(i) = world::PRESETS.iter().position(|p| *p == preset) {
@@ -226,24 +242,36 @@ impl ViewerApp {
         let saves = Saves::new(folder(), random_seed().to_string(), cc.storage);
         let mut resume = None;
         let mut unread = None;
-        if (start_town || start_band) && query_param("room").is_none() {
+        let room = query_param("room");
+        if room.is_none() {
             // A link to another world than the game's asks for a new one there.
             let any = ["preset", "seed", "size"].iter().all(|p| query_param(p).is_none()) && (cfg!(target_arch = "wasm32") || !named);
             match saves.stored(cc.storage) {
                 Some(Ok(save)) => match GenRequest::of(&save.world) {
                     Some(world) if any || world == request => {
                         request = world;
-                        resume = Some(Box::new(save));
+                        // The menu shows its world, and goes on with it when asked to.
+                        if start_town || start_band {
+                            resume = Some(Box::new(save));
+                        }
                     }
                     _ => {}
                 },
-                Some(Err(why)) => unread = Some(why),
-                None => {}
+                Some(Err(why)) if start_town || start_band => unread = Some(why),
+                _ => {}
             }
+        } else if let Some(Ok(save)) = saves.stored(cc.storage)
+            && let Some(world) = GenRequest::of(&save.world)
+            && save.with.as_ref().map(|w| &w.room) == room.as_ref()
+        {
+            // Somebody who has been there before.
+            request = world;
+            resume = Some(Box::new(save));
         }
-        if resume.is_some() || unread.is_some() {
+        if resume.is_some() || unread.is_some() || room.is_some() {
             (start_town, start_band) = (false, false);
         }
+        let joining = room.is_some() && resume.is_none();
         let look = Look::load(cc.storage);
         let style = Style::new(&cc.egui_ctx, look);
         let mut cdlod = CdlodRenderer::new(&rs.device, ScaleConfig::default());
@@ -269,11 +297,11 @@ impl ViewerApp {
             pending: Some((request.clone(), 2)),
             request,
             status: String::new(),
-            show_panel: true,
+            show_panel: asked("rail"),
             cam: None,
             cdlod,
             railways: std::env::var("RAILWAYS").is_ok_and(|v| v != "0"),
-            citizens: std::env::var("CITIZENS").is_ok_and(|v| v != "0"),
+            citizens: std::env::var("CITIZENS").map_or(true, |v| v != "0"),
             birds: std::env::var("BIRDS").is_ok_and(|v| v != "0"),
             cdlod_texture: None,
             cdlod_loaded: false,
@@ -289,20 +317,22 @@ impl ViewerApp {
             selected: None,
             style,
             look,
+            menu: Menu::default(),
             town: None,
-            people_before: false,
             start_town,
             band: None,
             start_band,
             unknown: asked("unknown"),
             saves,
-            go_on: false,
             resume,
-            joins: None,
+            with: None,
+            far: None,
+            joining,
             friend: None,
             no_room: None,
+            retry: None,
             unread,
-            wild: asked("band"),
+            wild: !start_town,
             at_once: false,
             rail: None,
             start_rail: asked("rail"),
@@ -310,9 +340,9 @@ impl ViewerApp {
             client: Client::new(driver::Identity::new().id()),
             net: None,
             signal_url: query_param("signal").unwrap_or_else(|| DEFAULT_SIGNAL.to_string()),
-            room: query_param("room").unwrap_or_else(random_room),
+            auto_connect: room.is_some(),
+            room: room.unwrap_or_else(random_room),
             notes: Vec::new(),
-            auto_connect: query_param("room").is_some(),
             grow_key: false,
             frame_time: 0.0,
             pixel_size: query_param("pixels")
@@ -334,10 +364,7 @@ impl ViewerApp {
         let Some(w) = &self.world else { return };
         self.cdlod.reset();
         self.cdlod_loaded = false;
-        if self.band.take().is_some() {
-            self.citizens = self.people_before;
-        }
-        self.town = None;
+        (self.town, self.band, self.far) = (None, None, None);
         self.rail = None;
         // A new world opens on its own home, unless the old view is wanted.
         if !keep_camera || self.cam.is_none() {
@@ -348,7 +375,7 @@ impl ViewerApp {
         }
     }
 
-    /// Starts the village demo on the first settlement, once the renderer has laid it out.
+    /// Starts on the first settlement, once the renderer has laid it out.
     fn found_town(&mut self, ctx: &egui::Context) {
         self.start_town = false;
         let Some(world) = &self.world else { return };
@@ -368,7 +395,7 @@ impl ViewerApp {
         let climate = first.parcel.map_or_else(Climate::default, |p| Climate::of_parcel(world, p));
         let mut town = TownPlay::new(self.request.seed, first, has, trees);
         town.set_climate(climate);
-        self.people_before = std::mem::replace(&mut self.citizens, true);
+        self.citizens = true;
         self.wild = false;
         self.saves.begin();
         self.play_town(ctx, town, self.unseen());
@@ -382,7 +409,7 @@ impl ViewerApp {
         Some(Known::nothing(size(t.width), size(t.height), ScaleConfig::default().cell_m as u32))
     }
 
-    /// Goes on with the demo from its first village, once there is a neighbour next door. `known`
+    /// Goes on from the first village, once there is a neighbour next door. `known`
     /// is what has been seen of the land, if not all of it is known.
     fn play_town(&mut self, ctx: &egui::Context, mut town: TownPlay, known: Option<Known>) {
         let Some(world) = &self.world else { return };
@@ -392,7 +419,7 @@ impl ViewerApp {
         let climate_of = |p: Option<u32>| p.map_or_else(Climate::default, |p| Climate::of_parcel(world, p));
         if let Some((village, road)) = self
             .cdlod
-            .neighbour_village(world, sim::town::settled::ROOM as usize)
+            .neighbour_village(world, town.home_settlement(), sim::town::settled::ROOM as usize)
         {
             let has = village
                 .parcel
@@ -403,7 +430,7 @@ impl ViewerApp {
         }
         if let Some(village) = self
             .cdlod
-            .overseas_village(world, sim::town::settled::ROOM as usize)
+            .overseas_village(world, town.home_settlement(), sim::town::settled::ROOM as usize)
         {
             let has = village
                 .parcel
@@ -424,35 +451,39 @@ impl ViewerApp {
     fn resume_town(&mut self, ctx: &egui::Context, storage: &mut dyn eframe::Storage) {
         let Some(save) = self.resume.take() else { return };
         self.wild = save.wild;
+        self.with.clone_from(&save.with);
+        if let Some(with) = &self.with {
+            (self.room, self.signal_url) = (with.room.clone(), with.signal.clone());
+            self.auto_connect |= with.open && with.friend.is_some();
+        }
         if let Some(kept) = save.band() {
             match self.land_for(kept.at()) {
                 Some(land) => {
                     self.saves.take_up(storage);
-                    self.lead_band(BandPlay::go_on_with(kept.clone(), land));
+                    let mut band = BandPlay::go_on_with(kept.clone(), land);
+                    if self.auto_connect {
+                        band.go_on(0);
+                    }
+                    self.lead_band(band);
                 }
                 None => self.unread = Some("The band would stand in water in the world as this version makes it".into()),
             }
             return;
         }
-        let Some(town) = self.lay_out(*save) else {
+        let Some(mut town) = self.lay_out(*save) else {
             self.unread = Some("There is no room for its villages in the world as this version makes it".into());
             // As it was before.
             self.cdlod.reset();
             self.cdlod_loaded = false;
             return;
         };
-        let mut town = town;
-        match self.joins.take() {
-            // It stays the friend's, and the player's own is kept as it is.
-            Some(village) => {
-                if !town.joins(village) {
-                    return self.disconnect();
-                }
-            }
-            None => self.saves.take_up(storage),
+        self.saves.take_up(storage);
+        // A game opens paused, but a friend who plays already is not to be held up.
+        if self.auto_connect {
+            town.go_on_together();
         }
         let at = town.home();
-        self.people_before = std::mem::replace(&mut self.citizens, true);
+        self.citizens = true;
         self.at_once = true;
         self.open_town(ctx, town);
         self.cam = Some(looking_at(at, view::HOME_HALF_W_M));
@@ -478,12 +509,12 @@ impl ViewerApp {
     /// Writes the game being played to where it is kept.
     fn keep(&mut self, storage: &mut dyn eframe::Storage) {
         let Some(spec) = &self.spec else { return };
-        let save = match (&self.town, &self.band) {
-            (Some(town), _) if town.is_guest() => return,
+        let mut save = match (&self.town, &self.band) {
             (Some(town), _) => town.save(spec.clone(), self.wild, |settlement| self.cdlod.road_plan(settlement)),
             (None, Some(band)) => Save::of_band(spec.clone(), band.keep()),
             (None, None) => return,
         };
+        save.with.clone_from(&self.with);
         self.saves.keep(storage, &save);
         self.tell_of_saves();
     }
@@ -511,6 +542,79 @@ impl ViewerApp {
                 }
             }
             Some(Err(why)) => self.unread = Some(why),
+            None => {}
+        }
+    }
+
+    /// What there is to see when there is no game: the main menu, or what is being waited for.
+    fn front(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if self.town.is_some() || self.band.is_some() || self.unread.is_some() {
+            return;
+        }
+        if self.joining {
+            let text = self.no_room.as_ref().map_or_else(|| "Waiting for whoever invited you. Their game has to be open in front of them.".into(), |why| format!("{why}."));
+            if menu::waiting(ctx, &self.style, self.look, "On the way to your friend", &text, true) {
+                self.leave_room();
+            }
+            return;
+        }
+        if self.start_band || self.start_town || self.resume.is_some() {
+            menu::waiting(ctx, &self.style, self.look, "One moment", "The world is being made…", false);
+            return;
+        }
+        if self.show_panel || self.world.is_none() {
+            return;
+        }
+        let about = menu::About {
+            game: self.saves.game.as_deref(),
+            before: self.saves.before.as_deref().map(|b| (b, self.saves.before_opens)),
+            request: &mut self.request,
+            unknown: &mut self.unknown,
+            trouble: self.no_room.as_deref(),
+            look: &mut self.look,
+        };
+        let look = *about.look;
+        let ask = self.menu.show(ctx, &self.style, about);
+        if self.look != look && let Some(storage) = frame.storage_mut() {
+            self.look.save(storage);
+        }
+        match ask {
+            Some(menu::Ask::GoOn) => {
+                if let Some(storage) = frame.storage_mut() {
+                    self.open_stored(storage);
+                }
+            }
+            Some(menu::Ask::GoBack) => {
+                if let Some(storage) = frame.storage_mut() {
+                    self.saves.swap(storage);
+                    self.open_stored(storage);
+                }
+            }
+            Some(menu::Ask::Another) => self.request.seed = random_seed() % 1_000_000,
+            Some(menu::Ask::New { together }) => {
+                self.no_room = None;
+                self.auto_connect = together;
+                self.start_anew();
+            }
+            Some(menu::Ask::Join { room, signal }) => {
+                self.room = room;
+                if let Some(signal) = signal {
+                    self.signal_url = signal;
+                }
+                self.no_room = None;
+                // Who has been there before goes on with their own game.
+                let stored = frame.storage().and_then(|s| self.saves.stored(Some(s))).and_then(Result::ok);
+                if stored.is_some_and(|s| s.with.is_some_and(|w| w.room == self.room)) {
+                    if let Some(storage) = frame.storage_mut() {
+                        self.open_stored(storage);
+                    }
+                } else {
+                    self.joining = true;
+                }
+                self.auto_connect = true;
+            }
+            Some(menu::Ask::Tools) => self.show_panel = true,
+            Some(menu::Ask::Quit) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             None => {}
         }
     }
@@ -544,8 +648,13 @@ impl ViewerApp {
         }
     }
 
+    /// A new game in the world asked for: everybody starts with a band.
     fn start_anew(&mut self) {
-        (self.start_town, self.start_band) = (!self.wild, self.wild);
+        let there = self.spec.as_ref().and_then(GenRequest::of);
+        if there.as_ref() != Some(&self.request) {
+            self.pending = Some((self.request.clone(), 2));
+        }
+        self.start_band = true;
     }
 
     fn open_town(&mut self, ctx: &egui::Context, mut town: TownPlay) {
@@ -564,29 +673,40 @@ impl ViewerApp {
         self.show_panel = false;
     }
 
-    /// Starts with a band where the first settlement would be, on land without any villages.
-    fn found_band(&mut self) {
+    /// Starts with a band where the first settlement would be, on land without any villages. Who
+    /// comes to a friend starts so far from where they are (m).
+    fn found_band(&mut self, near: Option<(glam::DVec2, f64)>) {
         self.start_band = false;
         let Some(world) = &self.world else { return };
         let land = walk::Land::new(&world.terrain, ScaleConfig::default().cell_m, self.cdlod.drawn_rivers());
-        // The first place with land enough to roam, or else the one with the most.
-        let mut best: Option<(f64, glam::DVec2)> = None;
-        for st in self.cdlod.settlements() {
-            let roam = land.roam_km2(st.hearth);
-            if best.is_none_or(|b| b.0 < ROAM_KM2 && roam > b.0) {
-                best = Some((roam, st.hearth));
+        let at = match near {
+            Some((friend, apart)) => Some(beside(&land, friend, apart)),
+            None => {
+                // The first place with land enough to roam, or else the one with the most.
+                let mut best: Option<(f64, glam::DVec2)> = None;
+                for st in self.cdlod.settlements() {
+                    let roam = land.roam_km2(st.hearth);
+                    if best.is_none_or(|b| b.0 < ROAM_KM2 && roam > b.0) {
+                        best = Some((roam, st.hearth));
+                    }
+                }
+                best.map(|b| b.1)
             }
-        }
-        let Some((_, at)) = best else {
+        };
+        let Some(at) = at else {
             self.status = "This world has no place to start".into();
+            self.show_panel = true;
             return;
         };
         let mut band = BandPlay::new(at, land);
         if let Some(known) = self.unseen() {
             band.hide_land(known);
         }
+        // Nobody is held up by who has just come, and there is no hurry in camp.
+        band.go_on(0);
         self.wild = true;
         self.saves.begin();
+        self.with = Some(With { me: random_name(), friend: None, room: self.room.trim().into(), signal: self.signal_url.trim().into(), open: false });
         self.lead_band(band);
     }
 
@@ -602,7 +722,7 @@ impl ViewerApp {
         let at = band.at();
         self.band = Some(band);
         self.tell_of_saves();
-        self.people_before = std::mem::replace(&mut self.citizens, true);
+        self.citizens = true;
         self.show_panel = false;
         self.cam = Some(looking_at(at, BAND_HALF_W_M));
     }
@@ -636,6 +756,9 @@ impl ViewerApp {
             band.tried(spot, why, ratings);
         }
         self.cdlod.walkers = band.people();
+        if let Some(f) = &band.friend {
+            self.cdlod.walkers.extend(f.people(band.people_s()));
+        }
     }
 
     /// Has the renderer cover the land that the player has not seen, and shows the scouts.
@@ -648,6 +771,9 @@ impl ViewerApp {
                 town.set_wilds(Wilds::of(world, cell_m, land));
             }
             self.cdlod.walkers = town.scouts_seen();
+            if let Some(f) = &town.friend {
+                self.cdlod.walkers.extend(f.people(town.people_s()));
+            }
         }
         let known = self.town.as_ref().and_then(TownPlay::known).or(self.band.as_ref().and_then(BandPlay::seen));
         self.cdlod.set_seen(known.map(|k| (k.cells(), k.size())));
@@ -655,10 +781,15 @@ impl ViewerApp {
 
     fn settle_band(&mut self, ctx: &egui::Context) {
         let Some(world) = &self.world else { return };
-        let Some(first) = self.cdlod.settle_tried(world) else {
+        // Where a friend has settled, a road goes there if it can.
+        let roots = self.far.as_ref().map(TownPlay::roots).unwrap_or_default();
+        let Some((first, road)) = self.cdlod.settle_tried(world, &roots) else {
+            if let Some(band) = &mut self.band {
+                band.looks_again();
+            }
             return;
         };
-        let Some(band) = self.band.take() else { return };
+        let Some(mut band) = self.band.take() else { return };
         self.cdlod.walkers.clear();
         let cell_m = ScaleConfig::default().cell_m;
         let trees = |at| crate::town::trees_round(&world.terrain, cell_m, at);
@@ -666,8 +797,21 @@ impl ViewerApp {
             .parcel
             .map_or_else(Default::default, |p| resources::of_parcel(world, p));
         let climate = first.parcel.map_or_else(Climate::default, |p| Climate::of_parcel(world, p));
+        let lanes = first.lanes.clone();
         let mut town = TownPlay::settled_by(band.band(), self.request.seed, first, has, trees);
         town.set_climate(climate);
+        town.friend = band.friend.take();
+        if let Some(day) = town.friend.as_ref().and_then(Friend::day) {
+            town.begins_on(day);
+        }
+        if let Some(far) = self.far.take() {
+            town.takes_in(far, lanes, road);
+        }
+        if town.is_shared() {
+            town.go_on_together();
+        } else {
+            town.on_their_own();
+        }
         self.wild = true;
         let at = town.home();
         self.play_town(ctx, town, band.seen().cloned());
@@ -692,7 +836,7 @@ impl ViewerApp {
         self.cdlod.reset();
     }
 
-    /// Looks for places where the demo could found a village, a little each frame, and founds
+    /// Looks for places where the player could found a village, a little each frame, and founds
     /// one where the player says.
     fn found_more(&mut self) {
         let (Some(town), Some(world)) = (&mut self.town, &self.world) else {
@@ -777,14 +921,15 @@ impl ViewerApp {
         }
     }
 
-    /// Ends the demo: the world's own villages come back.
+    /// Back to the main menu: the world's own villages come back.
     fn end_town(&mut self) {
-        self.town = None;
-        self.band = None;
-        self.citizens = self.people_before;
+        self.leave_room();
+        (self.town, self.band, self.far, self.with) = (None, None, None, None);
         self.cdlod.reset();
         self.cdlod_loaded = false;
-        self.show_panel = true;
+        self.show_panel = false;
+        self.menu.page = menu::Page::Main;
+        self.room = random_room();
     }
 
     fn connect(&mut self) {
@@ -794,7 +939,10 @@ impl ViewerApp {
         );
         self.client = Client::new(handle.me);
         self.net = Some(handle);
-        self.no_room = None;
+        self.retry = None;
+        if let Some(with) = &mut self.with {
+            (with.open, with.room, with.signal) = (true, self.room.trim().into(), self.signal_url.trim().into());
+        }
         self.notes
             .push(format!("Connecting to room {}…", self.room.trim()));
     }
@@ -808,49 +956,166 @@ impl ViewerApp {
             .push("Left the room; the game carries on locally".into());
     }
 
-    /// The village game of two players: lets the friend in, and passes on what the games tell
-    /// each other.
-    fn share_town(&mut self) {
+    /// The player no longer wants to share the game, or to join one.
+    fn leave_room(&mut self) {
+        if self.net.is_some() {
+            self.disconnect();
+        }
+        (self.joining, self.auto_connect, self.retry, self.no_room) = (false, false, None, None);
+        if let Some(with) = &mut self.with {
+            with.open = false;
+        }
+    }
+
+    /// Leaves the room for a moment, to try it again.
+    fn try_again(&mut self) {
+        if self.net.is_some() {
+            self.disconnect();
+        }
+        self.retry = Some(web_time::Instant::now() + std::time::Duration::from_secs(AGAIN_S));
+    }
+
+    /// Two players in one world: meets the friend, and passes on what the games tell each other.
+    fn share(&mut self) {
         let there = self.client.friend();
         if self.friend.is_some() && self.friend != there {
             self.friend = None;
             if let Some(town) = &mut self.town {
                 town.is_left_alone();
             }
+            if let Some(band) = &mut self.band {
+                band.friend = None;
+            }
+            // They may be back in a moment, and whoever is in the room first lets the other in.
+            if self.net.is_some() && self.client.role == Role::Offline {
+                self.try_again();
+            }
+        }
+        if !self.cdlod_loaded || self.pending.is_some() || self.world.is_none() {
+            return;
+        }
+        if self.joining
+            && let Some(Word::Hello { at, apart, unknown, .. }) = self.client.words.first()
+        {
+            let near = (glam::DVec2::from_array(*at), *apart);
+            (self.joining, self.unknown) = (false, *unknown);
+            self.found_band(Some(near));
+            if let Some(with) = &mut self.with {
+                with.open = true;
+            }
+        }
+        if self.town.is_none() && self.band.is_none() {
+            return;
+        }
+        if let (None, Some(_), Some(with)) = (self.friend, there, &self.with) {
+            let (at, apart) = match (&self.town, &self.band) {
+                (None, Some(band)) => (band.at(), APART_M[0]),
+                (town, _) => (town.as_ref().map(TownPlay::home).unwrap_or_default(), APART_M[1]),
+            };
+            let friend = Friend::new(Word::Hello { me: with.me.clone(), at: at.to_array(), apart, unknown: self.unseen_yet() });
+            self.friend = there;
+            self.no_room = None;
+            match (&mut self.town, &mut self.band) {
+                (Some(town), _) => town.friend = Some(friend),
+                (None, Some(band)) => band.friend = Some(friend),
+                (None, None) => {}
+            }
         }
         for word in std::mem::take(&mut self.client.words) {
             match word {
-                // What comes while the friend's game is being opened is heard once it is there.
-                word if self.joins.is_some() => self.client.words.push(word),
-                Word::Come { save, village } if self.friend.is_none() => {
-                    self.town = None;
-                    (self.resume, self.joins, self.friend) = (Some(save), Some(village), there);
-                }
-                word => {
-                    if let Some(town) = &mut self.town {
-                        town.hear(word);
+                Word::Hello { ref me, .. } => {
+                    self.meets(me.clone());
+                    let friend = match (&mut self.town, &mut self.band) {
+                        (Some(town), _) => town.friend.as_mut(),
+                        (None, band) => band.as_mut().and_then(|b| b.friend.as_mut()),
+                    };
+                    if let Some(f) = friend {
+                        f.hear(word);
                     }
                 }
-            }
-        }
-        let link = self.net.as_ref().and_then(|_| self.invite_link());
-        let Some(town) = &mut self.town else { return };
-        if let (Role::Host, None, Some(peer), Some(spec)) = (self.client.role, self.friend, there, &self.spec) {
-            if let Some(word) = town.invite(spec.clone(), self.wild, |settlement| self.cdlod.road_plan(settlement)) {
-                self.friend = there;
-                self.client.say(peer, &word);
+                Word::Village(v) => self.friend_settles(*v),
+                word => match (&mut self.town, &mut self.band, &mut self.far) {
+                    (Some(town), ..) => town.hear(word),
+                    (_, _, Some(far)) if matches!(word, Word::Town { .. }) => far.hear(word),
+                    (_, Some(band), _) => {
+                        if let Some(f) = &mut band.friend {
+                            f.hear(word);
+                        }
+                    }
+                    _ => {}
+                },
             }
         }
         if let Some(peer) = self.friend {
-            for word in town.words() {
+            let words = match (&mut self.town, &mut self.band) {
+                (Some(town), _) => town.words(|settlement| self.cdlod.road_plan(settlement)),
+                (None, Some(band)) => band.words(),
+                (None, None) => Vec::new(),
+            };
+            for word in words {
                 self.client.say(peer, &word);
             }
         }
-        town.company = match (&self.net, &self.no_room) {
-            (Some(_), _) => Company::Open { room: self.room.trim().into(), link },
-            (None, Some(why)) => Company::Failed(why.clone()),
-            (None, None) => Company::Alone,
+        let company = match (self.net.is_some() || self.retry.is_some(), &self.no_room) {
+            (true, _) => Company::Open { room: self.room.trim().into(), link: self.invite_link() },
+            (false, Some(why)) => Company::Failed(why.clone()),
+            (false, None) => Company::Alone,
         };
+        match (&mut self.town, &mut self.band) {
+            (Some(town), _) => town.company = company,
+            (None, Some(band)) => band.company = company,
+            (None, None) => {}
+        }
+    }
+
+    /// Whether not all of the land is known in the game being played.
+    fn unseen_yet(&self) -> bool {
+        self.town.as_ref().is_some_and(|t| t.known().is_some()) || self.band.as_ref().is_some_and(|b| b.seen().is_some())
+    }
+
+    /// The friend has said who they are. What was somebody else's before is not theirs.
+    fn meets(&mut self, friend: String) {
+        let Some(with) = &mut self.with else { return };
+        let again = with.friend.replace(friend.clone()) == Some(friend);
+        if let Some(town) = &mut self.town {
+            town.meets(again);
+        } else if !again && self.far.take().is_some() {
+            self.cdlod.clear_land();
+        }
+    }
+
+    /// The friend has a village, new or as they have come back.
+    fn friend_settles(&mut self, v: Settled) {
+        let Some(world) = &self.world else { return };
+        let here = self.town.as_mut().or(self.far.as_mut());
+        let mut road = None;
+        if let Some(play) = here {
+            if play.knows_again(&v) {
+                return;
+            }
+            road = play.road_to(&v);
+        }
+        let hearth = glam::DVec2::from_array(v.hearth);
+        let by_road = road.and_then(|(settlement, from, plan)| {
+            let (laid, line) = self.cdlod.village_again(world, false, hearth, Some((settlement, plan)))?;
+            Some((laid, Some((from, line))))
+        });
+        let Some((laid, road)) = by_road.or_else(|| Some((self.cdlod.village_again(world, false, hearth, None)?.0, None))) else {
+            log::warn!("no room for the friend's village");
+            return;
+        };
+        if let Some(band) = &mut self.band {
+            band.looks_again();
+            if let (Some(f), Some(text)) = (&mut band.friend, v.news()) {
+                f.is_news(text);
+            }
+        }
+        let climate = laid.parcel.map_or_else(Climate::default, |p| Climate::of_parcel(world, p));
+        self.at_once = true;
+        match (&mut self.town, &mut self.far) {
+            (Some(play), _) | (None, Some(play)) => play.friend_settles(laid, road, climate, v),
+            (None, far) => *far = Some(TownPlay::of_a_friend(laid, climate, v)),
+        }
     }
 
     /// The page that brings a friend into the room. There is none for a program.
@@ -869,11 +1134,13 @@ impl ViewerApp {
 
     /// Feed network events to the client and send what it wants to send.
     fn pump_network(&mut self) {
-        if self.auto_connect && self.world.is_some() && self.pending.is_none() {
-            self.auto_connect = false;
+        let fixed = self.town.is_some() || self.band.is_some();
+        let ready = self.world.is_some() && self.pending.is_none() && (self.joining || fixed);
+        if ready && (std::mem::take(&mut self.auto_connect) || self.retry.is_some_and(|at| web_time::Instant::now() >= at)) {
             self.connect();
         }
-        self.share_town();
+        self.share();
+        let (mut nobody, mut missed) = (false, false);
         let Some(net) = self.net.as_mut() else { return };
         let events = net.drain();
         let width_before = self.world.as_ref().map(|w| w.terrain.width);
@@ -881,6 +1148,7 @@ impl ViewerApp {
             world: &mut self.world,
             spec: &mut self.spec,
             game: &mut self.game,
+            fixed,
             world_changed: false,
             game_changed: false,
         };
@@ -893,9 +1161,13 @@ impl ViewerApp {
                 other => log::info!("net event: {other:?}"),
             }
             match e {
+                NetEvent::Joined(peers) if self.joining && peers.is_empty() => nobody = true,
                 NetEvent::Joined(peers) => self.client.joined(&peers, &mut ctx),
                 NetEvent::Up(p) => self.client.peer_up(p, &mut ctx),
-                NetEvent::Down(p) => self.client.peer_down(p),
+                NetEvent::Down(p) => {
+                    missed |= self.client.role == Role::Waiting;
+                    self.client.peer_down(p);
+                }
                 NetEvent::Payload(from, bytes) => self.client.receive(from, &bytes, &mut ctx),
                 NetEvent::Failed(why) => {
                     self.no_room = Some(why.clone());
@@ -915,6 +1187,33 @@ impl ViewerApp {
         if closed {
             self.net = None;
             self.client.go_offline();
+            let comes_back = self.with.as_ref().is_some_and(|w| w.open && w.friend.is_some());
+            if self.joining || comes_back {
+                self.try_again();
+            }
+        }
+        // Both called each other at once, say. The mesh would only try again after half a minute.
+        if missed && self.friend.is_none() {
+            self.try_again();
+        }
+        if nobody {
+            self.no_room = Some("Your friend's game is not open yet. This goes on by itself once it is".into());
+            self.try_again();
+        }
+        match self.client.refused.take() {
+            Some(Refusal::Full) => {
+                self.no_room = Some("Two are playing there already".into());
+                self.try_again();
+            }
+            Some(Refusal::Other(why)) => {
+                let joining = self.joining;
+                self.leave_room();
+                self.no_room = Some(why);
+                if joining {
+                    self.menu.page = menu::Page::Together;
+                }
+            }
+            None => {}
         }
         if world_changed {
             let keep = width_before == self.world.as_ref().map(|w| w.terrain.width);
@@ -933,8 +1232,8 @@ impl ViewerApp {
     }
 
     fn multiplayer(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Multiplayer")
-            .default_open(true)
+        egui::CollapsingHeader::new("Shared regions (test)")
+            .default_open(false)
             .show(ui, |ui| {
                 let connected = self.net.is_some();
                 ui.add_enabled_ui(!connected, |ui| {
@@ -1059,7 +1358,15 @@ impl ViewerApp {
     }
 
     fn controls(&mut self, ui: &mut egui::Ui) {
-        ui.heading("World");
+        ui.horizontal(|ui| {
+            ui.heading("World");
+            if self.town.is_none() && self.band.is_none() && ui.button("Main menu").on_hover_text("Tab").clicked() {
+                if self.rail.is_some() {
+                    self.end_rail();
+                }
+                self.show_panel = false;
+            }
+        });
         ui.separator();
 
         egui::CollapsingHeader::new("Generate")
@@ -1113,27 +1420,6 @@ impl ViewerApp {
         let playing = self.town.is_some() || self.band.is_some();
         let building = self.rail.is_some();
         // Whoever joins gets the host's game.
-        let hosts = self.net.is_none() || self.client.role == Role::Host;
-        let can_play = !playing && !building && hosts && self.pending.is_none();
-        if can_play && self.resume.is_none() && self.unread.is_none() && self.saves.has_game {
-            self.go_on = ui.button("Go on with your game").on_hover_text("From where it was last saved").clicked();
-        }
-        let play = ui.add_enabled(can_play, egui::Button::new("Play the village demo"));
-        if play
-            .on_hover_text("Give people jobs and build up the first village (ADR 0032)")
-            .clicked()
-        {
-            self.start_town = true;
-        }
-        let wander = ui.add_enabled(can_play, egui::Button::new("Start as a band"));
-        if wander
-            .on_hover_text("Wander with a few people, and choose where to settle (ADR 0027)")
-            .clicked()
-        {
-            self.start_band = true;
-        }
-        ui.add_enabled(can_play, egui::Checkbox::new(&mut self.unknown, "Unknown land"))
-            .on_hover_text("A new game shows only the land near the first village. Scouts find the rest");
         let can_build = !playing && !building && self.net.is_none() && self.pending.is_none();
         let build = ui.add_enabled(can_build, egui::Button::new("Build railways"));
         if build
@@ -1440,11 +1726,11 @@ impl ViewerApp {
                 self.cdlod_loaded = true;
             }
         }
-        if self.start_band && self.cdlod_loaded && self.net.is_none() {
+        if self.start_band && self.cdlod_loaded && self.pending.is_none() {
             self.start_town = false;
-            self.found_band();
+            self.found_band(None);
         }
-        if self.start_town && self.cdlod_loaded && (self.net.is_none() || self.client.role == Role::Host) {
+        if self.start_town && self.cdlod_loaded && self.pending.is_none() {
             self.found_town(ui.ctx());
         }
         self.move_band(ui.input(|i| i.unstable_dt));
@@ -1461,6 +1747,8 @@ impl ViewerApp {
             if let (Some(cam), Some(a), Some(b)) = (&mut self.cam, before, town.follows()) {
                 cam.target += glam::DVec3::new(b.x - a.x, 0.0, b.y - a.y);
             }
+        }
+        if let Some(town) = self.town.as_mut().or(self.far.as_mut()) {
             for (settlement, parcel, state) in town.changes() {
                 self.cdlod.set_parcel(settlement, parcel, state);
             }
@@ -1474,7 +1762,8 @@ impl ViewerApp {
         if let Some(town) = &self.town {
             self.cdlod.set_cart_roads(&town.cart_roads());
         }
-        self.cdlod.season = match &self.town {
+        // Before that it is as for the friend who has settled.
+        self.cdlod.season = match self.town.as_ref().or(self.far.as_ref()) {
             Some(town) => town.season(),
             // They settle on the first day of a spring.
             None if self.band.is_some() => Season::of_day(0, sim::town::SEASON_DAYS),
@@ -1486,7 +1775,7 @@ impl ViewerApp {
             .map(TownPlay::people_s)
             .or(self.band.as_ref().map(BandPlay::people_s));
         if let Some(world) = &self.world {
-            let out = self.town.as_ref().map(TownPlay::boats).unwrap_or_default();
+            let out = self.town.as_ref().or(self.far.as_ref()).map(TownPlay::boats).unwrap_or_default();
             self.cdlod.set_boats(world, &out);
             let ferries = self.town.as_ref().map(TownPlay::ferries).unwrap_or_default();
             self.cdlod.set_ferries(world, &ferries);
@@ -1832,6 +2121,7 @@ impl ViewerApp {
             (p, kind)
         });
         let views_parcels = self.town.as_ref().is_some_and(TownPlay::views_parcels);
+        let playing = self.town.is_some() || self.band.is_some();
         let game = match &mut self.town {
             Some(town) => self
                 .world
@@ -1840,7 +2130,7 @@ impl ViewerApp {
             None => self
                 .game
                 .as_ref()
-                .filter(|_| self.band.is_none() && self.rail.is_none())
+                .filter(|_| self.show_panel && self.band.is_none() && self.rail.is_none())
                 .map(|g| (g, self.selected)),
         };
         let (game, selected) = (game.map(|g| g.0), game.and_then(|g| g.1));
@@ -1848,7 +2138,7 @@ impl ViewerApp {
             &rs.queue,
             game,
             selected,
-            hover,
+            hover.filter(|_| playing || self.show_panel),
             self.show_parcels || views_parcels,
         );
         let Some(cam) = self.cam else { return };
@@ -1953,6 +2243,9 @@ impl ViewerApp {
                 avail.min + egui::vec2(x, y) / ppp
             };
             town.scouts_overlay(&ui.painter_at(avail), pen, on_ground);
+            if let Some(f) = &town.friend {
+                f.overlay(&ui.painter_at(avail), pen, on_ground);
+            }
         }
         if let (Some(band), Some(w)) = (&self.band, &self.world) {
             let to_screen = |p: glam::DVec2| {
@@ -1960,6 +2253,9 @@ impl ViewerApp {
                 let [x, y] = cam.project(screen, glam::DVec3::new(p.x, y, p.y));
                 avail.min + egui::vec2(x, y) / ppp
             };
+            if let Some(far) = &self.far {
+                far.names_overlay(&ui.painter_at(avail), self.style.pen(1.0), to_screen);
+            }
             band.overlay(&ui.painter_at(avail), self.style.pen(1.0), to_screen);
         }
         if let (Some(rail), Some(w), Some(cam)) = (&self.rail, &self.world, self.cam) {
@@ -1976,7 +2272,7 @@ impl ViewerApp {
                 self.cdlod.settlements(),
             );
         }
-        if self.hover.is_some() && self.town.is_none() && self.band.is_none() {
+        if self.hover.is_some() && self.show_panel && self.town.is_none() && self.band.is_none() {
             egui::Area::new(ui.scope_id().with("hover"))
                 .fixed_pos(avail.right_top() + egui::vec2(-12.0, 12.0))
                 .pivot(egui::Align2::RIGHT_TOP)
@@ -2021,6 +2317,7 @@ impl ViewerApp {
                 world: &mut self.world,
                 spec: &mut self.spec,
                 game: &mut self.game,
+                fixed: false,
                 world_changed: false,
                 game_changed: false,
             };
@@ -2070,14 +2367,9 @@ impl eframe::App for ViewerApp {
 
         let ctx = ui.ctx().clone();
         let look = self.look;
-        if matches!(self.client.role, Role::Waiting) || self.joins.is_some() {
-            egui::Window::new("Joining").anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).collapsible(false).resizable(false).default_width(320.0).show(&ctx, |ui| {
-                let opens = self.joins.is_some();
-                ui.label(if opens { "Opening the game…" } else { "Waiting for whoever invited you. Their game has to be open in front of them." });
-            });
-        }
+        self.front(&ctx, frame);
         if self.show_panel {
-            // Clear of the clock while the demo is played, where it can be dragged by itself.
+            // Clear of the clock while a game is played, where it can be dragged by itself.
             let (id, top) = match &self.town {
                 Some(_) => ("World beside the village", 80.0),
                 None => ("World", 12.0),
@@ -2100,25 +2392,17 @@ impl eframe::App for ViewerApp {
                             }
                         });
                 });
-        } else if self.town.is_none() && self.band.is_none() {
-            egui::Area::new(ui.scope_id().with("menu button"))
-                .fixed_pos([12.0, 12.0])
-                .show(&ctx, |ui| {
-                    if ui.button("☰ World").clicked() {
-                        self.show_panel = true;
-                    }
-                });
         }
         let asks = self
             .town
             .as_mut()
             .map(|t| t.show(&ctx, &self.style, &mut self.look))
             .unwrap_or_default();
-        if self.town.is_none() {
+        if self.town.is_none() && (self.band.is_some() || self.show_panel) {
             self.style.put_on(&ctx, self.look, Dress::Plain);
         }
         let (pen, tempo) = (self.style.pen(1.0), self.look.tempo);
-        let band::Asks { settle, end } = self
+        let band::Asks { settle, company, end } = self
             .band
             .as_mut()
             .map(|b| b.show(&ctx, pen, tempo))
@@ -2131,12 +2415,13 @@ impl eframe::App for ViewerApp {
                 self.keep(storage);
             }
             self.end_town();
+            self.saves.look(frame.storage().map(|s| s as &dyn eframe::Storage));
         }
         if self.look != look && let Some(storage) = frame.storage_mut() {
             self.look.save(storage);
         }
-        if asks.company {
-            if self.net.is_some() { self.disconnect() } else { self.connect() }
+        if asks.company || company {
+            if self.net.is_some() || self.retry.is_some() { self.leave_room() } else { self.connect() }
         }
         if asks.tools {
             self.show_panel = !self.show_panel;
@@ -2149,18 +2434,20 @@ impl eframe::App for ViewerApp {
                 }
             }
             self.end_town();
+            self.saves.look(frame.storage().map(|s| s as &dyn eframe::Storage));
         }
         if asks.anew {
+            self.request.seed = random_seed() % 1_000_000;
             self.start_anew();
         }
-        if (asks.back || std::mem::take(&mut self.go_on)) && let Some(storage) = frame.storage_mut() {
+        if asks.back && let Some(storage) = frame.storage_mut() {
             self.open_stored(storage);
         }
         self.unread_card(&ctx, frame.storage_mut());
         if self.rail.as_mut().is_some_and(RailPlay::wants_leave) {
             self.end_rail();
         }
-        // On a computer the demo has the corners, and no use for it but with the tools.
+        // On a computer the game has the corners, and no use for it but with the tools.
         let covered = self.town.as_ref().map_or(0.0, |t| t.covers(&ctx));
         let in_corners = self.town.is_some() && covered == 0.0;
         let (corner, x) = if in_corners {
@@ -2168,7 +2455,7 @@ impl eframe::App for ViewerApp {
         } else {
             (egui::Align2::RIGHT_BOTTOM, -covered - 12.0)
         };
-        if !in_corners || self.show_panel || self.pending.is_some() {
+        if self.show_panel || self.pending.is_some() {
             egui::Area::new(ui.scope_id().with("status"))
                 .anchor(corner, [x, -10.0])
                 .interactable(false)
@@ -2190,7 +2477,7 @@ impl eframe::App for ViewerApp {
                     });
                 });
         }
-        let ready = self.resume.is_some() && self.cdlod_loaded && self.pending.is_none() && (self.net.is_none() || self.joins.is_some());
+        let ready = self.resume.is_some() && self.cdlod_loaded && self.pending.is_none();
         if ready && let Some(storage) = frame.storage_mut() {
             self.resume_town(&ctx, storage);
         }
@@ -2200,6 +2487,13 @@ impl eframe::App for ViewerApp {
             p.frame(began.elapsed().as_secs_f64() * 1000.0);
         }
     }
+}
+
+/// A place to stand on, about so far from where somebody is (m).
+fn beside(land: &walk::Land, at: glam::DVec2, apart: f64) -> glam::DVec2 {
+    let round = |far: f64| (0..16).map(move |k| at + glam::DVec2::from_angle(f64::from(k) * std::f64::consts::TAU / 16.0 + 0.6) * far);
+    let can = |to: &glam::DVec2| land.way(at, *to, walk::How::Dry).is_ok();
+    [1.0, 1.4, 0.7, 2.0, 0.4].into_iter().flat_map(|k| round(apart * k)).find(can).unwrap_or(at)
 }
 
 /// Half the width of the view (m) that a band starts in: wide enough to see where to go.

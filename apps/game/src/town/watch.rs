@@ -45,7 +45,9 @@ impl TownPlay {
 
     /// Every frame: how long it took (s), and whether the player touched anything.
     pub(super) fn watch(&mut self, dt: f32, touched: bool) {
-        self.news_grows_old(dt);
+        if let Some(f) = &mut self.friend {
+            f.grow_older(dt);
+        }
         if let Some((_, left)) = &mut self.watch.letter {
             *left -= dt;
             if *left <= 0.0 {

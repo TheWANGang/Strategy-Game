@@ -28,7 +28,7 @@ use crate::world::{self, World};
 const PIECE: usize = 30_000;
 
 /// Bumped when messages change shape.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// What a world is generated from. Sharing this is sharing the world.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -116,6 +116,8 @@ pub enum Msg {
     Commit { commit: Commit },
     /// Host to a guest: your proposal was refused.
     Refused { reason: String },
+    /// Host to who comes: two play a village game here already.
+    Full,
     /// Part of a word from one village game to another (`town::together`), in order.
     Piece { text: String, last: bool },
 }
@@ -146,6 +148,8 @@ pub struct Ctx<'a> {
     pub world: &'a mut Option<World>,
     pub spec: &'a mut Option<WorldSpec>,
     pub game: &'a mut Option<GameState>,
+    /// A village game is being played on this world, so that nobody can put another in its place.
+    pub fixed: bool,
     /// Set when the world was replaced (the app re-frames the camera and so on).
     pub world_changed: bool,
     /// Set when the game state changed (the app redraws borders).
@@ -168,6 +172,16 @@ pub struct Client {
     pub words: Vec<Word>,
     /// What has come of a word that is not all there yet.
     pieces: String,
+    /// Why nobody can play here, if so.
+    pub refused: Option<Refusal>,
+}
+
+/// Why somebody who has come to a room cannot play there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// There may be room later.
+    Full,
+    Other(String),
 }
 
 const PALETTE: [[u8; 3]; 8] = [
@@ -229,6 +243,7 @@ impl Client {
             notes: Vec::new(),
             words: Vec::new(),
             pieces: String::new(),
+            refused: None,
         }
     }
 
@@ -399,6 +414,10 @@ impl Client {
         if self.role != Role::Host || self.seats.contains_key(&peer) {
             return;
         }
+        // For now two play together.
+        if ctx.fixed && !self.seats.is_empty() {
+            return self.send(peer, &Msg::Full);
+        }
         let (Some(w), Some(spec)) = (ctx.world.as_ref(), ctx.spec.clone()) else {
             return;
         };
@@ -512,6 +531,8 @@ impl Client {
             }
             Msg::Commit { commit } => self.on_commit(from, commit, ctx),
             Msg::Piece { text, last } => self.hear(from, &text, last),
+            Msg::Full if self.role == Role::Waiting => self.refused = Some(Refusal::Full),
+            Msg::Full => {}
             Msg::Refused { reason } => self.notes.push(format!("Host refused: {reason}")),
         }
     }
@@ -535,9 +556,14 @@ impl Client {
             self.notes.push(format!(
                 "The host runs a different version ({version}, here {VERSION})"
             ));
+            self.refused = Some(Refusal::Other("Your friend has another version of the game. Open it anew, both of you".into()));
             return;
         }
         if ctx.spec.as_ref() != Some(&spec) || ctx.world.is_none() {
+            if ctx.fixed {
+                self.refused = Some(Refusal::Other("Your friend plays in another world".into()));
+                return;
+            }
             if spec.size >= world::ROOMS.len() {
                 return;
             }
@@ -618,5 +644,7 @@ impl Client {
         self.role = Role::Offline;
         self.seats.clear();
         self.sync = Sync::Unknown;
+        self.pieces.clear();
+        self.words.clear();
     }
 }

@@ -187,8 +187,7 @@ impl County {
         for k in self.share_with(self.seat()) {
             let t = &self.towns[k];
             let is_mayor = t.hall().and_then(super::hall::Hall::title) == Some(Title::Mayor);
-            // Others who play along would not know of the village.
-            let goes = is_mayor && !self.is_shared() && !t.is_decreed(Decree::StayHome);
+            let goes = is_mayor && !t.is_decreed(Decree::StayHome);
             let rests = t.settlers().map_or(0, |s| s.rests);
             let party = match t.party() {
                 Some(_) if goes => continue,

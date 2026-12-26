@@ -1,4 +1,4 @@
-//! The village's ledger: a page for each part of the demo, the settings, and a card for the tool in
+//! The village's ledger: a page for each part of the game, the settings, and a card for the tool in
 //! hand. It shows what `TownPlay` knows and turns clicks into orders. On a phone it lies open
 //! beside the world with a clock over it; on a computer its pages are in windows (`desk.rs`).
 
@@ -114,7 +114,7 @@ impl TownPlay {
         if self.open && is_phone(ctx) { self.wide } else { 0.0 }
     }
 
-    /// Everything of the demo that is not in the world.
+    /// Everything of the game that is not in the world.
     pub fn show(&mut self, ctx: &egui::Context, style: &Style, look: &mut Look) -> Asks {
         self.set_tempo(if self.is_shared() { Tempo::RealTime } else { look.tempo });
         let (dt, touched) = ctx.input(|i| (i.unstable_dt.min(1.0), touches(i)));
@@ -296,47 +296,7 @@ impl TownPlay {
         card(ctx, pen, "settings", corner, gap, 360.0, |ui| {
             heading(ui, pen, "", "Settings", pen.p.ink);
             pen.space(ui, 8.0);
-            let mut row = pen.row(ui, 44.0);
-            let end = row.width();
-            row.left(0.0, "Size", Face::Text, 19.0, pen.p.ink);
-            // The size is changed once the slider is let go, or it would run away from the pointer.
-            let mut size = self.desk.size.unwrap_or(look.percent(ctx));
-            let slider = row.put(70.0, vec2(end - 70.0, 30.0), |ui: &mut Ui| {
-                ui.spacing_mut().slider_width = ui.available_width() - 66.0 * k;
-                ui.add(egui::Slider::new(&mut size, Look::SIZES).step_by(5.0).suffix("%"))
-            });
-            if slider.dragged() {
-                self.desk.size = Some(size);
-            } else if self.desk.size.take().is_some() || slider.changed() {
-                look.size = Some(size);
-            }
-            let mut row = pen.row(ui, 44.0);
-            row.left(0.0, "Style", Face::Text, 19.0, pen.p.ink).on_hover_text("For trying them out: each town has its own");
-            row.put(70.0, vec2(end - 70.0, 30.0), |ui: &mut Ui| {
-                let own = "The town's own";
-                let now = look.dress.map_or(own, Dress::name);
-                let choice = egui::ComboBox::from_id_salt("dress").width(ui.available_width()).selected_text(pen.rich(now, Face::Text, 18.0));
-                choice
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut look.dress, None, own);
-                        for d in Dress::ALL {
-                            ui.selectable_value(&mut look.dress, Some(d), d.name());
-                        }
-                    })
-                    .response
-            });
-            let mut row = pen.row(ui, 44.0);
-            row.left(0.0, "Time", Face::Text, 19.0, pen.p.ink).on_hover_text("In real time days go by on their own, slowly. By turns nothing moves until you start one. It can be changed at any time");
-            row.put(70.0, vec2(end - 70.0, 30.0), |ui: &mut Ui| {
-                let choice = egui::ComboBox::from_id_salt("tempo").width(ui.available_width()).selected_text(pen.rich(look.tempo.says(), Face::Text, 18.0));
-                choice
-                    .show_ui(ui, |ui| {
-                        for t in Tempo::all() {
-                            ui.selectable_value(&mut look.tempo, t, t.says());
-                        }
-                    })
-                    .response
-            });
+            look_rows(ui, pen, look, &mut self.desk.size);
             pen.space(ui, 20.0);
             self.realm_button(ui, pen);
             if let Some(next) = self.next_rank_says() {
@@ -349,7 +309,7 @@ impl TownPlay {
             let half = (row.width() - 10.0) / 2.0;
             let button = |text: &str| Button::new(pen.rich(text, Face::Text, 18.0));
             asks.tools = row.put(0.0, vec2(half, 36.0), button("World tools")).on_hover_text("The world, its view and its seeds (Tab)").clicked();
-            asks.end = row.put(half + 10.0, vec2(half, 36.0), button("End the demo")).on_hover_text("The game is kept, and you can go on with it later").clicked();
+            asks.end = row.put(half + 10.0, vec2(half, 36.0), button("Main menu")).on_hover_text("The game is kept, and you can go on with it from there").clicked();
             pen.space(ui, 6.0);
             pen.words(ui, format!("Version {}", super::realm::VERSION), Face::Italic, 15.0, pen.p.dim);
             ui.add_space(16.0 * k);
@@ -357,37 +317,30 @@ impl TownPlay {
         asks
     }
 
-    /// How the game is kept, and the way to another.
     /// Playing with a friend. True if the player wants to begin or end it.
     fn company_card(&mut self, ui: &mut Ui, pen: Pen) -> bool {
-        use super::together::Company;
         let p = pen.p;
         let button = |text: &str| Button::new(pen.rich(text, Face::Text, 18.0));
-        let (says, does) = match &self.company {
-            _ if self.is_shared() => ("You play together, each with villages of your own. There is one clock, and it goes as slowly as the slower of you wants.".into(), "Stop sharing"),
-            Company::Open { room, .. } => (format!("Waiting for a friend. The room is {room}. Come back to this page once you have sent the link: they only get in while it is in front."), "Close the room"),
-            Company::Failed(why) => (format!("That did not work: {why}."), "Try again"),
-            Company::Alone if self.is_guest() => ("Your friend has left. This game is theirs, so it is not kept here.".into(), ""),
-            Company::Alone => ("A friend can join, and take over a neighbour's village.".into(), "Invite a friend"),
-        };
+        let (says, does) = self.company.says(self.is_shared());
         pen.words(ui, says, Face::Text, 17.0, p.ink);
         pen.space(ui, 4.0);
         let mut copies = None;
         let mut row = pen.bare_row(ui, 42.0);
         let half = (row.width() - 10.0) / 2.0;
-        if let Company::Open { link: Some(link), .. } = &self.company
+        if let Some(link) = self.company.link()
             && !self.is_shared()
             && row.put(half + 10.0, vec2(half, 36.0), button("Copy the link")).on_hover_text(link).clicked()
         {
-            copies = Some(link.clone());
+            copies = Some(link.to_string());
         }
-        let asked = !does.is_empty() && row.put(0.0, vec2(half, 36.0), button(does)).clicked();
+        let asked = row.put(0.0, vec2(half, 36.0), button(does)).clicked();
         if let Some(link) = copies {
             ui.ctx().copy_text(link);
         }
         asked
     }
 
+    /// How the game is kept, and the way to another.
     fn saving(&mut self, ui: &mut Ui, pen: Pen, asks: &mut Asks) {
         let p = pen.p;
         let button = |text: &str| Button::new(pen.rich(text, Face::Text, 18.0));
@@ -409,8 +362,7 @@ impl TownPlay {
         }
         let _ = match self.kept.why_not() {
             Some(why) => pen.words(ui, why, Face::Text, 17.0, p.tone(Tone::Poor)),
-            None if self.is_guest() => pen.words(ui, "Your friend's computer keeps the game.", Face::Italic, 17.0, p.dim),
-            None => pen.words(ui, "The game saves itself. Open this page again to go on.", Face::Italic, 17.0, p.dim),
+            None => pen.words(ui, "The game saves itself. Go on with it from the main menu.", Face::Italic, 17.0, p.dim),
         };
         pen.space(ui, 4.0);
         let mut row = pen.bare_row(ui, 42.0);
@@ -447,7 +399,8 @@ impl TownPlay {
         } else {
             pen.space(ui, 6.0);
             let (who, what) = match () {
-                () if self.county.is_friends(self.here) => ("Your friend's", "Your friend looks after it, with a treasury of their own. Send each other goods by boat, from a trading post."),
+                () if self.county.is_friends(self.here) && self.villages[self.here].name.ends_with(NEIGHBOUR) => ("Your friend's neighbour", "They look after themselves, near your friend. You can send them goods, but they buy from your friend."),
+                () if self.county.is_friends(self.here) => ("Your friend's", "Your friend looks after it, with a treasury of their own. Send each other goods from a trading post, by road or by boat."),
                 () if self.county.has_left(self.here) => ("Once yours", ALONE),
                 () => ("Your neighbour", ALONE),
             };
@@ -1621,8 +1574,56 @@ pub(super) fn beside(ctx: &egui::Context, gap: f32) -> (Align2, egui::Vec2) {
     if is_phone(ctx) { (Align2::LEFT_BOTTOM, vec2(gap, -gap)) } else { (Align2::RIGHT_BOTTOM, vec2(-16.0, -196.0)) }
 }
 
+/// What the player chooses of how the interface looks and how time goes by. `dragged` is the size
+/// that the slider is at while it is held.
+pub(crate) fn look_rows(ui: &mut Ui, pen: Pen, look: &mut Look, dragged: &mut Option<u32>) {
+    let now = look.percent(ui.ctx());
+    let mut row = pen.row(ui, 44.0);
+    let end = row.width();
+    row.left(0.0, "Size", Face::Text, 19.0, pen.p.ink);
+    // The size is changed once the slider is let go, or it would run away from the pointer.
+    let k = pen.k;
+    let mut size = dragged.unwrap_or(now);
+    let slider = row.put(70.0, vec2(end - 70.0, 30.0), |ui: &mut Ui| {
+        ui.spacing_mut().slider_width = ui.available_width() - 66.0 * k;
+        ui.add(egui::Slider::new(&mut size, Look::SIZES).step_by(5.0).suffix("%"))
+    });
+    if slider.dragged() {
+        *dragged = Some(size);
+    } else if dragged.take().is_some() || slider.changed() {
+        look.size = Some(size);
+    }
+    let mut row = pen.row(ui, 44.0);
+    row.left(0.0, "Style", Face::Text, 19.0, pen.p.ink).on_hover_text("For trying them out: each town has its own");
+    row.put(70.0, vec2(end - 70.0, 30.0), |ui: &mut Ui| {
+        let own = "The town's own";
+        let now = look.dress.map_or(own, Dress::name);
+        let choice = egui::ComboBox::from_id_salt("dress").width(ui.available_width()).selected_text(pen.rich(now, Face::Text, 18.0));
+        choice
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut look.dress, None, own);
+                for d in Dress::ALL {
+                    ui.selectable_value(&mut look.dress, Some(d), d.name());
+                }
+            })
+            .response
+    });
+    let mut row = pen.row(ui, 44.0);
+    row.left(0.0, "Time", Face::Text, 19.0, pen.p.ink).on_hover_text("In real time days go by on their own, slowly. By turns nothing moves until you start one. It can be changed at any time");
+    row.put(70.0, vec2(end - 70.0, 30.0), |ui: &mut Ui| {
+        let choice = egui::ComboBox::from_id_salt("tempo").width(ui.available_width()).selected_text(pen.rich(look.tempo.says(), Face::Text, 18.0));
+        choice
+            .show_ui(ui, |ui| {
+                for t in Tempo::all() {
+                    ui.selectable_value(&mut look.tempo, t, t.says());
+                }
+            })
+            .response
+    });
+}
+
 /// A page by itself, `wide` across, in a corner of the window.
-pub(super) fn card(ctx: &egui::Context, pen: Pen, id: &str, corner: Align2, gap: egui::Vec2, wide: f32, inside: impl FnOnce(&mut Ui)) {
+pub(crate) fn card(ctx: &egui::Context, pen: Pen, id: &str, corner: Align2, gap: egui::Vec2, wide: f32, inside: impl FnOnce(&mut Ui)) {
     let p = pen.p;
     egui::Area::new(egui::Id::unique(id)).anchor(corner, gap * pen.k).movable(false).show(ctx, |ui| {
         // As high as it was last time.
@@ -1646,7 +1647,7 @@ pub(super) fn card(ctx: &egui::Context, pen: Pen, id: &str, corner: Align2, gap:
 }
 
 /// The title of a card, with a smaller line `over` it.
-pub(super) fn heading(ui: &mut Ui, pen: Pen, over: &str, title: &str, _: egui::Color32) {
+pub(crate) fn heading(ui: &mut Ui, pen: Pen, over: &str, title: &str, _: egui::Color32) {
     let k = pen.k;
     let colour = pen.p.banner.text;
     let wide = ui.available_width();

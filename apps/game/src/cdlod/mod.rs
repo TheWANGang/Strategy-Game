@@ -339,7 +339,7 @@ pub enum Looked {
     Done,
 }
 
-/// A place where the demo could found a village.
+/// A place where the player could found a village.
 #[cfg_attr(not(feature = "ui"), allow(dead_code))]
 pub struct VillagePlace {
     pub hearth: glam::DVec2,
@@ -383,7 +383,7 @@ const DOCK_WATER_M: f64 = 200.0;
 /// Cargo boats need so much water to either side (m), to turn off a dock. Smaller ones fish on less.
 const TURNS_M: f32 = 20.0;
 
-/// A village of the demo, ready to be built up.
+/// A village of the game, ready to be built up.
 #[cfg_attr(not(feature = "ui"), allow(dead_code))]
 pub struct PlayedVillage {
     /// Its number, for `set_parcel` and `set_folk`.
@@ -445,7 +445,7 @@ pub struct CdlodRenderer {
     /// The roads between the settlements, and who is on them.
     roads: Vec<roads::Road>,
     traffic: citizens_roads::Traffic,
-    /// Goods on their way between the demo's villages, for the people who carry them.
+    /// Goods on their way between the game's villages, for the people who carry them.
     pub goods: Vec<Consignment>,
     pub merchants: Vec<Caravan>,
     /// People who are not of any village: the band a game may start with (band.rs).
@@ -455,11 +455,11 @@ pub struct CdlodRenderer {
     trade_ways: Vec<Vec<usize>>,
     /// How many of the roads are cart roads, as the traders know them.
     cart_roads: usize,
-    /// Which of the roads join the villages of the demo, while it is played.
+    /// Which of the roads join the villages of the game, while it is played.
     played_roads: Vec<usize>,
     /// The streets that each of those joins.
     played_streets: Vec<[usize; 2]>,
-    /// Villages that the demo could found now (`village_place`).
+    /// Villages that could be founded now (`village_place`).
     offers: Vec<neighbour::Offer>,
     /// The one the player is trying out: laid out, and then with its road (`try_village`).
     trial: Option<Trial>,
@@ -900,11 +900,11 @@ impl CdlodRenderer {
         }
     }
 
-    /// Gets the first settlement ready to be built up by the demo (`Settlement::clear_for_game`).
+    /// Gets the first settlement ready to be built up by the player (`Settlement::clear_for_game`).
     /// `load_world` puts back what was there.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
     pub fn first_village(&mut self, world: &World) -> Option<PlayedVillage> {
-        // Only the demo's own roads lead out of it.
+        // Only the game's own roads lead out of it.
         self.settlements.first_mut()?.close_streets();
         self.play(world, 0)
     }
@@ -985,14 +985,26 @@ impl CdlodRenderer {
         (place, why, self.ratings(world, &parcel))
     }
 
-    /// Founds the village just tried by `try_settling`.
+    /// Founds the village just tried by `try_settling`, at the end of a road from the nearest of
+    /// `from` that one can go to, if any. Also that settlement and the road.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
-    pub fn settle_tried(&mut self, world: &World) -> Option<PlayedVillage> {
-        let Some(Trial::Laid(st)) = self.trial.take() else { return None };
+    #[allow(clippy::type_complexity)]
+    pub fn settle_tried(&mut self, world: &World, from: &[usize]) -> Option<(PlayedVillage, Option<(usize, Vec<glam::DVec2>)>)> {
+        let Some(Trial::Laid(mut st)) = self.trial.take() else { return None };
+        let away = |k: usize| self.settlements[k].hearth.distance(st.hearth);
+        let mut near: Vec<usize> = from.iter().copied().filter(|k| *k < self.settlements.len() && away(*k) < neighbour::MOST_ROAD_M).collect();
+        near.sort_by(|a, b| away(*a).total_cmp(&away(*b)));
+        for k in near {
+            let on = neighbour::Ground { world, scale: &self.scale, rivers: &self.offer_rivers, kept: &[], found: &[] };
+            match neighbour::with_road(&on, &mut self.settlements, k, *st) {
+                Ok(offer) => return self.found_offer(world, offer).map(|(village, road)| (village, Some((k, road)))),
+                Err(back) => st = back,
+            }
+        }
         self.starts_world.push(DVec3::new(st.hearth.x, 0.0, st.hearth.y));
         self.settlements.push(*st);
         self.life.clear();
-        self.play(world, self.settlements.len() - 1)
+        Some((self.play(world, self.settlements.len() - 1)?, None))
     }
 
     /// Clears a settlement for the game.
@@ -1188,20 +1200,20 @@ impl CdlodRenderer {
         self.found_offer(world, *offer)
     }
 
-    /// Lays out a village next door to the first one, the nearest with `plots` plots by its
+    /// Lays out a village next door to the settlement `from`, the nearest with `plots` plots by its
     /// streets, or else the one with the most, and the road there, as `found_village` does. It
     /// takes up to a second or two, so it is for when the game starts.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
-    pub fn neighbour_village(&mut self, world: &World, plots: usize) -> Option<(PlayedVillage, Vec<glam::DVec2>)> {
-        let home = self.settlements.first()?.hearth;
+    pub fn neighbour_village(&mut self, world: &World, from: usize, plots: usize) -> Option<(PlayedVillage, Vec<glam::DVec2>)> {
+        let home = self.settlements.get(from)?.hearth;
         let cell_m = self.scale.cell_m;
         let away = |p: &(u32, glam::DVec2)| (p.1 * cell_m).distance(home);
-        let mut parcels = self.parcels_next_door(world, 0);
+        let mut parcels = self.parcels_next_door(world, from);
         parcels.sort_by(|a, b| away(a).total_cmp(&away(b)));
         let room = |o: &neighbour::Offer| o.settlement.room().0;
         'look: for parcel in parcels {
             loop {
-                match self.village_place(world, 0, parcel) {
+                match self.village_place(world, from, parcel) {
                     Looked::More => {}
                     Looked::Found(_) if self.offers.last().is_some_and(|o| room(o) >= plots) => break 'look,
                     Looked::Found(_) => {}
@@ -1214,13 +1226,13 @@ impl CdlodRenderer {
         self.found_village(world, best)
     }
 
-    /// Lays out a village across the water from the first one, with a dock and without a road, if
+    /// Lays out a village across the water from the settlement `from`, with a dock and without a road, if
     /// there is land for it. `plots` as for `neighbour_village`; it takes about as long.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
-    pub fn overseas_village(&mut self, world: &World, plots: usize) -> Option<PlayedVillage> {
+    pub fn overseas_village(&mut self, world: &World, from: usize, plots: usize) -> Option<PlayedVillage> {
         let ways = self.waters(world);
         let on = neighbour::Ground { world, scale: &self.scale, rivers: self.drawn_rivers(), kept: &[], found: &[] };
-        let st = overseas::village(&on, &self.settlements, &ways.waters, plots)?;
+        let st = overseas::village(&on, &self.settlements, from, &ways.waters, plots)?;
         self.found_overseas(world, st)
     }
 
@@ -1384,7 +1396,7 @@ impl CdlodRenderer {
     }
 
     /// Says who lives in a settlement (`Folk`), in place of the few to every home there are otherwise.
-    /// The travellers between the villages are then left out, and all roads but the demo's own.
+    /// The travellers between the villages are then left out, and all roads but the game's own.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
     pub fn set_folk(&mut self, settlement: usize, folk: Vec<Folk>) {
         if let Some(s) = self.settlements.get_mut(settlement) {

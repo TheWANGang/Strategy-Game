@@ -64,10 +64,6 @@ impl TownPlay {
 
     /// All that keeps a village from being founded from this one.
     fn why_not_found(&self) -> Vec<Reason> {
-        if self.is_shared() {
-            let full = "Nobody can found villages yet while you play together";
-            return vec![Reason::new("Not while playing together", full, "Press Stop sharing first, under Settings")];
-        }
         let t = self.town();
         let mut out = Vec::new();
         let idle = t.idle();

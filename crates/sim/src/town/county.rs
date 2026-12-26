@@ -81,8 +81,6 @@ pub enum FoundError {
     UnknownVillage,
     /// It is a neighbour's.
     NotYours,
-    /// Other players play along, and would not know of it.
-    Shared,
     /// So many have to live there for settlers to be sent.
     TooFewPeople {
         needs: u32,
@@ -266,9 +264,6 @@ impl County {
         let t = self.towns.get(from).ok_or(FoundError::UnknownVillage)?;
         if !self.is_players(from) {
             return Err(FoundError::NotYours);
-        }
-        if self.is_shared() {
-            return Err(FoundError::Shared);
         }
         let needs = FIRST_PEOPLE;
         if t.idle() < needs {
