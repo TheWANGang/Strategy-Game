@@ -299,7 +299,7 @@ pub fn pick_focus_site(world: &World, scale: &ScaleConfig, focus_tag: &str) -> D
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Headless snapshot CLI:
-/// `worldgen-viewer --cdlod out.ppm [preset] [seed] [w] [h] [half_width_m] [yaw] [start|wood|ford|plateau|peak|source|mouth]`
+/// `strategy-game --cdlod out.ppm [preset] [seed] [w] [h] [half_width_m] [yaw] [start|wood|ford|plateau|peak|source|mouth]`
 pub fn run_snapshot(args: &[String]) -> Result<(), String> {
     let out = args.first().cloned().unwrap_or_else(|| "cdlod.ppm".into());
     let preset = args.get(1).cloned().unwrap_or_else(|| "continents".into());
@@ -423,7 +423,7 @@ pub fn run_snapshot(args: &[String]) -> Result<(), String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Headless animated sequence renderer on the hardware GPU (Vulkan HighPerformance):
-/// `worldgen-viewer --cdlod-anim out_dir [preset] [seed] [w] [h] [half_width_m] [yaw] [start|ford|plateau|peak|at:x,z|rail..] [frames] [fps] [from_s]`
+/// `strategy-game --cdlod-anim out_dir [preset] [seed] [w] [h] [half_width_m] [yaw] [start|ford|plateau|peak|at:x,z|rail..] [frames] [fps] [from_s]`
 pub fn run_anim(args: &[String]) -> Result<(), String> {
     let out_dir = args.first().cloned().unwrap_or_else(|| "anim_frames".into());
     let preset = args.get(1).cloned().unwrap_or_else(|| "continents".into());
@@ -493,7 +493,7 @@ pub fn run_anim(args: &[String]) -> Result<(), String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Headless camera sweep for the look audit (`scripts/look_audit.py`), one world, many frames:
-/// `worldgen-viewer --cdlod-sweep shots.txt out_dir [preset] [seed] [w] [h] [start|ford|plateau]`.
+/// `strategy-game --cdlod-sweep shots.txt out_dir [preset] [seed] [w] [h] [start|ford|plateau]`.
 /// Each non-empty line of `shots.txt` is `name half_width_m yaw pitch dx dz [village density] [parcel:purpose:level ...]
 /// [rail site|ship|farm0..9|flock0|pack0|cart0|bird-kite|boat0|dock0 (every village then has all the docks it can)] [seconds] [glide]`: a frame centred `dx, dz` metres from the focus site, or from a railway's site
 /// (railway.rs `site`) or the first farm of a kind (settlement.rs `Farm`), at that second. Villages are shown as asked, or with `glide` on their way
@@ -597,7 +597,7 @@ pub fn run_sweep(args: &[String]) -> Result<(), String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Coastline evaluation on fresh worlds:
-/// `worldgen-viewer --coast-eval out_dir [preset] [first_seed] [seed_count] [w] [h]`
+/// `strategy-game --coast-eval out_dir [preset] [first_seed] [seed_count] [w] [h]`
 /// For each seed, picks coastal sites by kind (beach, cliff, river mouth, random shore) spread
 /// over the map, and renders each at close, middle and far zoom plus a steep near-plan view.
 /// Writes `<seed>-<kind><n>-<zoom>.ppm` and `sites.tsv` (seed, kind, x, z, elevation, slope).

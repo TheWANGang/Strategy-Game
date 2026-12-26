@@ -1,16 +1,21 @@
-# World viewer
+# The game
 
-Interactive 2.5D isometric viewer for evaluating generated worlds, per
-[ADR 0024](../../docs/adr/presentation/0024-rendering-generated-worlds.md). It generates
-worlds in the browser (WebAssembly) and renders them with `wgpu` on **WebGPU**.
+The game itself, in a window and in the browser: the generated world drawn as a 2.5D isometric
+view ([ADR 0024](../../docs/adr/presentation/0024-rendering-generated-worlds.md)), the
+[village demo](#the-village-demo) played in it, and the tools that draw worlds without a window.
+It generates worlds in the browser (WebAssembly) and renders them with `wgpu` on **WebGPU**.
+
+It began as a viewer for evaluating generated worlds, in `worldgen/viewer`, and parts of the code
+and the docs still call it the viewer. The rules are in [`crates/sim`](../../crates/sim/README.md),
+the world generator in [`worldgen`](../../worldgen/README.md).
 
 **Changing what is drawn? Read [RENDERING.md](RENDERING.md) first**: how to keep it fast.
 
-Its own Cargo workspace, like `worldgen`, so the root workspace and CI are untouched.
+Its own Cargo workspace, like `worldgen`: run `cargo` in this folder, not in the root. CI runs its tests.
 
 ## Try it
 
-Published to GitHub Pages from the `explore/worldgen` branch by
+Published to GitHub Pages from `main`, and from every branch that changes it, by
 [`viewer-pages.yml`](../../.github/workflows/viewer-pages.yml). Needs a WebGPU browser:
 recent Chrome or Edge, Firefox 141+ on Windows, or Safari 26.
 
@@ -157,14 +162,14 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
 
 ```bash
 cargo install trunk            # once
-cd worldgen/viewer
+cd apps/game
 trunk serve --release          # then open http://127.0.0.1:8080
 ```
 
 Natively (same code, Vulkan/Metal/DirectX):
 
 ```bash
-cargo run --release --manifest-path worldgen/viewer/Cargo.toml -- continents 42
+cargo run --release --manifest-path apps/game/Cargo.toml -- continents 42
 ```
 
 `VIEWER_PROFILE=1` prints where the window's frames spend their time, every two seconds.
@@ -172,7 +177,7 @@ cargo run --release --manifest-path worldgen/viewer/Cargo.toml -- continents 42
 Tests (shader validation, and reading a generated world through the format):
 
 ```bash
-cargo test --release --manifest-path worldgen/viewer/Cargo.toml
+cargo test --release --manifest-path apps/game/Cargo.toml
 ```
 
 ## View dumps
@@ -193,7 +198,7 @@ picture's hash.
 Replay one, cold:
 
 ```bash
-cargo run --release --no-default-features --manifest-path worldgen/viewer/Cargo.toml -- --view-replay dump.view.json [out.png]
+cargo run --release --no-default-features --manifest-path apps/game/Cargo.toml -- --view-replay dump.view.json [out.png]
 ```
 
 It regenerates the world, draws the frame and compares the world fingerprint, every derived
@@ -206,7 +211,7 @@ bank distance, flow, white water), to measure what a picture only shows.
 
 ## River close-ups
 
-`worldgen-viewer --anim-ab out_dir --a <viewer dir> [--b <viewer dir>] [--sites cascade,bend]
+`strategy-game --anim-ab out_dir --a <viewer dir> [--b <viewer dir>] [--sites cascade,bend]
 [--zooms 20,60] [--seconds 4] [--fps 12] [--size 640x360] [--seed 42]` animates river reaches
 with two sets of shaders side by side (A left, B right; the built-in ones where none is given)
 and prints how fast the water's pattern is seen to move against how fast the water flows.
@@ -225,7 +230,7 @@ where water stands more than 0.5 m above the dry ground beside it.
 ## How it works
 
 - `world.rs` reads `terrain.bin` and `world.json` exactly as
-  [`FORMAT.md`](../FORMAT.md) describes. Even in-browser generation goes through the
+  [`FORMAT.md`](../../worldgen/FORMAT.md) describes. Even in-browser generation goes through the
   encoded format, so the format stays the contract.
 - `stylized.rs`: the rendering engine, independent of egui. It draws the world as a smooth
   mesh at about 330 pixels tall and scales it up in whole pixels.

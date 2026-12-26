@@ -12,7 +12,7 @@ There is a playable demo about running a small medieval town. You need
 [Rust](https://rustup.rs). On macOS or Linux:
 
 ```bash
-VIEWER_TOWN=1 cargo run --profile fast --manifest-path worldgen/viewer/Cargo.toml -- continents 42
+VIEWER_TOWN=1 cargo run --profile fast --manifest-path apps/game/Cargo.toml -- continents 42
 ```
 
 The first build takes a few minutes. On Windows, leave out `VIEWER_TOWN=1` and click **Play the

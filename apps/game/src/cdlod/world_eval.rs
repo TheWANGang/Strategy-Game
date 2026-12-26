@@ -141,7 +141,7 @@ pub(super) fn big_buffers(adapter: &wgpu::Adapter) -> wgpu::Limits {
 }
 
 /// CLI:
-/// `worldgen-viewer --world-eval <out_dir> [preset=continents] [first_seed=4001] [count=2] [w=640] [h=360]`
+/// `strategy-game --world-eval <out_dir> [preset=continents] [first_seed=4001] [count=2] [w=640] [h=360]`
 ///
 /// Env knobs:
 /// - `EVAL_ZOOMS=close,mid,far` (default; also supports `plan`)

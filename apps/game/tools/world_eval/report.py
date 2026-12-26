@@ -1,7 +1,7 @@
 """Build labeled contact sheets, diagnostic strips, and radial PSD plots from `--world-eval` output.
 
 Usage:
-    python worldgen/viewer/tools/world_eval/report.py <eval_out_dir>
+    python apps/game/tools/world_eval/report.py <eval_out_dir>
 """
 
 import json

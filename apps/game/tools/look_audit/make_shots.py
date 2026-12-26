@@ -1,4 +1,4 @@
-"""Writes the look-audit camera sweep (shots.txt) for `worldgen-viewer --cdlod-sweep`.
+"""Writes the look-audit camera sweep (shots.txt) for `strategy-game --cdlod-sweep`.
 
 Lines are `name half_width_m yaw pitch dx dz`. The sweep covers what a player does:
 zoom (48 steps, 200 m to 20 km half-width, about 10% apart), pan (16 steps of 6% of the view

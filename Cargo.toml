@@ -16,6 +16,8 @@ members = [
     "crates/networking/netclient",
     "examples/networking",
 ]
+# The game is a workspace of its own (apps/game/README.md).
+exclude = ["apps/game"]
 
 [workspace.package]
 version = "0.1.0"
