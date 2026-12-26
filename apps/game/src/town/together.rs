@@ -113,6 +113,17 @@ pub struct With {
     pub signal: String,
     /// The room is open whenever the game is.
     pub open: bool,
+    /// The player came by the friend's link.
+    #[serde(default)]
+    pub joined: bool,
+}
+
+impl With {
+    /// Whether the link to this room leads back to this game. Not for who invited: they may be trying
+    /// their own link in a second window.
+    pub fn is_by_link_to(&self, room: &str) -> bool {
+        self.joined && self.room == room
+    }
 }
 
 /// The other player.

@@ -207,6 +207,12 @@ pub fn random_seed() -> u64 {
         .map_or(1, |d| d.as_nanos() as u64)
 }
 
+/// The number of a new world, short enough to pass on. A browser's clock goes by the millisecond,
+/// so the last digits of the time are always the same there.
+fn another_number(time: u64) -> u64 {
+    (time.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) % 1_000_000
+}
+
 /// A short random room name, easy to read out to a friend.
 fn random_room() -> String {
     const WORDS: [&str; 16] = [
@@ -262,7 +268,7 @@ impl ViewerApp {
             }
         } else if let Some(Ok(save)) = saves.stored(cc.storage)
             && let Some(world) = GenRequest::of(&save.world)
-            && save.with.as_ref().map(|w| &w.room) == room.as_ref()
+            && save.with.as_ref().zip(room.as_ref()).is_some_and(|(w, room)| w.is_by_link_to(room))
         {
             // Somebody who has been there before.
             request = world;
@@ -590,7 +596,7 @@ impl ViewerApp {
                     self.open_stored(storage);
                 }
             }
-            Some(menu::Ask::Another) => self.request.seed = random_seed() % 1_000_000,
+            Some(menu::Ask::Another) => self.request.seed = another_number(random_seed()),
             Some(menu::Ask::New { together }) => {
                 self.no_room = None;
                 self.auto_connect = together;
@@ -604,7 +610,7 @@ impl ViewerApp {
                 self.no_room = None;
                 // Who has been there before goes on with their own game.
                 let stored = frame.storage().and_then(|s| self.saves.stored(Some(s))).and_then(Result::ok);
-                if stored.is_some_and(|s| s.with.is_some_and(|w| w.room == self.room)) {
+                if stored.is_some_and(|s| s.with.is_some_and(|w| w.is_by_link_to(&self.room))) {
                     if let Some(storage) = frame.storage_mut() {
                         self.open_stored(storage);
                     }
@@ -706,7 +712,7 @@ impl ViewerApp {
         band.go_on(0);
         self.wild = true;
         self.saves.begin();
-        self.with = Some(With { me: random_name(), friend: None, room: self.room.trim().into(), signal: self.signal_url.trim().into(), open: false });
+        self.with = Some(With { me: random_name(), friend: None, room: self.room.trim().into(), signal: self.signal_url.trim().into(), open: false, joined: near.is_some() });
         self.lead_band(band);
     }
 
@@ -1394,7 +1400,7 @@ impl ViewerApp {
                     ui.label("Seed");
                     ui.add(egui::DragValue::new(&mut self.request.seed).speed(1));
                     if ui.button("🎲").on_hover_text("Random seed").clicked() {
-                        self.request.seed = random_seed() % 1_000_000;
+                        self.request.seed = another_number(random_seed());
                     }
                 });
                 ui.add(egui::Slider::new(&mut self.request.players, 2..=12).text("Players"));
@@ -2437,7 +2443,7 @@ impl eframe::App for ViewerApp {
             self.saves.look(frame.storage().map(|s| s as &dyn eframe::Storage));
         }
         if asks.anew {
-            self.request.seed = random_seed() % 1_000_000;
+            self.request.seed = another_number(random_seed());
             self.start_anew();
         }
         if asks.back && let Some(storage) = frame.storage_mut() {
@@ -2514,4 +2520,14 @@ const LOOK_HALF_W_M: f32 = 2_200.0;
 /// The camera a world opens on: its first settlement, close up.
 fn home_camera(w: &World) -> Camera {
     Camera::looking_at(cdlod::pick_focus_site(w, &ScaleConfig::default(), "start"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_new_world_is_another_even_by_a_slow_clock() {
+        let ms = 1_798_309_330_000_u64;
+        let all: std::collections::BTreeSet<u64> = (ms..ms + 100).map(|t| super::another_number(t * 1_000_000)).collect();
+        assert!(all.len() > 95 && all.iter().all(|n| *n < 1_000_000));
+    }
 }
