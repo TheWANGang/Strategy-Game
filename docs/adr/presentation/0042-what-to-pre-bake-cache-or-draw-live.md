@@ -57,7 +57,7 @@ Four rules follow:
 - The first view of new ground still has to be worked out on the player's machine, so the work
   of a zoom step has to be spread over frames or prepared ahead.
 - Every visit pays again for generating and laying out the world.
-- Only `worldgen/viewer` is affected. No crate boundary changes.
+- Only `apps/game` is affected. No crate boundary changes.
 
 We would look at this again if panning still misses its target once drawn objects are reused, if
 timings on a real GPU show that compiling shaders is a large part of start-up, or if we decide to

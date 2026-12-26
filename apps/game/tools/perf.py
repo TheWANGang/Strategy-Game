@@ -1,4 +1,4 @@
-"""Runs `worldgen-viewer --perf` and compares runs (src/cdlod/perf.rs).
+"""Runs `strategy-game --perf` and compares runs (src/cdlod/perf.rs).
 
   perf.py show a.json                 GPU ms per pass, by zoom and move
   perf.py ab a.json b.json [...]      B against A: times, and frames whose pixels differ

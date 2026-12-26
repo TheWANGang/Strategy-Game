@@ -1,7 +1,7 @@
 """Build per-site Before / After / 3x-Delta side-by-side comparison sheets from two `--visual-eval` runs.
 
 Usage:
-    python worldgen/viewer/tools/visual_eval/diff.py <before_dir> <after_dir> [out_dir]
+    python apps/game/tools/visual_eval/diff.py <before_dir> <after_dir> [out_dir]
 """
 
 from __future__ import annotations

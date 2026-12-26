@@ -17,7 +17,7 @@
 //! - the window: F9 or View > Dump view (natively a json + png in `view-dumps/`; in the
 //!   browser the json goes to the clipboard and the console).
 //!
-//! `worldgen-viewer --view-replay dump.view.json [out.png]` regenerates the world, renders the
+//! `strategy-game --view-replay dump.view.json [out.png]` regenerates the world, renders the
 //! frame cold and compares: world fingerprint, every derived frame value, the picture's hash
 //! and, when the original png is beside the dump, its pixels. Anything that differs is a gap:
 //! state the frame depends on that the dump doesn't hold (exit code 3).
@@ -568,7 +568,7 @@ impl CdlodRenderer {
                 size,
                 rgba_fnv: fnv_hex(rgba),
             }),
-            replay: "cargo run --release --no-default-features --manifest-path worldgen/viewer/Cargo.toml -- --view-replay <this file> [out.png]".to_string(),
+            replay: "cargo run --release --no-default-features --manifest-path apps/game/Cargo.toml -- --view-replay <this file> [out.png]".to_string(),
         })
     }
 
@@ -797,7 +797,7 @@ pub fn json_diffs(path: &str, a: &Value, b: &Value, tol: f64, out: &mut Vec<Stri
     }
 }
 
-/// `worldgen-viewer --view-replay dump.view.json [out.png]`: draw a dumped frame again and
+/// `strategy-game --view-replay dump.view.json [out.png]`: draw a dumped frame again and
 /// report every way it differs. Exit code 3 when there is a gap.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run_replay(args: &[String]) -> Result<(), String> {

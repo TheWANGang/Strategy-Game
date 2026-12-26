@@ -8,7 +8,7 @@ This script only places the stamps below on a tileable blue-noise layout to give
 artist a starting point. Repaint the PNGs by hand in Aseprite (greyscale, 5 levels)
 and stop running this script once they have been touched.
 
-    python worldgen/viewer/tools/gen_swatches.py
+    python apps/game/tools/gen_swatches.py
 """
 import os
 import random

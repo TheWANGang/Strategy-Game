@@ -10,7 +10,7 @@ use std::path::Path;
 const PITCH_DEG: f32 = 36.0;
 const GAP_PX: usize = 4;
 
-/// `worldgen-viewer --anim-ab out_dir [--a viewer_dir] [--b viewer_dir] [--seed 42]
+/// `strategy-game --anim-ab out_dir [--a viewer_dir] [--b viewer_dir] [--seed 42]
 /// [--sites cascade,bend] [--zooms 20,60] [--seconds 4] [--fps 12] [--size 640x360]`
 ///
 /// `--weather-a clear --weather-b storm` sets each side's weather (weather.rs `PRESETS`).

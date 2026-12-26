@@ -1,4 +1,4 @@
-"""Contact sheets for `worldgen-viewer --coast-eval`.
+"""Contact sheets for `strategy-game --coast-eval`.
 
 Usage: python3 montage.py <eval_dir> <out_dir>
 Writes one sheet per site (close / mid / far / plan in a 2x2 grid) and one overview

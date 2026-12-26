@@ -1,7 +1,7 @@
 """Build per-site zoom sheets, rotation sheets, and animated stability GIFs from `--visual-eval`.
 
 Usage:
-    python worldgen/viewer/tools/visual_eval/report.py <visual_out_dir>
+    python apps/game/tools/visual_eval/report.py <visual_out_dir>
 """
 
 from __future__ import annotations

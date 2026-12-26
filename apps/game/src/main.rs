@@ -1,4 +1,4 @@
-//! Interactive 2.5D isometric viewer for generated worlds (ADR 0024).
+//! The game: generated worlds in a 2.5D isometric view (ADR 0024), and the village played in them.
 //! Runs in the browser (WebGPU) and natively, from the same code.
 
 #[cfg(feature = "ui")]
@@ -179,11 +179,12 @@ fn main() -> eframe::Result {
         wgpu_options: wgpu_options(),
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1400.0, 860.0])
-            .with_title("World viewer"),
+            .with_title("Strategy Game"),
         persist_window: false,
         ..Default::default()
     };
     eframe::run_native(
+        // Names the folder that holds saves and settings: with another name, games would be lost.
         "World viewer",
         options,
         Box::new(move |cc| Ok(Box::new(app::ViewerApp::new(cc, initial)))),

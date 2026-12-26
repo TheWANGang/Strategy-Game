@@ -21,11 +21,11 @@ Needs a Vulkan adapter (in a cloud container: `apt-get install mesa-vulkan-drive
 Python with numpy, scipy and Pillow. About 2.5 minutes for 138 frames on lavapipe.
 
 ```bash
-cargo build --release --manifest-path worldgen/viewer/Cargo.toml
+cargo build --release --manifest-path apps/game/Cargo.toml
 cd /tmp/audit
-python3 $REPO/worldgen/viewer/tools/look_audit/make_shots.py shots.txt
-$REPO/worldgen/viewer/target/release/worldgen-viewer --cdlod-sweep shots.txt frames continents 42 1280 720 start
-python3 $REPO/worldgen/viewer/tools/look_audit/metrics.py shots.txt frames out path/to/refs
+python3 $REPO/apps/game/tools/look_audit/make_shots.py shots.txt
+$REPO/apps/game/target/release/strategy-game --cdlod-sweep shots.txt frames continents 42 1280 720 start
+python3 $REPO/apps/game/tools/look_audit/metrics.py shots.txt frames out path/to/refs
 ```
 
 `out/metrics.json` holds every number; `out/panheat-*.png` are the pan heatmaps (a seam

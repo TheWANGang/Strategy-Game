@@ -1,15 +1,15 @@
 [workspace]
 
 [package]
-name = "worldgen-viewer"
+name = "strategy-game"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.86"
-description = "Interactive 2.5D isometric viewer for evaluating generated worlds (ADR 0024)."
+description = "The game, in a window and in the browser, with the tools that draw its worlds without one."
 publish = false
 
 [dependencies]
-worldgen = { path = ".." }
+worldgen = { path = "../../worldgen" }
 sim = { path = "../../crates/sim" }
 mesh = { path = "../../crates/networking/mesh", optional = true }
 futures-channel = { version = "0.3", optional = true }
@@ -56,7 +56,7 @@ ui = ["dep:eframe", "dep:egui", "dep:mesh", "dep:futures-channel", "dep:futures-
 net = ["ui", "dep:transport-native", "dep:transport-web", "dep:tokio"]
 
 [dev-dependencies]
-signaling = { path = "../../apps/signaling" }
+signaling = { path = "../signaling" }
 
 [profile.release]
 opt-level = 3
@@ -72,7 +72,7 @@ codegen-units = 1
 opt-level = 2
 
 # Quick native iteration: release speed without LTO, built incrementally.
-# `cargo build --profile fast` -> target/fast/worldgen-viewer
+# `cargo build --profile fast` -> target/fast/strategy-game
 [profile.fast]
 inherits = "release"
 lto = false

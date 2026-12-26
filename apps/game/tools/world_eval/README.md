@@ -7,19 +7,19 @@ A fast headless evaluation suite that audits both **Correctness** (macro geology
 Build the fast headless binary (no UI / no WebRTC):
 
 ```powershell
-cargo +1.97.0 build --profile fast --no-default-features --manifest-path worldgen/viewer/Cargo.toml
+cargo +1.97.0 build --profile fast --no-default-features --manifest-path apps/game/Cargo.toml
 ```
 
 Run the suite on the hardware GPU (Vulkan `HighPerformance`):
 
 ```powershell
-worldgen/viewer/target/fast/worldgen-viewer.exe --world-eval <out_dir> [preset=continents] [first_seed=4001] [count=2] [w=640] [h=360]
+apps/game/target/fast/strategy-game.exe --world-eval <out_dir> [preset=continents] [first_seed=4001] [count=2] [w=640] [h=360]
 ```
 
 Generate annotated visual contact sheets + radial PSD plots:
 
 ```powershell
-python worldgen/viewer/tools/world_eval/report.py <out_dir>
+python apps/game/tools/world_eval/report.py <out_dir>
 ```
 
 ## Environment Knobs

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-  <title>World viewer</title>
+  <title>Strategy Game</title>
   <link rel="icon" href="data:,">
   <style>
     html, body { margin: 0; height: 100%; overflow: hidden; background: #090a12; color: #ccd; font-family: system-ui, sans-serif; }
@@ -21,7 +21,7 @@
     // Runs before the viewer's own script, so that it also catches that one failing.
     window.viewerPage = (() => {
       const get = (id) => document.getElementById(id);
-      let started = false, shown = false, dead = false, waiting = 'Loading the world viewer…', slow = 0;
+      let started = false, shown = false, dead = false, waiting = 'Loading the game…', slow = 0;
       const say = () => { if (get('stage') && !dead) get('stage').textContent = waiting; };
       const page = {
         stage(what) {
@@ -84,13 +84,13 @@
       return page;
     })();
   </script>
-  <link data-trunk rel="rust" data-cargo-profile="web" data-wasm-opt="z" data-bin="worldgen-viewer">
+  <link data-trunk rel="rust" data-cargo-profile="web" data-wasm-opt="z" data-bin="strategy-game">
 </head>
 <body>
   <canvas id="viewer"></canvas>
   <div id="loading">
     <div id="spin" class="spin"></div>
-    <p id="stage">Loading the world viewer…</p>
+    <p id="stage">Loading the game…</p>
     <p><small id="detail"></small></p>
     <button id="again" hidden>Reload</button>
   </div>
