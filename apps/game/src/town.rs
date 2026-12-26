@@ -4067,6 +4067,7 @@ pub(crate) mod tests {
     fn great_works_are_seen_as_they_are_built() {
         let mut p = play_kingdom_with_roads();
         p.end_moment();
+        assert!(!p.is_by_turns());
         let town = p.our_numbers().into_iter().find(|k| *k != p.county.seat()).expect("another town");
         let v = p.villages[town].settlement;
         p.changes();
@@ -4083,7 +4084,8 @@ pub(crate) mod tests {
             let (mut levels, mut laid) = (Vec::new(), Vec::new());
             for _ in 0..600 {
                 fill_stores(&mut p);
-                pass(&mut p, 1);
+                // Frame by frame, as in slow real time.
+                (0..8).for_each(|_| p.advance(REAL_DAY_S / 8.0));
                 p.end_moment();
                 levels.extend(p.changes().into_iter().filter(|c| (c.0, c.1) == (v, parcel)).map(|c| f64::from(c.2.level)));
                 laid.extend(p.great_roads().first().map(|r| r.1));
