@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use common::{CHAT, ChannelEvent, Log, Side, TURNS, connect, until};
-use transport::{ChannelHandler, DataChannel, Peer, PeerConfig, PeerConnection, PeerState};
+use transport_rtc::{ChannelHandler, DataChannel, Peer, PeerConfig, PeerConnection, PeerState};
 
 common::all_scenarios!(#[tokio::test(flavor = "multi_thread")]);
 
@@ -63,7 +63,7 @@ fn connecting_needs_a_runtime() {
     assert!(
         matches!(
             result,
-            std::task::Poll::Ready(Err(transport::Error::InvalidState(_)))
+            std::task::Poll::Ready(Err(transport_rtc::Error::InvalidState(_)))
         ),
         "{result:?}"
     );

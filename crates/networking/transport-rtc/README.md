@@ -1,4 +1,4 @@
-# transport
+# transport-rtc
 
 WebRTC peer connections and data channels, with one interface for native and web.
 
@@ -67,8 +67,8 @@ Both backends keep these, and the tests check them on both.
 browser to the native peer in `examples/interop.rs`.
 
 ```bash
-cargo test -p transport
-./scripts/test-transport-web.sh   # needs a browser; see the script
+cargo test -p transport-rtc
+./scripts/test-transport-rtc-web.sh   # needs a browser; see the script
 ```
 
 TURN servers are accepted in the settings, but nothing tests one. Natively only IPv4 is

@@ -21,7 +21,7 @@ category's `README.md` says what belongs in it and lists its open questions.
 | [protocol](protocol/README.md) | Messages between peers, encoding, versioning | `protocol` |
 | [net](net/README.md) | Superseded by [netv2](netv2/README.md) | `net` |
 | [netv2](netv2/README.md) | Peer mesh, referee authority, turn flow, state synchronization, joiners | `net`, `protocol`, `lobby`, `client`, `proofs` |
-| [netv3](netv3/README.md) | The networking rebuild: transport, signaling, mesh, sessions | `transport` |
+| [netv3](netv3/README.md) | The networking rebuild: transport, signaling, mesh, sessions | `transport-rtc`, `transport-ws` |
 | [multiplayer](multiplayer/README.md) | Superseded by [netv2](netv2/README.md) | `lobby`, `host`, `client` |
 | [presentation](presentation/README.md) | How the game is drawn and controlled | `native`, `web` |
 
@@ -75,7 +75,8 @@ or computed goes in sim.
 | [0043](game-design/0043-the-hall-and-its-keeper.md) | game-design | The guild hall and its keeper | Proposed | `sim`, presentation |
 | [0044](game-design/0044-wading-rivers-costs-food.md) | game-design | Wading a river costs food | Proposed | `sim`, presentation |
 | [0045](game-design/0045-trade-routes-by-land-and-water.md) | game-design | Trade routes by land and water | Proposed | `sim`, presentation |
-| [0047](netv3/0047-transport-crate.md) | netv3 | Transport: one crate, handler traits, declared channels | Proposed | `transport`, apps |
+| [0047](netv3/0047-transport-crate.md) | netv3 | Transport: one crate, handler traits, declared channels | Proposed | `transport-rtc`, apps |
+| [0048](netv3/0048-websocket-transport-crate.md) | netv3 | WebSocket transport: a crate of its own | Proposed | `transport-ws` |
 | — | netv2 | Protocol schema, checks, and examples (source absent in this checkout) | Proposed | `protocol`, `client`, `lobby` |
 | — | netv2 | Cryptography (source absent in this checkout) | Proposed | `protocol`, `proofs`, `client` |
 | — | netv2 | Lobby (source absent in this checkout) | Proposed | `lobby` |
