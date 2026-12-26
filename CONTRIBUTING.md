@@ -80,10 +80,13 @@ CI runs the following; run them locally before pushing:
 ```bash
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy --workspace --target wasm32-unknown-unknown --exclude native --exclude transport-native --exclude signaling -- -D warnings
+cargo clippy --workspace --target wasm32-unknown-unknown --exclude native -- -D warnings
 cargo test --workspace
 ./scripts/check-architecture.sh
 ```
+
+CI also tests the transport crate in a browser. If your change reaches it, run
+`./scripts/test-transport-web.sh`, which says what it needs.
 
 The game is a workspace of its own. CI runs its tests too, so if your change
 reaches it, run them in `apps/game`:

@@ -24,8 +24,6 @@ How to play, what is done and what comes next: [docs/iulia-demo](docs/iulia-demo
 
 - [ARCHITECTURE.md](ARCHITECTURE.md): how the program is divided, and the rules
   between the parts.
-- [Networking browser demo](examples/networking/README.md): run the WebRTC mesh,
-  leadership election, and turn-state example in multiple browser instances.
 - Each crate's `README.md`: what that crate is responsible for.
 - [docs/adr](docs/adr): decisions made and still open.
 - [docs/research](docs/research/README.md): notes on existing essays and talks,

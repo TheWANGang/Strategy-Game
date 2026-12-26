@@ -1,23 +1,22 @@
 [workspace]
 resolver = "3"
 members = [
-    "apps/*",
-    "crates/client",
+    "apps/native",
+    "apps/web",
     "crates/host",
     "crates/lobby",
     "crates/sim",
-    "crates/networking/mesh",
-    "crates/networking/leadership",
-    "crates/networking/turnstate",
-    "crates/networking/protocol",
     "crates/networking/transport",
-    "crates/networking/transport-native",
-    "crates/networking/transport-web",
-    "crates/networking/netclient",
+]
+# The game is a workspace of its own (apps/game/README.md). The others were built on
+# the deleted networking v2 crates and are parked until networking v3 replaces what
+# they used (docs/adr/netv3).
+exclude = [
+    "apps/game",
+    "apps/signaling",
+    "crates/client",
     "examples/networking",
 ]
-# The game is a workspace of its own (apps/game/README.md).
-exclude = ["apps/game"]
 
 [workspace.package]
 version = "0.1.0"
@@ -27,22 +26,9 @@ publish = false
 
 [workspace.dependencies]
 sim = { path = "crates/sim" }
-protocol = { path = "crates/networking/protocol" }
 transport = { path = "crates/networking/transport" }
-transport-native = { path = "crates/networking/transport-native" }
-transport-web = { path = "crates/networking/transport-web" }
-mesh = { path = "crates/networking/mesh" }
-leadership = { path = "crates/networking/leadership" }
-turnstate = { path = "crates/networking/turnstate" }
-networking-demo = { path = "examples/networking" }
-signaling = { path = "apps/signaling" }
 lobby = { path = "crates/lobby" }
 host = { path = "crates/host" }
-client = { path = "crates/client" }
-netclient = { path = "crates/networking/netclient" }
-prost = "0.14.6"
-prost-build = "0.14.6"
-protox = "0.10.0"
 
 # Allowed dependency graph between workspace crates. Enforced in CI by
 # scripts/check-architecture.sh; see ARCHITECTURE.md. Changing it is a
@@ -53,21 +39,11 @@ protox = "0.10.0"
 # may use; crates without `external` are unrestricted.
 [workspace.metadata.architecture]
 sim = { deps = [], external = ["serde"] }
-protocol = { deps = [] }
 transport = { deps = [] }
-transport-native = { deps = ["transport"] }
-transport-web = { deps = ["transport"] }
-mesh = { deps = ["transport", "protocol"] }
-leadership = { deps = ["mesh"] }
-turnstate = { deps = [] }
-networking-demo = { deps = ["netclient", "leadership", "mesh", "transport-web", "turnstate"] }
-lobby = { deps = ["protocol", "mesh"] }
-host = { deps = ["sim", "protocol", "mesh"] }
-netclient = { deps = ["mesh", "leadership", "turnstate"] }
-client = { deps = ["netclient"] }
-web = { deps = ["sim", "transport-web", "client"] }
-native = { deps = ["sim", "transport-native", "client"] }
-signaling = { deps = ["protocol"] }
+lobby = { deps = [] }
+host = { deps = ["sim"] }
+web = { deps = ["sim", "transport"] }
+native = { deps = ["sim", "transport"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

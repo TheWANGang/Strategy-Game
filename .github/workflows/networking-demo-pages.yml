@@ -4,16 +4,8 @@
 name: Networking demo (GitHub Pages)
 
 on:
-  push:
-    branches-ignore: [gh-pages]
-    paths:
-      - Cargo.toml
-      - Cargo.lock
-      - rust-toolchain.toml
-      - crates/networking/**
-      - examples/networking/**
-      - .github/scripts/pages-store.sh
-      - .github/workflows/networking-demo-pages.yml
+  # Parked: the demo needs the deleted networking v2 crates, so nothing builds it on
+  # push until networking v3 has a demo of its own.
   delete:
   workflow_dispatch:
     inputs:
