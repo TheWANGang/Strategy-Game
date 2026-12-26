@@ -866,7 +866,7 @@ impl TownPlay {
         };
         let from = beside.iter().copied().find(|k| self.county.is_players(*k)).or_else(|| {
             // Past the neighbour, from a town of the player's next to them.
-            let next_to = |k: &usize| self.county.is_players(*k) && beside.iter().any(|b| self.county.way(*k, *b).is_some_and(|w| w.0.len() == 2));
+            let next_to = |k: &usize| self.county.is_players(*k) && beside.iter().any(|b| self.county.road(*k, *b).is_some());
             (0..self.villages.len()).find(next_to)
         });
         let middle = self.desk.view.map_or(DVec2::ZERO, |v| v.middle);
@@ -906,7 +906,7 @@ impl TownPlay {
                 let on = |k: &usize| !beside.contains(k) && beside.iter().any(|b| self.county.way(*b, *k).is_some());
                 let further = (0..self.villages.len()).filter(on).count() as u32;
                 if further > 0 {
-                    pen.words(ui, format!("and by their roads to {further} more"), Face::Italic, 17.0, p.dim);
+                    pen.words(ui, format!("and by road or boat to {further} more"), Face::Italic, 17.0, p.dim);
                 }
             }
             if let Some(from) = from.filter(|_| !beside.is_empty()) {

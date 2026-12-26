@@ -31,6 +31,10 @@ pub(in crate::cdlod) struct DockSite {
 }
 
 impl DockSite {
+    pub(in crate::cdlod) fn middle(&self) -> DVec2 {
+        self.stage.at
+    }
+
     pub(in crate::cdlod) fn outline(&self) -> Vec<DVec2> {
         self.stage.rect(CLICK_HALF_M).corners().to_vec()
     }
@@ -65,6 +69,33 @@ impl Stage {
     }
 }
 
+/// Landing stages out from the shores of lakes and the sea.
+fn on_shores(land: &Land, hearth: DVec2, from: impl Iterator<Item = DVec2>) -> Vec<Stage> {
+    const RAYS: u32 = 48;
+    const STEP: f64 = 8.0;
+    let ray = |(c, k): (DVec2, u32)| {
+        let way = unit(f64::from(k) * std::f64::consts::TAU / f64::from(RAYS));
+        let line = (1..=(FAR_M / STEP) as u32).map(|i| c + way * f64::from(i) * STEP);
+        let wet = line.take_while(|p| p.distance(hearth) < FAR_M).find(|p| land.freeboard(*p) < DOCK_OVER_M)?;
+        // Closer to where the land ends.
+        let at = (0..=8).map(|i| wet - way * f64::from(8 - i)).find(|p| land.freeboard(*p) < DOCK_OVER_M)?;
+        // Down the slope of the shore.
+        let rise = |d: DVec2| land.freeboard(at + d * 6.0) - land.freeboard(at - d * 6.0);
+        let out = -DVec2::new(rise(DVec2::X), rise(DVec2::Y)).normalize_or(-way);
+        let far = DOCK_LONG_M - DOCK_ON_LAND_M;
+        let is_open = [6.0, far * 0.6, far].iter().all(|d| land.freeboard(at + out * *d) < 0.0);
+        is_open.then(|| Stage { at: at + out * (DOCK_LONG_M * 0.5 - DOCK_ON_LAND_M), yaw: angle(out), ashore: -out })
+    };
+    from.flat_map(|c| (0..RAYS).map(move |k| (c, k))).filter_map(ray).collect()
+}
+
+/// Whether a village with its hearth there would have a shore to land at no further off than a
+/// walk. It takes far less time than to lay one out.
+pub(in crate::cdlod) fn has_landing(world: &World, cell_m: f64, hearth: DVec2) -> bool {
+    let land = Land { world, cell_m, streams: Vec::new() };
+    on_shores(&land, hearth, std::iter::once(hearth)).iter().any(|s| s.foot().distance(hearth) < WALK_M)
+}
+
 impl Settlement {
     /// The places there are for docks, the nearest by foot first.
     pub(in crate::cdlod) fn dock_sites(&self, world: &World, cell_m: f64, waters: &Waters) -> Vec<DockSite> {
@@ -75,8 +106,9 @@ impl Settlement {
             self.crossings.iter().flat_map(|c| &c.pieces.houses).flat_map(|h| (-5..=5).map(move |k| h.pos + unit(f64::from(h.yaw)) * f64::from(h.length) * 0.1 * f64::from(k))).collect();
         let free = |s: &Stage| s.along().all(|p| self.parcels.iter().all(|o| o.distance(p) > 1.0) && bridges.iter().all(|b| b.distance(p) > DOCK_CLEAR_M));
         let afloat = |s: &Stage| waters.haven(s.at, AFLOAT_M, 0.0).is_some_and(|w| waters.size_of(w.body) >= LEAST_WATER);
+        let from = std::iter::once(self.hearth).chain(self.streets.iter().filter(|s| !s.in_field).filter_map(|s| s.points.last().copied()));
         let to_street = |p: DVec2| on_street.iter().map(|q| q.2.distance(p)).fold(f64::INFINITY, f64::min);
-        let stages = self.on_shores(&land).into_iter().filter(|s| afloat(s)).chain(self.on_rivers(waters));
+        let stages = on_shores(&land, self.hearth, from).into_iter().filter(|s| afloat(s)).chain(self.on_rivers(waters));
         let mut near: Vec<(f64, Stage)> = stages.map(|s| (to_street(s.foot()), s)).filter(|(_, s)| free(s)).collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut stages: Vec<Stage> = Vec::new();
@@ -106,27 +138,6 @@ impl Settlement {
             }
         }
         sites
-    }
-
-    /// Landing stages out from the shores of lakes and the sea.
-    fn on_shores(&self, land: &Land) -> Vec<Stage> {
-        const RAYS: u32 = 48;
-        const STEP: f64 = 8.0;
-        let from = std::iter::once(self.hearth).chain(self.streets.iter().filter(|s| !s.in_field).filter_map(|s| s.points.last().copied()));
-        let ray = |(c, k): (DVec2, u32)| {
-            let way = unit(f64::from(k) * std::f64::consts::TAU / f64::from(RAYS));
-            let line = (1..=(FAR_M / STEP) as u32).map(|i| c + way * f64::from(i) * STEP);
-            let wet = line.take_while(|p| p.distance(self.hearth) < FAR_M).find(|p| land.freeboard(*p) < DOCK_OVER_M)?;
-            // Closer to where the land ends.
-            let at = (0..=8).map(|i| wet - way * f64::from(8 - i)).find(|p| land.freeboard(*p) < DOCK_OVER_M)?;
-            // Down the slope of the shore.
-            let rise = |d: DVec2| land.freeboard(at + d * 6.0) - land.freeboard(at - d * 6.0);
-            let out = -DVec2::new(rise(DVec2::X), rise(DVec2::Y)).normalize_or(-way);
-            let far = DOCK_LONG_M - DOCK_ON_LAND_M;
-            let is_open = [6.0, far * 0.6, far].iter().all(|d| land.freeboard(at + out * *d) < 0.0);
-            is_open.then(|| Stage { at: at + out * (DOCK_LONG_M * 0.5 - DOCK_ON_LAND_M), yaw: angle(out), ashore: -out })
-        };
-        from.flat_map(|c| (0..RAYS).map(move |k| (c, k))).filter_map(ray).collect()
     }
 
     /// Landing stages along the banks of rivers, on either side.

@@ -202,3 +202,56 @@ fn dock_at(t: &mut Town) {
     let (b, work) = (t.spawn(), kind.labour());
     t.buildings.insert(b, Building { kind, plot, work });
 }
+
+#[test]
+fn an_overseas_village_trades_once_there_is_a_boat() {
+    let mut c = ports();
+    c.towns[0].add_stock(Good::Wood, 2_000);
+    let plots: Vec<_> = c.towns[0].plots.iter().map(|(_, p)| *p).collect();
+    let mut far = Town::settled(7, plots, super::super::Resources::default());
+    if !far.has_dock() {
+        dock(&mut far);
+    }
+    let far = c.add_overseas(far);
+    assert!(!c.is_players(far) && c.away(0, far).is_none());
+    let to_far = |c: &County| {
+        c.merchants()
+            .iter()
+            .any(|m| m.is_in() != Some(far) && m.to == far)
+    };
+    let theirs = |c: &County| {
+        c.merchants()
+            .iter()
+            .rfind(|m| m.is_in() == Some(far))
+            .is_some()
+    };
+    for _ in 0..120 {
+        c.step();
+        assert!(!to_far(&c), "nobody walks on water");
+    }
+    assert!(theirs(&c), "theirs stays at home");
+    let ask = *c
+        .requests()
+        .iter()
+        .find(|r| r.village == far)
+        .expect("they ask");
+    c.towns[0].add_stock(ask.good, ask.amount);
+    let send = |c: &mut County| c.send(0, far, ask.good, 10);
+    assert_eq!(
+        send(&mut c),
+        Err(super::super::county::SendError::NowhereToSend)
+    );
+    c.add_lane(0, far, 6_000);
+    c.build_boat(0, far).expect("they have a dock too");
+    (0..BOAT_DAYS).for_each(|_| _ = c.step());
+    let had = c.towns[0].treasury();
+    assert_eq!(send(&mut c), Ok(()));
+    let mut came = false;
+    let mut traded = false;
+    for _ in 0..60 {
+        let news = c.step();
+        came |= news.delivered.iter().any(|s| s.to == far && s.pays > 0);
+        traded |= to_far(&c) || !theirs(&c);
+    }
+    assert!(came && traded, "{came} {traded} {had}");
+}
