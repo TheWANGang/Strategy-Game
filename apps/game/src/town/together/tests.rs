@@ -191,7 +191,7 @@ fn the_settings_say_how_it_stands() {
         desk.frame(p, Vec::new());
         desk.frame(p, Vec::new()).iter().any(|(t, _)| t.contains(what))
     };
-    assert!(says(&mut host, "Stop playing together"));
+    assert!(says(&mut host, "Stop sharing"));
     host.is_left_alone();
     assert!(says(&mut host, "Invite a friend"));
     host.company = Company::Open { room: "amber-birch".into(), link: None };

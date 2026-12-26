@@ -7,6 +7,8 @@
 //! nobody answers, the free beds are theirs. Whoever is not let in goes on to the next best town
 //! that they have not asked, and when there is none, away for good.
 //!
+//! Nobody goes to a village of a friend's ([`County::is_friends`]): it is only a picture here.
+//!
 //! They keep their class, what they have learnt and their money. The player may take in more than
 //! there are beds for; that is then a town without enough homes.
 
@@ -277,7 +279,7 @@ impl County {
     }
 
     /// The town where life looks best to some who are `at` a town, or come from afar, and how many
-    /// days it is. Nobody goes where nobody would move to, or to a neighbour that is full.
+    /// days it is. Nobody goes where nobody would move to, to a neighbour that is full, or to a friend.
     fn haven(&self, at: Option<usize>, asked: &[usize]) -> Option<(usize, u32)> {
         let good = |k: usize| {
             let t = &self.towns[k];
@@ -297,13 +299,17 @@ impl County {
                 days,
             ))
         };
-        let best = (0..self.towns.len()).filter_map(good).max()?;
+        let here = (0..self.towns.len()).filter(|k| !self.is_friends(*k));
+        let best = here.filter_map(good).max()?;
         Some((best.1.0, best.2.max(1)))
     }
 
     /// Whoever left a town today joins those outside it.
     fn gather(&mut self) {
         for k in 0..self.towns.len() {
+            if self.is_friends(k) {
+                continue;
+            }
             let Some(who) = self.towns[k].who_left().map(on_the_road) else {
                 continue;
             };
@@ -379,6 +385,14 @@ impl County {
 
     /// Some have come to a town. They stay, wait, or are to go on.
     fn come_to(&mut self, at: usize, id: u32, news: &mut Vec<Trek>) {
+        // A friend may have taken it over while they were on their way.
+        if self.is_friends(at) {
+            if let Some(p) = self.refuge.parties.iter_mut().find(|p| p.id == id) {
+                p.leg = Leg::Waiting { at, left: 0 };
+                p.asked.push(at);
+            }
+            return;
+        }
         let gates = if self.is_players(at) {
             self.gates()
         } else {

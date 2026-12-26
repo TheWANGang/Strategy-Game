@@ -59,7 +59,7 @@ the one across the water, or the one next door if there is none. Whoever invites
 - You see each other's villages, a day at a time, and can send each other goods. By boat, you both need a dock.
 - If one of you steps away, the world goes on for both.
 - The game is kept by whoever invited. When the friend leaves, their village looks after itself, and somebody can take it over again.
-- Not yet: more than two players, founding villages while you play together, and seeing each other's boats.
+- Not yet: more than two players, founding villages while you play together, seeing each other's boats, and people who move from one of you to the other.
 
 It starts with one village: 8 peasants, 2 houses and some supplies. Later you can found
 more in the parcels around it. A neighbour of 48 people lives next door from the start. It is not yours, but
