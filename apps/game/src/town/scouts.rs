@@ -73,6 +73,8 @@ pub fn metres(at: DVec2) -> (i32, i32) {
 #[derive(Default)]
 pub(super) struct Scouting {
     wilds: Option<Wilds>,
+    /// Which of its parcels the player knows of.
+    told: Vec<bool>,
     /// By the numbers that the rules have for them.
     parties: BTreeMap<u32, Out>,
     /// What was found lately: where, what, and on which day.
@@ -122,15 +124,16 @@ impl TownPlay {
     fn know_village(&mut self, k: usize, radius_m: u32) {
         let v = &self.villages[k];
         let road = v.from.iter().flat_map(|f| f.1.iter().copied()).collect::<Vec<_>>();
-        self.county.see(metres(v.hearth), radius_m);
-        for p in along(&road, f64::from(ROADSIDE_M) * 0.5) {
-            self.county.see(metres(p), ROADSIDE_M);
+        let places = std::iter::once((metres(v.hearth), radius_m)).chain(along(&road, f64::from(ROADSIDE_M) * 0.5).into_iter().map(|p| (metres(p), ROADSIDE_M)));
+        for (at, radius_m) in places.collect::<Vec<_>>() {
+            _ = self.bid(Order::See { at, radius_m });
         }
     }
 
     /// The land round a village that has just been founded is seen.
     pub(super) fn settle_in(&mut self, k: usize) {
-        if self.county.is_players(k) {
+        // (The host says what a guest gets to see.)
+        if self.county.is_players(k) && !self.is_guest() {
             self.know_village(k, VILLAGE_SIGHT_M);
             self.map_out();
         }
@@ -157,6 +160,8 @@ impl TownPlay {
 
     /// Scouts find their way by what has been seen, and no more.
     fn map_out(&mut self) {
+        let parcels = self.scouting.wilds.iter().flat_map(|w| &w.parcels);
+        self.scouting.told = parcels.map(|p| self.knows(p.middle)).collect();
         if let (Some(known), Some(wilds)) = (self.county.known(), &mut self.scouting.wilds) {
             wilds.land.see(known.cells());
         }
@@ -244,13 +249,35 @@ impl TownPlay {
             return;
         }
         let at = self.villages[self.here].hearth;
-        match self.county.send_scouts(self.here, metres(at)) {
-            Ok(id) => {
-                self.scouting.parties.insert(id, Out::at(at));
-                self.pick_scouts(Some(id));
-            }
-            Err(why) => self.refusal = Some(no_scouts(why)),
+        self.want(Order::SendScouts { from: self.here, at: metres(at) });
+    }
+
+    /// Scouts have gone out of a village. Whoever sent them has them picked.
+    pub(super) fn scouts_left(&mut self, from: usize, mine: bool) {
+        let Some(id) = self.scouts_of(from) else { return };
+        self.scouting.parties.insert(id, Out::at(self.villages[from].hearth));
+        if mine {
+            self.pick_scouts(Some(id));
         }
+    }
+
+    /// Another player has told a party where to go: they see to its way from now on.
+    pub(super) fn led_by_others(&mut self, id: u32) {
+        let Some(s) = self.county.scouts().iter().find(|s| s.id == id) else { return };
+        let way = s.party().left();
+        if let Some(out) = self.scouting.parties.get_mut(&id) {
+            out.lead.halted();
+            out.lead.journey = Journey::default().along(&way);
+            out.sent = false;
+        }
+    }
+
+    pub(super) fn scouts_led_by_others(&mut self) {
+        self.ids().into_iter().for_each(|id| self.led_by_others(id));
+    }
+
+    fn lead_party(&mut self, id: u32, way: impl IntoIterator<Item = Leg>, homeward: bool) -> bool {
+        self.bid(Order::LeadScouts { id, on: self.today(), way: way.into_iter().collect(), homeward }).is_ok()
     }
 
     /// What the button for that says of the village turned to, and whether it does anything.
@@ -277,8 +304,9 @@ impl TownPlay {
                 let mut party = now.party;
                 found.journey.send(&mut party, found.kept);
                 let homeward = found.journey.end() == Some(now.home);
-                self.county.order_scouts(id, now.come.into_iter().chain(party.left()), homeward);
-                if let Some(out) = self.scouting.parties.get_mut(&id) {
+                let way = now.come.into_iter().chain(party.left());
+                if self.lead_party(id, way, homeward)
+                    && let Some(out) = self.scouting.parties.get_mut(&id) {
                     out.sent = true;
                     out.lead.take(found);
                 }
@@ -299,8 +327,9 @@ impl TownPlay {
         let (journey, barrier) = out.lead.journey.again(&wilds.land, at);
         out.sent = !journey.is_empty();
         let homeward = journey.end() == Some(home);
-        self.county.order_scouts(id, journey.legs(), homeward);
+        let way: Vec<Leg> = journey.legs().into_iter().collect();
         out.lead.found_again(journey);
+        self.lead_party(id, way, homeward);
         if let Some(b) = barrier {
             self.write(from, format!("The scouts can get no further: {}", no_further(b)), Tone::Fair);
         }
@@ -308,7 +337,7 @@ impl TownPlay {
 
     fn halt_scouts(&mut self, id: u32) {
         let Some(now) = self.soon(id) else { return };
-        self.county.order_scouts(id, now.come, false);
+        self.lead_party(id, now.come, false);
         if let Some(out) = self.scouting.parties.get_mut(&id) {
             out.sent = false;
             out.lead.halted();
@@ -336,30 +365,46 @@ impl TownPlay {
                 }
             }
         }
-        let Some(wilds) = self.scouting.wilds.take() else { return };
-        let was: Vec<bool> = wilds.parcels.iter().map(|p| self.knows(p.middle)).collect();
-        let mut new = 0;
-        for at in self.county.scouts().iter().map(|s| s.party().at()).collect::<Vec<_>>() {
-            new += self.county.see(at, sight_m(&wilds.land, point(at)));
-        }
-        if new > 0 {
-            let day = self.today();
-            let found = wilds.parcels.iter().zip(was).filter(|(p, was)| !was && self.knows(p.middle));
-            let found: Vec<_> = found.map(|(p, _)| (p.middle, resource_names(p.has), day)).filter(|f| !f.1.is_empty()).collect();
-            for (_, what, _) in &found {
-                self.tell(day, format!("Scouts found land with {what}"), Tone::Good);
+        if !self.is_guest() {
+            let at = self.county.scouts().iter().map(|s| s.party().at());
+            let sees = |land: &Land| at.map(|at| Order::See { at, radius_m: sight_m(land, point(at)) }).collect::<Vec<_>>();
+            let orders = self.scouting.wilds.as_ref().map(|w| sees(&w.land)).unwrap_or_default();
+            let mut new = false;
+            for order in orders {
+                new |= self.bid(order).is_ok();
             }
-            self.scouting.finds.extend(found);
-            self.scouting.finds.retain(|f| f.2 + TOLD_DAYS > day);
-        }
-        self.scouting.wilds = Some(wilds);
-        if new > 0 {
-            self.map_out();
-            self.ids().into_iter().for_each(|id| self.find_way_again(id));
+            if new {
+                self.see_more();
+            }
         }
         for id in self.ids() {
             self.with_lead(id, |lead, led| lead.look_ahead(led));
         }
+    }
+
+    /// The host says that the land round a place has been seen: by scouts, if some are there.
+    pub(super) fn saw(&mut self, at: (i32, i32)) {
+        if self.county.scouts().iter().any(|s| s.party().at() == at) {
+            self.see_more();
+        } else {
+            self.map_out();
+        }
+    }
+
+    /// More of the land has been seen: tells of what was found there, and has those who are out find
+    /// their way by it.
+    fn see_more(&mut self) {
+        let day = self.today();
+        let parcels = self.scouting.wilds.iter().flat_map(|w| &w.parcels);
+        let found = parcels.zip(&self.scouting.told).filter(|(p, told)| !**told && self.knows(p.middle));
+        let found: Vec<_> = found.map(|(p, _)| (p.middle, resource_names(p.has), day)).filter(|f| !f.1.is_empty()).collect();
+        for (_, what, _) in &found {
+            self.tell(day, format!("Scouts found land with {what}"), Tone::Good);
+        }
+        self.scouting.finds.extend(found);
+        self.scouting.finds.retain(|f| f.2 + TOLD_DAYS > day);
+        self.map_out();
+        self.ids().into_iter().for_each(|id| self.find_way_again(id));
     }
 
     /// Time has passed for those who are out.
@@ -592,7 +637,7 @@ impl TownPlay {
     }
 }
 
-fn no_scouts(why: ScoutError) -> String {
+pub(super) fn no_scouts(why: ScoutError) -> String {
     match why {
         ScoutError::NothingToFind => "All the land is known".into(),
         ScoutError::UnknownVillage | ScoutError::NotYours => "Only your own towns send scouts for you".into(),

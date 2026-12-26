@@ -112,8 +112,8 @@ impl TownPlay {
                 Err(LawError::TooSoon { days }) => (false, format!("{how}. It holds for {} more", many(days, "day", "days"))),
                 _ => (true, format!("{how}. It would be over at once")),
             };
-            if big_button(ui, pen, law_icon(law), "Take it back", &under, can) && self.bid(Order::UnmakeLaw(law)).is_ok() {
-                self.tell(self.today(), format!("You took a law back: {}", lower_first(law_name(law))), Tone::Fair);
+            if big_button(ui, pen, law_icon(law), "Take it back", &under, can) {
+                _ = self.bid(Order::UnmakeLaw(law));
             }
         } else {
             let can = self.county.can_make(law);
@@ -121,8 +121,8 @@ impl TownPlay {
                 Err(LawError::TooMany { .. }) => "There is no room for another".into(),
                 _ => format!("Holds for {LAW_STANDS_DAYS} days at least"),
             };
-            if big_button(ui, pen, law_icon(law), "Make it law", &under, can.is_ok()) && self.bid(Order::MakeLaw(law)).is_ok() {
-                self.tell(self.today(), format!("A new law holds in your kingdom: {}", lower_first(law_name(law))), Tone::Good);
+            if big_button(ui, pen, law_icon(law), "Make it law", &under, can.is_ok()) {
+                _ = self.bid(Order::MakeLaw(law));
             }
         }
         pen.space(ui, 8.0);

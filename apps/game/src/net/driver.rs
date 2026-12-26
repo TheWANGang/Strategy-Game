@@ -10,7 +10,8 @@ use std::future::Future;
 use futures_channel::mpsc::{TryRecvError, UnboundedReceiver, UnboundedSender, unbounded};
 use futures_util::future::{Either, select};
 use mesh::transport::{IceServer, PeerSession, RtcConfig, Transport};
-use mesh::{Clock, Event, Mesh, MeshConfig, PeerId};
+use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
+use mesh::{Clock, Event, Mesh, MeshConfig, PeerId, SignatureError, Signer, Verifier};
 
 /// From the app to the mesh.
 pub enum Cmd {
@@ -66,7 +67,40 @@ pub fn rtc_config() -> RtcConfig {
     RtcConfig::new([stun]).expect("one STUN server")
 }
 
-/// A random peer id (the mesh uses it as the public key too).
+/// Who a player is to the others: a new key each time, whose public half is the peer id.
+struct Identity(SigningKey);
+
+impl Identity {
+    fn random() -> Self {
+        let mut secret = [0u8; 32];
+        fill_random(&mut secret);
+        Self(SigningKey::from_bytes(&secret))
+    }
+}
+
+impl Signer for Identity {
+    fn peer_id(&self) -> PeerId {
+        PeerId::from(self.0.verifying_key().to_bytes())
+    }
+
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, SignatureError> {
+        Ok(self.0.sign(message).to_bytes().to_vec())
+    }
+}
+
+/// Checks what the others sign.
+struct Checks;
+
+impl Verifier for Checks {
+    fn verify(&self, signer: PeerId, message: &[u8], signature: &[u8]) -> Result<bool, SignatureError> {
+        let (Ok(key), Ok(signature)) = (VerifyingKey::from_bytes(signer.as_bytes()), Signature::from_slice(signature)) else {
+            return Ok(false);
+        };
+        Ok(key.verify_strict(message, &signature).is_ok())
+    }
+}
+
+/// A random peer id, for a table that nobody else is at.
 pub fn random_peer_id() -> PeerId {
     let mut bytes = [0u8; 32];
     fill_random(&mut bytes);
@@ -75,9 +109,8 @@ pub fn random_peer_id() -> PeerId {
 
 #[cfg(target_arch = "wasm32")]
 fn fill_random(bytes: &mut [u8]) {
-    for b in bytes {
-        *b = (js_sys::Math::random() * 256.0) as u8;
-    }
+    let crypto = web_sys::window().and_then(|w| w.crypto().ok());
+    crypto.and_then(|c| c.get_random_values_with_u8_array(bytes).ok()).expect("the browser gives random numbers");
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -109,7 +142,8 @@ where
     T::Session: 'static,
     <T::Session as PeerSession>::Channel: 'static,
 {
-    let me = random_peer_id();
+    let identity = Identity::random();
+    let me = identity.peer_id();
     let (cmd_tx, cmd_rx) = unbounded();
     let (ev_tx, ev_rx) = unbounded();
     let config = MeshConfig {
@@ -124,13 +158,14 @@ where
         cmd: cmd_tx,
         events: ev_rx,
     };
-    (handle, run(transport, clock, config, cmd_rx, ev_tx))
+    (handle, run(transport, clock, config, identity, cmd_rx, ev_tx))
 }
 
 async fn run<T, C>(
     transport: T,
     clock: C,
     config: MeshConfig,
+    identity: Identity,
     mut cmds: UnboundedReceiver<Cmd>,
     events: UnboundedSender<NetEvent>,
 ) where
@@ -143,12 +178,13 @@ async fn run<T, C>(
     let emit = |e: NetEvent| {
         let _ = events.unbounded_send(e);
     };
-    // TEMPORARY BYPASS: `Mesh::join` now also takes a signer and a verifier (net-v2); the
-    // viewer has neither yet, so multiplayer is off until it does. Keeps the viewer building.
-    let _ = (transport, config);
-    emit(NetEvent::Failed("multiplayer disabled: viewer not yet updated to the net-v2 Mesh::join".into()));
-    #[allow(unreachable_code)]
-    let mut mesh: Mesh<T, C> = return;
+    let mut mesh = match Mesh::join(transport, clock.clone(), config, identity, Checks).await {
+        Ok(mesh) => mesh,
+        Err(e) => {
+            emit(NetEvent::Failed(format!("could not join: {e}")));
+            return emit(NetEvent::Closed);
+        }
+    };
     // Messages for peers that are not reachable yet.
     let mut waiting: VecDeque<(PeerId, Vec<u8>)> = VecDeque::new();
     let mut stalled_since: Option<u64> = None;

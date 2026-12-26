@@ -1181,6 +1181,18 @@ impl CdlodRenderer {
         Some(length)
     }
 
+    /// Where the `place`th of the places found has its hearth and its road, or the village just tried
+    /// if there is no number: for `village_again` in another copy of the game.
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn planned(&self, place: Option<usize>) -> Option<(glam::DVec2, RoadPlan)> {
+        let offer = match (place, &self.trial) {
+            (Some(k), _) => self.offers.get(k)?,
+            (None, Some(Trial::Ready(offer))) => offer,
+            _ => return None,
+        };
+        Some((offer.settlement.hearth, offer.road.plan(offer.streets)))
+    }
+
     /// Founds the village just tried, as `found_village` does.
     #[cfg_attr(not(feature = "ui"), allow(dead_code))]
     pub fn found_tried(&mut self, world: &World) -> Option<(PlayedVillage, Vec<glam::DVec2>)> {

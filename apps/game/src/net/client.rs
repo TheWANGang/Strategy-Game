@@ -10,20 +10,35 @@
 //! - Each commit carries the host's ownership hash after applying it, so a guest notices at
 //!   once if its copy disagrees.
 //!
-//! This is a harness for game state and networking, not the final protocol: there is no
-//! host hand-over, no reconnect and no hidden information yet.
+//! The village game is shared the same way, beside the regions: a guest is given the host's game as
+//! it is saved, and then every [`Deed`] in the order it was done; what guests want done goes to the
+//! host as a [`Wish`]. `town::shared` has the rest. The host may begin a game before or after
+//! others join, or begin another.
+//!
+//! There is no host hand-over, no reconnect and no hidden information yet.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use mesh::PeerId;
 use serde::{Deserialize, Serialize};
 use sim::{Action, Colour, GameState, ParcelId, PlayerId, RegionId};
 
 use crate::regions;
+use crate::town::shared::{Deed, Wish};
 use crate::world::{self, World};
 
 /// Bumped when messages change shape.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
+/// The build. Rules change from one to the next, and copies under different rules do not stay alike.
+const BUILD: &str = env!("VIEWER_VERSION");
+
+/// What goes over the mesh in one piece: a frame there holds 64 KiB, with signatures.
+const PIECE: usize = 48 * 1024;
+/// A message of pieces is no longer than this. Games are a few hundred KiB.
+const MOST_BYTES: usize = 32 << 20;
+/// What a piece begins with. Messages in one piece are JSON, and begin with a brace.
+const MORE: u8 = 1;
+const LAST: u8 = 2;
 
 /// What a world is generated from. Sharing this is sharing the world.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -94,12 +109,14 @@ pub struct Commit {
     pub hash: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "t")]
 pub enum Msg {
     /// Host to a new guest: the world, the guest's seat, and how many commits follow.
     Welcome {
         version: u32,
+        #[serde(default)]
+        build: String,
         world: WorldSpec,
         checksum: u64,
         seat: u8,
@@ -111,6 +128,14 @@ pub enum Msg {
     Commit { commit: Commit },
     /// Host to a guest: your proposal was refused.
     Refused { reason: String },
+    /// Host to a guest: the village game, as it is saved, and the number of the next deed in it.
+    Game { save: String, next: u64 },
+    /// Host to guests: the next thing done in it.
+    Done { seq: u64, deed: Deed },
+    /// Guest to host: please do this in it.
+    Want { wish: Wish },
+    /// Host to guests: that game is over, or no longer shared.
+    Closed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +178,22 @@ pub struct Client {
     /// Seats by peer, on the host.
     seats: BTreeMap<PeerId, u8>,
     log: Vec<Commit>,
+    /// What has come of messages in several pieces.
+    pieces: BTreeMap<PeerId, Vec<u8>>,
+    /// On the host, the guests who have been given the village game.
+    given: BTreeSet<PeerId>,
+    /// The number of the next deed in the village game.
+    next: u64,
+    /// The host's game has come, for the app to open.
+    pub arrived: Option<String>,
+    /// What was done in it since, for the app to do.
+    pub deeds: VecDeque<Deed>,
+    /// On the host, what guests want done: by whom, in which seat.
+    pub wishes: VecDeque<(PeerId, u8, Wish)>,
+    /// The host's game is not shared any more.
+    pub closed: bool,
+    /// Why the host did not do what this player wanted.
+    pub refused: Option<String>,
     /// Bytes to send, drained by the app into the mesh.
     pub outbox: Vec<(PeerId, Vec<u8>)>,
     /// Things worth telling the player.
@@ -214,6 +255,14 @@ impl Client {
             sync: Sync::Unknown,
             seats: BTreeMap::new(),
             log: Vec::new(),
+            pieces: BTreeMap::new(),
+            given: BTreeSet::new(),
+            next: 0,
+            arrived: None,
+            deeds: VecDeque::new(),
+            wishes: VecDeque::new(),
+            closed: false,
+            refused: None,
             outbox: Vec::new(),
             notes: Vec::new(),
         }
@@ -238,9 +287,62 @@ impl Client {
 
     fn send(&mut self, to: PeerId, msg: &Msg) {
         match serde_json::to_vec(msg) {
-            Ok(bytes) => self.outbox.push((to, bytes)),
+            Ok(bytes) if bytes.len() <= PIECE => self.outbox.push((to, bytes)),
+            Ok(bytes) => {
+                let pieces = bytes.chunks(PIECE);
+                let last = pieces.len() - 1;
+                for (n, piece) in pieces.enumerate() {
+                    let kind = if n == last { LAST } else { MORE };
+                    self.outbox.push((to, [&[kind], piece].concat()));
+                }
+            }
             Err(e) => self.notes.push(format!("could not encode a message: {e}")),
         }
+    }
+
+    /// Whether some guest has yet to be given the village game.
+    pub fn wants_game(&self) -> bool {
+        self.role == Role::Host && self.seats.keys().any(|p| !self.given.contains(p))
+    }
+
+    /// Host only: the village game as it is now, for those who do not have it, and how its clock
+    /// goes.
+    pub fn give_game(&mut self, save: &str, clock: &Deed) {
+        let new: Vec<PeerId> = self.seats.keys().filter(|p| !self.given.contains(p)).copied().collect();
+        for peer in new {
+            self.send(peer, &Msg::Game { save: save.into(), next: self.next });
+            self.given.insert(peer);
+        }
+        self.tell_all(clock.clone());
+    }
+
+    /// Host only: something was done in the village game.
+    pub fn tell_all(&mut self, deed: Deed) {
+        let msg = Msg::Done { seq: self.next, deed };
+        self.next += 1;
+        for peer in self.given.clone() {
+            self.send(peer, &msg);
+        }
+    }
+
+    /// Host only: another village game begins, or none is played any more.
+    pub fn close_game(&mut self) {
+        for peer in std::mem::take(&mut self.given) {
+            self.send(peer, &Msg::Closed);
+        }
+        self.wishes.clear();
+    }
+
+    /// Guest only: asks the host for something.
+    pub fn want(&mut self, wish: Wish) {
+        if let Role::Guest { host } = self.role {
+            self.send(host, &Msg::Want { wish });
+        }
+    }
+
+    /// Host only: tells a guest why what they wanted was not done.
+    pub fn refuse(&mut self, peer: PeerId, reason: String) {
+        self.send(peer, &Msg::Refused { reason });
     }
 
     /// The mesh accepted us into the room. `peers` were there first.
@@ -360,6 +462,7 @@ impl Client {
             peer,
             &Msg::Welcome {
                 version: VERSION,
+                build: BUILD.into(),
                 world: spec,
                 checksum,
                 seat,
@@ -374,6 +477,8 @@ impl Client {
     }
 
     pub fn peer_down(&mut self, peer: PeerId) {
+        self.pieces.remove(&peer);
+        self.given.remove(&peer);
         if let Some(seat) = self.seats.remove(&peer) {
             self.notes
                 .push(format!("{} left (their region stays)", seat_label(seat)));
@@ -420,6 +525,23 @@ impl Client {
 
     /// Bytes from a peer.
     pub fn receive(&mut self, from: PeerId, bytes: &[u8], ctx: &mut Ctx<'_>) {
+        let whole;
+        let bytes = match bytes {
+            [kind @ (MORE | LAST), piece @ ..] => {
+                let so_far = self.pieces.entry(from).or_default();
+                so_far.extend_from_slice(piece);
+                if so_far.len() > MOST_BYTES {
+                    self.pieces.remove(&from);
+                    return self.notes.push("a message was too long".into());
+                }
+                if *kind == MORE {
+                    return;
+                }
+                whole = self.pieces.remove(&from).unwrap_or_default();
+                &whole
+            }
+            _ => bytes,
+        };
         let msg: Msg = match serde_json::from_slice(bytes) {
             Ok(m) => m,
             Err(e) => {
@@ -430,11 +552,16 @@ impl Client {
         match msg {
             Msg::Welcome {
                 version,
+                build,
                 world: spec,
                 checksum,
                 seat,
                 ..
             } => {
+                if build != BUILD {
+                    self.notes.push("The host plays another version of the game. Reload the page, both of you".into());
+                    return;
+                }
                 self.welcome(from, version, spec, checksum, seat, ctx);
             }
             Msg::Propose { action } => {
@@ -459,7 +586,31 @@ impl Client {
                 }
             }
             Msg::Commit { commit } => self.on_commit(from, commit, ctx),
-            Msg::Refused { reason } => self.notes.push(format!("Host refused: {reason}")),
+            Msg::Refused { reason } => {
+                log::info!("net: the host refused: {reason}");
+                self.refused = Some(reason);
+            }
+            Msg::Want { wish } => {
+                if let (Role::Host, Some(&seat)) = (self.role, self.seats.get(&from)) {
+                    self.wishes.push_back((from, seat, wish));
+                }
+            }
+            Msg::Game { save, next } if self.role == (Role::Guest { host: from }) => {
+                self.deeds.clear();
+                (self.arrived, self.next, self.closed) = (Some(save), next, false);
+            }
+            Msg::Done { seq, deed } if self.role == (Role::Guest { host: from }) => {
+                if seq != self.next {
+                    self.notes.push(format!("Missed what was done: expected {}, got {seq}", self.next));
+                    self.sync = Sync::Diverged { seq };
+                }
+                self.next = seq + 1;
+                self.deeds.push_back(deed);
+            }
+            Msg::Closed if self.role == (Role::Guest { host: from }) => {
+                self.closed = true;
+            }
+            Msg::Game { .. } | Msg::Done { .. } | Msg::Closed => {}
         }
     }
 
@@ -564,6 +715,9 @@ impl Client {
     pub fn go_offline(&mut self) {
         self.role = Role::Offline;
         self.seats.clear();
+        self.given.clear();
+        self.pieces.clear();
+        self.wishes.clear();
         self.sync = Sync::Unknown;
     }
 }

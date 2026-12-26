@@ -4,6 +4,7 @@ use super::super::hall::{Aim, Duty};
 use super::super::lanes::tests::dock;
 use super::super::laws::Law;
 use super::super::region::tests::regions;
+use super::super::scouts::Known;
 use super::super::transport::tests::towns;
 use super::super::voyage::embarking_goods;
 use super::super::works::Work;
@@ -38,6 +39,7 @@ fn two() -> County {
     c.towns[0].add_people(FIRST_PEOPLE * 3);
     let first = Town::settled(9, plots(), rich());
     c.add_neighbour(first, 900);
+    c.hide_land(Known::nothing(40, 40, 100));
     c
 }
 
@@ -54,7 +56,7 @@ fn anything(r: &mut Rng, c: &County) -> Order {
     let good = pick(r, &Good::ALL);
     let amount = pick(r, &[0, 1, 30, 500, u32::MAX]);
     let on = r.below(2) == 0;
-    match r.below(33) {
+    match r.below(36) {
         0..=5 => Order::Town {
             town,
             command: any_command(r, c, town),
@@ -114,7 +116,30 @@ fn anything(r: &mut Rng, c: &County) -> Order {
             land: land(),
         },
         18 => Order::TurnBack { from: town },
+        19 => Order::SendScouts {
+            from: town,
+            at: (500, 500),
+        },
+        20 => Order::LeadScouts {
+            id: r.below(3),
+            on: c.towns[0].tick + u64::from(r.below(8) == 0),
+            way: (0..r.below(4)).map(|_| any_leg(r)).collect(),
+            homeward: on,
+        },
+        21 => Order::See {
+            at: any_leg(r).to,
+            radius_m: pick(r, &[0, 300, u32::MAX]),
+        },
         _ => any_rule(r, c, town, to),
+    }
+}
+
+fn any_leg(r: &mut Rng) -> Leg {
+    let far = [0, 700, 3_900, 9_000, i32::MIN];
+    let effort = pick(r, &[0, 900, u32::MAX]);
+    Leg {
+        to: (pick(r, &far[..4]), pick(r, &far)),
+        effort,
     }
 }
 

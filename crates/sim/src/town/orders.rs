@@ -17,6 +17,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::band::Leg;
 use super::charter::{Dues, Stores};
 use super::council::{Answer, CouncilError, Matter};
 use super::county::{County, FoundError, News, SendError};
@@ -30,6 +31,7 @@ use super::palace::PalaceError;
 use super::region::{Calling, RegionError, Rule};
 use super::roads::ImproveError;
 use super::routes::RouteError;
+use super::scouts::ScoutError;
 use super::settlers::Party;
 use super::works::{Project, Share, WorksError};
 use super::{Command, CommandError, Good, Plot, PlotId, Resources, Town};
@@ -41,6 +43,9 @@ pub const MOST_WATERS: usize = 1_000;
 pub const MOST_POSTS: u32 = 10_000;
 /// Longer than any road or lane.
 pub const FURTHEST_M: u32 = 1_000_000;
+
+/// A way that scouts are sent has no more legs.
+pub const MOST_LEGS: usize = 10_000;
 
 /// How the land of a new village lies.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,6 +218,27 @@ pub enum Order {
         to: usize,
     },
 
+    // Unseen land.
+    /// Scouts go out of a village, and wait `at` a place there ([`County::send_scouts`]).
+    SendScouts {
+        from: usize,
+        at: (i32, i32),
+    },
+    /// As [`County::order_scouts`]. The way starts where they were in the morning of the day `on`,
+    /// so it is of no use on another.
+    LeadScouts {
+        id: u32,
+        on: u64,
+        way: Vec<Leg>,
+        homeward: bool,
+    },
+    /// The land round a place has been seen ([`County::see`]). How far one sees from there depends
+    /// on how the land lies, so somebody has to say.
+    See {
+        at: (i32, i32),
+        radius_m: u32,
+    },
+
     /// How many days a turn has ([`County::set_turn_days`]).
     SetTurnDays(u32),
 }
@@ -242,6 +268,7 @@ pub enum Refusal {
     Law(LawError),
     Works(WorksError),
     Region(RegionError),
+    Scout(ScoutError),
 }
 
 macro_rules! refusals {
@@ -268,6 +295,7 @@ refusals!(
     LawError => Law,
     WorksError => Works,
     RegionError => Region,
+    ScoutError => Scout,
 );
 
 /// For what only says whether it was done.
@@ -442,7 +470,42 @@ impl County {
                 self.turn_back(at);
             }
             Order::SetTurnDays(days) => self.set_turn_days(days),
+            Order::SendScouts { .. } | Order::LeadScouts { .. } | Order::See { .. } => {
+                self.scout(order)?;
+            }
             _ => self.rule(order)?,
+        }
+        Ok(())
+    }
+
+    /// What is about unseen land.
+    fn scout(&mut self, order: &Order) -> Result<(), Refusal> {
+        let near = |(x, y): (i32, i32)| x.unsigned_abs().max(y.unsigned_abs()) <= FURTHEST_M;
+        match order {
+            Order::SendScouts { from, at } => {
+                near(*at).then_some(()).ok_or(Refusal::BadLand)?;
+                self.send_scouts(*from, *at)?;
+            }
+            Order::LeadScouts {
+                id,
+                on,
+                way,
+                homeward,
+            } => {
+                if way.len() > MOST_LEGS || !way.iter().all(|l| near(l.to)) {
+                    return Err(Refusal::BadLand);
+                }
+                let today = self.towns.first().map(|t| t.tick);
+                done(today == Some(*on) && self.scouts().iter().any(|s| s.id == *id))?;
+                self.order_scouts(*id, way.iter().copied(), *homeward);
+            }
+            Order::See { at, radius_m } => {
+                if !near(*at) || *radius_m > FURTHEST_M {
+                    return Err(Refusal::BadLand);
+                }
+                done(self.see(*at, *radius_m) > 0)?;
+            }
+            _ => return Err(Refusal::NothingToDo),
         }
         Ok(())
     }
@@ -508,6 +571,9 @@ impl County {
             | Order::Embark { .. }
             | Order::Land { .. }
             | Order::TurnBack { .. }
+            | Order::SendScouts { .. }
+            | Order::LeadScouts { .. }
+            | Order::See { .. }
             | Order::SetTurnDays(_) => {
                 debug_assert!(false, "seen to by `carry_out`");
                 return Err(Refusal::NothingToDo);

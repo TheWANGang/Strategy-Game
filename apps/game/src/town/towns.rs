@@ -69,7 +69,7 @@ impl TownPlay {
     /// Answer with `scout_in`. Whatever the player looks for themselves comes first, as the
     /// renderer keeps the places of one search only.
     pub fn scout_wants_parcels(&mut self) -> Option<usize> {
-        if self.tool == Some(Tool::Found) {
+        if self.tool == Some(Tool::Found) || self.is_guest() {
             self.scout = None;
             return None;
         }

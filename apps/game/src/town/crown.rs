@@ -5,7 +5,6 @@
 use eframe::egui::{Button, Color32, Ui, vec2};
 use sim::town::council::{Answer, Brought, HELD_DAYS, Heard as News, Matter};
 use sim::town::crown::{Border, TOLL};
-use sim::town::loyalty::Change;
 use sim::town::region::HOME_DUES;
 use sim::town::wishes::Wish;
 use sim::{Colour, GameState, ParcelId, Parcels, PlayerId, RegionId};
@@ -203,14 +202,11 @@ impl TownPlay {
     }
 
     fn decide(&mut self, m: Matter, a: Answer) {
-        let said = format!("The council: {}. You chose: {}", self.matter_says(m).0, super::hall::lower_first(&self.answer_says(m, a).0));
-        if self.bid(Order::Answer { matter: m, answer: a }).is_err() {
-            return;
-        }
-        self.tell(self.today(), said, Tone::Good);
-        if let (Matter::Leave(town), Answer::Yes) = (m, a) {
-            self.heard(town, Change::Left);
-        }
+        _ = self.bid(Order::Answer { matter: m, answer: a });
+    }
+
+    pub(super) fn decided(&self, m: Matter, a: Answer) -> String {
+        format!("The council: {}. You chose: {}", self.matter_says(m).0, super::hall::lower_first(&self.answer_says(m, a).0))
     }
 
     /// News of the council, from a day that has passed.
@@ -368,9 +364,7 @@ impl TownPlay {
     pub(super) fn wear_crown(&mut self) {
         let Some(capital) = self.capital() else { return };
         let (name, colours) = (self.crown_name(), self.crown_colours());
-        if self.bid(Order::RaiseCrown { name, colours: colours as u8, capital }).is_ok() {
-            self.note_rank();
-        }
+        _ = self.bid(Order::RaiseCrown { name, colours: colours as u8, capital });
     }
 
     /// On the page of the halls of all towns.

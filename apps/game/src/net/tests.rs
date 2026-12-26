@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::client::{Client, Ctx, Role, Sync, WorldSpec, world_checksum};
 use super::driver::{self, NetEvent, NetHandle};
+use crate::town::shared::{Deed, Wish};
 use crate::world::{self, World};
 use sim::GameState;
 
@@ -179,6 +180,21 @@ fn two_clients_share_a_world_and_stay_in_sync() {
         };
         assert!(a.client.act(action, &mut ctx).is_err());
     }
+
+    // The village game goes over in several pieces, then what is done in it; wishes come back.
+    let save = "a long game ".repeat(20_000);
+    assert!(a.client.wants_game());
+    a.client.give_game(&save, &Deed::Day { hash: 7 });
+    b.client.want(Wish::Pause);
+    pump_until(&mut a, &mut b, "the village game shared", |a, b| {
+        !a.client.wishes.is_empty() && !b.client.deeds.is_empty()
+    });
+    assert_eq!(b.client.arrived.as_ref(), Some(&save));
+    assert!(matches!(b.client.deeds[0], Deed::Day { hash: 7 }));
+    assert!(matches!(a.client.wishes[0], (_, 1, Wish::Pause)));
+    assert!(!a.client.wants_game());
+    a.client.close_game();
+    pump_until(&mut a, &mut b, "the game closed", |_, b| b.client.closed);
     a.net.leave();
     b.net.leave();
 }

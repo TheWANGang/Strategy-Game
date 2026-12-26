@@ -45,6 +45,7 @@ pub mod save;
 pub mod scouts;
 mod seasons;
 mod shares;
+pub mod shared;
 mod towns;
 mod turns;
 mod views;
@@ -424,6 +425,8 @@ pub struct TownPlay {
     court: crown::Court,
     /// What the player's towns are together, as last told.
     rank: Rank,
+    /// Who else plays in this game, if anybody.
+    shared: Option<shared::Shared>,
     /// Whether the game is being saved, and the one before it in a line (saves.rs).
     pub kept: Kept,
     pub before: Option<String>,
@@ -493,6 +496,7 @@ impl TownPlay {
             kept: Kept::Yes,
             before: None,
             before_opens: false,
+            shared: None,
             leaving: false,
         }
     }
@@ -627,27 +631,50 @@ impl TownPlay {
         let metres = length_m(&road);
         let seed = seed.wrapping_add(number as u64);
         let land = self.lay(seed, &v, has, trees);
-        if let Some((from, past)) = self.left.take() {
-            if self.bid(Order::Settle { from, past, road_m: metres, land }).is_ok() {
-                self.add_village(v, Some((past.unwrap_or(from), road)));
-                self.set_climate(climate);
-                let text = format!("Founded by settlers from {}. {} leads them", self.villages[from].name, self.keepers_name(number));
-                self.write(number, text, Tone::Good);
-                self.settle_in(number);
+        if let Some((by, from, past)) = self.founds_for_guest() {
+            let order = Order::Found { from, past, road_m: metres, land };
+            if self.carry_out(by, order.clone(), None).is_ok() {
+                self.move_in(&order, v, road, climate, false);
             }
             return false;
         }
-        let (from, past) = (self.here, self.search.past);
-        self.want(Order::Found { from, past, road_m: metres, land });
-        if self.county.towns.len() == number {
-            return false;
+        if let Some((from, past)) = self.left.take() {
+            let order = Order::Settle { from, past, road_m: metres, land };
+            return self.bid(order.clone()).is_ok() && self.move_in(&order, v, road, climate, false);
         }
-        self.add_village(v, Some((past.unwrap_or(from), road)));
+        let order = Order::Found { from: self.here, past: self.search.past, road_m: metres, land };
+        self.want(order.clone());
+        self.county.towns.len() > number && self.move_in(&order, v, road, climate, true)
+    }
+
+    /// The village that the order founded is here, at the end of `road`. The player goes there if it
+    /// is `theirs`, and then it returns true.
+    fn move_in(&mut self, order: &Order, v: PlayedVillage, road: Vec<DVec2>, climate: Climate, theirs: bool) -> bool {
+        let number = self.villages.len();
+        let from = match order {
+            Order::Found { from, past, .. } | Order::Settle { from, past, .. } => Some((past.unwrap_or(*from), road)),
+            _ => None,
+        };
+        self.add_village(v, from);
         self.set_climate(climate);
-        self.write(number, format!("Founded from {}", self.villages[from].name), Tone::Good);
+        let text = match order {
+            Order::Settle { from, .. } => format!("Founded by settlers from {}. {} leads them", self.villages[*from].name, self.keepers_name(number)),
+            Order::Land { from, .. } => {
+                let name = &self.villages[*from].name;
+                format!("Settlers from {name} have landed and founded {}. They are cut off until they have a dock: then their boat sails to {name} and back", self.villages[number].name)
+            }
+            Order::Found { from, .. } => format!("Founded from {}", self.villages[*from].name),
+            _ => String::new(),
+        };
+        self.write(number, text, Tone::Good);
         self.settle_in(number);
-        self.go_to(number);
-        true
+        if theirs {
+            self.go_to(number);
+        } else if self.tool == Some(Tool::Found) {
+            // The places the player is looking at were found before it was there.
+            self.put_tool_away();
+        }
+        theirs
     }
 
     /// The county has a village more: this is it, with the ways that boats could take from it. The
@@ -888,70 +915,20 @@ impl TownPlay {
 
     /// Lets `dt` seconds pass.
     pub fn advance(&mut self, dt: f32) {
-        let Some((days, pace)) = self.passing().filter(|_| !self.cards_wait()) else {
+        let guest = self.is_guest();
+        let Some((days, pace)) = self.passing().filter(|_| guest || !self.cards_wait()) else {
             self.scouts_go(dt);
             return;
         };
         self.people_s += f64::from(dt.min(0.25) * pace);
         self.owed += dt * days;
         for _ in 0..MOST_DAYS {
-            if self.owed < 1.0 {
+            // A guest's days pass when the host says so (`follow`).
+            if self.owed < 1.0 || guest {
                 break;
             }
             self.owed -= 1.0;
-            let news = self.county.step();
-            // What goes on at a neighbour's is its own affair.
-            for (village, e) in news.events {
-                if self.county.is_players(village) {
-                    self.note(village, e);
-                }
-            }
-            for d in news.deals {
-                if !self.county.is_players(d.village) {
-                    continue;
-                }
-                let did = if d.bought { "A merchant bought" } else { "A merchant sold us" };
-                let text = format!("{did} {} for {}", list(&d.goods), coins(d.coins));
-                self.write(d.village, text, Tone::Trade);
-            }
-            for r in news.asked {
-                let text = format!("They ask for {} {}, and pay {} for each", r.amount, good_name(r.good).to_lowercase(), coins(r.pays));
-                self.write(r.village, text, Tone::Trade);
-            }
-            for d in news.done {
-                let day = self.county.towns[0].tick;
-                self.tell(day, format!("It is done, as you decreed: {}", hall::lower_first(&decrees::decree_name(d))), Tone::Good);
-            }
-            for (kind, [a, b]) in news.roads {
-                let name = |k: usize| self.villages[k].name.trim_end_matches(NEIGHBOUR);
-                let text = if kind == RoadKind::Lane { format!("A new boat sails between {} and {}", name(a), name(b)) } else { format!("The road from {} to {} is a cart road now. Goods go {CARTS_GO_FURTHER} times as fast", name(a), name(b)) };
-                self.write(if self.county.is_players(a) { a } else { b }, text, Tone::Good);
-            }
-            for d in news.delivered.into_iter().filter(|d| !d.for_works) {
-                if !self.county.is_players(d.to) {
-                    let text = format!("{} got {} {}, and paid {}", self.villages[d.to].name, d.amount, good_name(d.good).to_lowercase(), coins(d.pays));
-                    self.write(d.from, text, Tone::Good);
-                    continue;
-                }
-                let what = format!("{} {} came from {}", d.amount, good_name(d.good).to_lowercase(), self.villages[d.from].name);
-                self.write(d.to, what, Tone::Good);
-            }
-            for (village, change) in news.changed {
-                self.heard(village, change);
-            }
-            for heard in news.heard {
-                self.council_heard(heard);
-            }
-            for stir in news.stirs {
-                self.region_heard(stir);
-            }
-            for wrought in news.works {
-                self.works_heard(wrought);
-            }
-            self.scouts_heard(news.scouts);
-            self.note_rank();
-            self.judge_ambitions();
-            if self.turn_is_over() || self.evening() || self.cards_wait() {
+            if self.live_a_day(None) {
                 self.owed = 0.0;
                 break;
             }
@@ -959,6 +936,68 @@ impl TownPlay {
         // What could not be caught up with is let go.
         self.owed = self.owed.min(1.0);
         self.scouts_go(dt);
+    }
+
+    /// A day passes, and the player is told of it. For a guest there is the `hash` of the host's
+    /// state after it. True if nothing should follow it for now.
+    fn live_a_day(&mut self, hash: Option<u64>) -> bool {
+        let news = self.county.step();
+        match hash {
+            Some(hash) => self.compare(hash),
+            None => self.day_done(),
+        }
+        // What goes on at a neighbour's is its own affair.
+        for (village, e) in news.events {
+            if self.county.is_players(village) {
+                self.note(village, e);
+            }
+        }
+        for d in news.deals {
+            if !self.county.is_players(d.village) {
+                continue;
+            }
+            let did = if d.bought { "A merchant bought" } else { "A merchant sold us" };
+            let text = format!("{did} {} for {}", list(&d.goods), coins(d.coins));
+            self.write(d.village, text, Tone::Trade);
+        }
+        for r in news.asked {
+            let text = format!("They ask for {} {}, and pay {} for each", r.amount, good_name(r.good).to_lowercase(), coins(r.pays));
+            self.write(r.village, text, Tone::Trade);
+        }
+        for d in news.done {
+            let day = self.county.towns[0].tick;
+            self.tell(day, format!("It is done, as you decreed: {}", hall::lower_first(&decrees::decree_name(d))), Tone::Good);
+        }
+        for (kind, [a, b]) in news.roads {
+            let name = |k: usize| self.villages[k].name.trim_end_matches(NEIGHBOUR);
+            let text = if kind == RoadKind::Lane { format!("A new boat sails between {} and {}", name(a), name(b)) } else { format!("The road from {} to {} is a cart road now. Goods go {CARTS_GO_FURTHER} times as fast", name(a), name(b)) };
+            self.write(if self.county.is_players(a) { a } else { b }, text, Tone::Good);
+        }
+        for d in news.delivered.into_iter().filter(|d| !d.for_works) {
+            if !self.county.is_players(d.to) {
+                let text = format!("{} got {} {}, and paid {}", self.villages[d.to].name, d.amount, good_name(d.good).to_lowercase(), coins(d.pays));
+                self.write(d.from, text, Tone::Good);
+                continue;
+            }
+            let what = format!("{} {} came from {}", d.amount, good_name(d.good).to_lowercase(), self.villages[d.from].name);
+            self.write(d.to, what, Tone::Good);
+        }
+        for (village, change) in news.changed {
+            self.heard(village, change);
+        }
+        for heard in news.heard {
+            self.council_heard(heard);
+        }
+        for stir in news.stirs {
+            self.region_heard(stir);
+        }
+        for wrought in news.works {
+            self.works_heard(wrought);
+        }
+        self.scouts_heard(news.scouts);
+        self.note_rank();
+        self.judge_ambitions();
+        self.turn_is_over() || self.evening() || self.cards_wait()
     }
 
     /// The parcels that should look different from last time, for `CdlodRenderer::set_parcel`:
@@ -2001,7 +2040,7 @@ pub(crate) mod tests {
     }
 
     /// Two villages: the second founded from the first, 1500 m from it.
-    fn play_two() -> TownPlay {
+    pub(super) fn play_two() -> TownPlay {
         let mut p = play();
         p.county.towns[0] = Town::with(1, plots_of(&villages().0, |_| 1.0), 16, Stock::new(640, 480, 160));
         let road = vec![DVec2::ZERO, DVec2::new(1_000.0, 0.0), DVec2::new(1_000.0, 500.0)];

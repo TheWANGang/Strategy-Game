@@ -11,12 +11,19 @@ use crate::cdlod::Passage;
 
 /// Where some settlers are bound for, in the order of `County::voyages`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub(super) struct Bound {
+pub struct Bound {
     /// Where the hearth of their village will be.
     hearth: [f64; 2],
     /// Where they land, and which way a dock there would go.
     at: [f64; 2],
     yaw: f64,
+}
+
+#[cfg(test)]
+impl Bound {
+    pub(super) const fn at(at: DVec2) -> Self {
+        Self { hearth: [at.x, at.y], at: [at.x, at.y], yaw: 0.0 }
+    }
 }
 
 /// How long it takes and how far it is, for the label of a place.
@@ -70,13 +77,11 @@ impl TownPlay {
     /// Sends settlers off to the village tried.
     pub(super) fn embark(&mut self, seed: u64, hearth: DVec2, p: Passage) {
         let from = self.here;
-        if let Err(why) = self.bid(Order::Embark { from, seed, metres: p.metres as u32 }) {
+        let bound = Bound { hearth: hearth.to_array(), at: p.at.to_array(), yaw: p.yaw };
+        if let Err(why) = self.bid_bound(Order::Embark { from, seed, metres: p.metres as u32 }, Some(bound)) {
             self.refusal = Some(self.refused(why));
             return;
         }
-        self.bound.push(Bound { hearth: hearth.to_array(), at: p.at.to_array(), yaw: p.yaw });
-        let sea = many(days_at_sea(p.metres as u32), "day", "days");
-        self.write(from, format!("{FIRST_PEOPLE} settlers build a boat, for a shore {:.1} km away. They sail in {BOAT_DAYS} days and are at sea for {sea}", p.metres / 1000.0), Tone::Good);
         self.put_tool_away();
         // To see them off.
         let dock = self.town().harbour().and_then(|d| self.plots().iter().find(|p| p.id() == d)).map(|p| p.site.middle);
@@ -90,6 +95,9 @@ impl TownPlay {
 
     /// Where a village is to be laid out now, as settlers have come ashore. Answer with `landed`.
     pub fn comes_ashore(&self) -> Option<DVec2> {
+        if self.is_guest() {
+            return None;
+        }
         self.bound.get(self.county.lands()?).map(|b| DVec2::from_array(b.hearth))
     }
 
@@ -97,24 +105,19 @@ impl TownPlay {
     pub fn landed(&mut self, seed: u64, v: Option<PlayedVillage>, has: Resources, climate: Climate, trees: impl Fn(DVec2) -> f64) {
         let Some(voyage) = self.county.lands().filter(|k| *k < self.bound.len()) else { return };
         let from = self.county.voyages()[voyage].from;
-        self.bound.remove(voyage);
         let Some(v) = v else {
             _ = self.bid(Order::TurnBack { from });
-            self.write(from, "The settlers found no land to live on, and have come home".into(), Tone::Poor);
             return;
         };
         let number = self.villages.len();
         let seed = seed.wrapping_add(number as u64);
         let land = self.lay(seed, &v, has, trees);
-        if self.bid(Order::Land { from, land }).is_err() {
+        let order = Order::Land { from, land };
+        if self.bid(order.clone()).is_err() {
+            _ = self.bid(Order::TurnBack { from });
             return;
         }
-        self.add_village(v, None);
-        self.set_climate(climate);
-        self.settle_in(number);
-        let name = &self.villages[from].name;
-        let text = format!("Settlers from {name} have landed and founded {}. They are cut off until they have a dock: then their boat sails to {name} and back", self.villages[number].name);
-        self.write(number, text, Tone::Good);
+        self.move_in(&order, v, Vec::new(), climate, false);
     }
 
     /// The boats of settlers: at the dock on the day they load, and then at sea.

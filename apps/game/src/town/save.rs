@@ -61,13 +61,29 @@ struct Game {
     bound: Vec<voyages::Bound>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Place {
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Place {
     name: String,
     hearth: [f64; 2],
     /// The village it was founded from, and the road there. None for the first, and for one across
     /// the water.
     from: Option<(usize, RoadPlan)>,
+}
+
+impl Place {
+    /// `road` tells how the road to a settlement was laid.
+    pub(super) fn of(v: &Village, road: impl Fn(usize) -> Option<RoadPlan>) -> Self {
+        Self {
+            name: v.name.clone(),
+            hearth: v.hearth.to_array(),
+            from: v.from.as_ref().map(|(from, points)| (*from, road(v.settlement).unwrap_or_else(|| RoadPlan::along(points)))),
+        }
+    }
+
+    /// Its hearth, and the number of the village its road comes from with that road.
+    pub(super) fn lies(&self) -> (DVec2, Option<(usize, &RoadPlan)>) {
+        (DVec2::from_array(self.hearth), self.from.as_ref().map(|(from, road)| (*from, road)))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -150,6 +166,18 @@ impl Save {
         self.game.iter().flat_map(|g| &g.villages).map(lies).collect()
     }
 
+    pub(super) fn county(&self) -> Option<&County> {
+        self.game.as_ref().map(|g| &g.county)
+    }
+
+    /// The same for somebody who is not to see the player's cards.
+    pub fn without_cards(mut self) -> Self {
+        if let Some(g) = &mut self.game {
+            g.table = None;
+        }
+        self
+    }
+
     pub fn day(&self) -> u64 {
         match (&self.game, &self.band) {
             (Some(g), _) => g.county.towns[0].tick,
@@ -182,15 +210,10 @@ impl Save {
 impl TownPlay {
     /// `road` tells how the road to a settlement was laid.
     pub fn save(&self, world: WorldSpec, wild: bool, road: impl Fn(usize) -> Option<RoadPlan>) -> Save {
-        let place = |v: &Village| Place {
-            name: v.name.clone(),
-            hearth: v.hearth.to_array(),
-            from: v.from.as_ref().map(|(from, points)| (*from, road(v.settlement).unwrap_or_else(|| RoadPlan::along(points)))),
-        };
         let cards = |t: &ambitions::Table| Cards { game: t.game.clone(), realms: t.realms.clone(), picked: t.picked.clone(), goes_on: t.goes_on };
         let game = Game {
             county: self.county.clone(),
-            villages: self.villages.iter().map(place).collect(),
+            villages: self.villages.iter().map(|v| Place::of(v, &road)).collect(),
             here: self.here,
             send_to: self.send_to,
             people_s: self.people_s,

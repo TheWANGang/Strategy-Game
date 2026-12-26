@@ -10,6 +10,7 @@ use sim::town::season::Season;
 
 use super::desk::{capital, is_phone, under_clock};
 use super::ledger::{Note, card, heading, in_a_row, many, need_icon};
+use super::shared::Wish;
 use super::*;
 use crate::style::Icon;
 
@@ -91,8 +92,8 @@ pub(super) struct Turns {
     pub(super) open: bool,
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub(super) struct Playing {
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Playing {
     from: u64,
     to: u64,
     /// How things stood when it began.
@@ -102,8 +103,8 @@ pub(super) struct Playing {
 }
 
 /// The player's towns and treasury at one time.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub(super) struct Standing {
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Standing {
     /// By number: how many live there, and how happy they are in percent.
     towns: Vec<(usize, u32, u16)>,
     treasury: u32,
@@ -146,6 +147,9 @@ pub(super) fn span(from: u64, to: u64) -> String {
 
 impl TownPlay {
     pub(super) fn set_tempo(&mut self, tempo: Tempo) {
+        if self.is_guest() {
+            return self.wish(Wish::Tempo(tempo.name().into()));
+        }
         _ = self.bid(Order::SetTurnDays(tempo.speed().map_or(SEASON_DAYS, |s| s.days) as u32));
         if tempo == self.turns.tempo {
             return;
@@ -180,7 +184,9 @@ impl TownPlay {
 
     /// Pauses, or goes on. Before a turn it starts it.
     pub(super) fn pause_or_go_on(&mut self) {
-        if self.is_running() {
+        if self.is_running() && self.is_guest() {
+            self.wish(Wish::Pause);
+        } else if self.is_running() {
             self.paused = true;
         } else {
             self.go_on(self.speed);
@@ -189,12 +195,19 @@ impl TownPlay {
 
     /// Lets the days go by at one of the `speeds`.
     pub(super) fn go_on(&mut self, speed: usize) {
+        if self.is_guest() {
+            return self.wish(Wish::GoOn { speed });
+        }
         (self.speed, self.paused) = (speed, false);
         self.start_turn();
     }
 
     /// The one button of a turn: starts the next, or ends the one under way.
     pub(super) fn next(&mut self) {
+        if self.is_guest() {
+            self.turns.open = false;
+            return self.wish(Wish::Next);
+        }
         match &mut self.turns.playing {
             Some(turn) => turn.ended = true,
             None => self.go_on(self.speed),
@@ -214,7 +227,6 @@ impl TownPlay {
     /// In the evening of each day. True if that was the last of the turn, or of the game.
     pub(super) fn turn_is_over(&mut self) -> bool {
         let over = self.turns.playing.as_ref().is_some_and(|t| self.today() >= t.to) || self.ambitions_wait();
-        // With other players, this is the place to wait until all of them have come so far.
         if over {
             self.end_playing();
         }

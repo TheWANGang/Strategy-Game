@@ -125,12 +125,14 @@ impl TownPlay {
     }
 
     fn welcome_back(&mut self, town: usize) {
-        if self.bid(Order::Welcome { town }).is_ok() {
-            let v = &mut self.villages[town];
-            v.name = v.name.trim_end_matches(NEIGHBOUR).into();
-            self.write(town, "They are yours again".into(), Tone::Good);
-            self.note_rank();
-        }
+        _ = self.bid(Order::Welcome { town });
+    }
+
+    pub(super) fn welcomed(&mut self, town: usize) {
+        let v = &mut self.villages[town];
+        v.name = v.name.trim_end_matches(NEIGHBOUR).into();
+        self.write(town, "They are yours again".into(), Tone::Good);
+        self.note_rank();
     }
 
     /// What should be known of what a town thinks, by its name if `named`.

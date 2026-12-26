@@ -204,7 +204,6 @@ impl TownPlay {
         };
         pen.space(ui, 4.0);
         if big_button(ui, pen, work_icon(work), &format!("Begin {}", hall::lower_first(&self.project_name(p))), &under, can.is_ok()) && self.bid(Order::BeginWork(p)).is_ok() {
-            self.tell(self.today(), format!("{} is begun", self.project_name(p)), Tone::Good);
             self.court.plans = Plans::default();
         }
     }
