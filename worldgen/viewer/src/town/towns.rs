@@ -3,6 +3,7 @@
 //! looked for here, a little each frame, with nothing shown of it until there is one.
 
 use eframe::egui::{Align2, Button, Response, Sense, Ui, vec2};
+use sim::town::YEAR_DAYS;
 use sim::town::hall::{Aim, Duty};
 use sim::town::settlers::{Party, REFUSED_DAYS};
 
@@ -420,17 +421,14 @@ pub(super) fn small_plaque(ui: &mut Ui, pen: Pen, icon: Icon, name: &str, on: bo
     response
 }
 
-/// How long some goods taken together last, as things are.
+/// How long some goods taken together last, as things are and with the seasons to come. What is
+/// still there in two years is enough.
 fn lasts<'a>(t: &Town, goods: &[Good], hint: &'a str) -> (String, Tone, &'a str) {
     let has: u32 = goods.iter().map(|g| t.stock().get(*g)).sum();
-    let net: i64 = goods.iter().map(|g| t.flow(*g)).map(|(made, used)| i64::from(made) - i64::from(used)).sum();
-    let (text, tone) = match net {
-        0.. if has == 0 => ("none".into(), Tone::Poor),
-        0.. => ("enough".into(), Tone::Plain),
-        _ => {
-            let days = (i64::from(has) / -net) as u32;
-            (many(days, "day", "days"), if days < 15 { Tone::Poor } else if days < 60 { Tone::Fair } else { Tone::Plain })
-        }
+    let (text, tone) = match t.lasts(goods, 2 * YEAR_DAYS as u32) {
+        None if has == 0 => ("none".into(), Tone::Poor),
+        None => ("enough".into(), Tone::Plain),
+        Some(days) => (many(days, "day", "days"), if days < 15 { Tone::Poor } else if days < 60 { Tone::Fair } else { Tone::Plain }),
     };
     (text, tone, hint)
 }

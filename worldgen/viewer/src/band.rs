@@ -730,7 +730,9 @@ mod tests {
 
     /// Bare level land, with rivers through these places.
     fn on_flat(river: &[(f64, f64, f64)]) -> BandPlay {
-        BandPlay::new(DVec2::new(1_030.0, 2_020.0), crate::walk::tests::land(|_| 0.0, river))
+        let mut p = BandPlay::new(DVec2::new(1_030.0, 2_020.0), crate::walk::tests::land(|_| 0.0, river));
+        p.set_tempo(Tempo::STANDARD);
+        p
     }
 
     #[test]

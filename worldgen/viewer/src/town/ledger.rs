@@ -64,6 +64,9 @@ impl Page {
     }
 }
 
+/// In every note on people who have had enough.
+pub(super) const LEAVES: &str = "leave in";
+
 /// Something the player should know now.
 pub(super) struct Note {
     pub(super) tone: Tone,
@@ -90,6 +93,14 @@ fn scale(ctx: &egui::Context, look: Look) -> f32 {
     (k * 20.0).floor() / 20.0
 }
 
+/// Whether somebody is at the mouse, the keys or the screen.
+fn touches(i: &egui::InputState) -> bool {
+    use egui::Event as E;
+    let by_hand = |e: &E| matches!(e, E::Key { .. } | E::Text(_) | E::PointerButton { .. } | E::MouseWheel { .. } | E::Touch { .. } | E::Zoom(_));
+    // Some mice say where they are also when they lie still.
+    i.pointer.delta() != egui::Vec2::ZERO || i.events.iter().any(by_hand)
+}
+
 impl TownPlay {
     /// How much of the right of the window is covered now.
     pub fn covers(&self, ctx: &egui::Context) -> f32 {
@@ -99,6 +110,8 @@ impl TownPlay {
     /// Everything of the demo that is not in the world.
     pub fn show(&mut self, ctx: &egui::Context, style: &Style, look: &mut Look) -> Asks {
         self.set_tempo(look.tempo);
+        let (dt, touched) = ctx.input(|i| (i.unstable_dt.min(1.0), touches(i)));
+        self.watch(dt, touched);
         style.put_on(ctx, *look, self.dress(ctx));
         if !is_phone(ctx) {
             return self.show_desk(ctx, style.pen(style::scale(ctx, *look)), look);
@@ -304,7 +317,7 @@ impl TownPlay {
                     .response
             });
             let mut row = pen.row(ui, 44.0);
-            row.left(0.0, "Time", Face::Text, 19.0, pen.p.ink).on_hover_text("How long a game takes: the more days in a turn, the fewer turns. It can be changed at any time");
+            row.left(0.0, "Time", Face::Text, 19.0, pen.p.ink).on_hover_text("In real time days go by on their own, slowly. By turns nothing moves until you start one. It can be changed at any time");
             row.put(70.0, vec2(end - 70.0, 30.0), |ui: &mut Ui| {
                 let choice = egui::ComboBox::from_id_salt("tempo").width(ui.available_width()).selected_text(pen.rich(look.tempo.says(), Face::Text, 18.0));
                 choice
@@ -581,6 +594,9 @@ impl TownPlay {
                 } else if is_hard(t) {
                     note(Tone::Poor, Icon::Shelter, format!("Life is too hard in {name}"), "Turn to it to see who goes short of what");
                 }
+                if let Some(n) = self.winter_note(k) {
+                    note(n.tone, n.icon, format!("{name}: {}", n.text), &n.hint);
+                }
                 if t.hall().is_some_and(|h| h.keeper().is_none() && !h.candidates().is_empty()) {
                     note(Tone::Good, Icon::Hall, format!("Nobody keeps the guild hall in {name}"), "Turn to it to choose somebody");
                 }
@@ -635,9 +651,12 @@ impl TownPlay {
             who.dedup();
             let who = if all { "All".to_string() } else { in_a_row(&who) };
             let what: Vec<String> = lacks.iter().map(|n| need_name(*n).to_lowercase()).collect();
-            let leave = leave.map_or(String::new(), |days| format!(" and leave in {}", many(days, "day", "days")));
+            let leave = leave.map_or(String::new(), |days| format!(" and {LEAVES} {}", many(days, "day", "days")));
             let text = format!("{who} go short of {}{leave}", in_a_row(&what));
             note(Tone::Poor, need_icon(lacks[0]), text, "People without work gather their own food and wood");
+        }
+        if let Some(n) = self.winter_note(self.here) {
+            note(n.tone, n.icon, n.text, &n.hint);
         }
         if let Some(days) = t.hunt_lasts() {
             let hint = "With fewer hunters the game grows back, fastest when half of it is left. Once it is gone it never does";

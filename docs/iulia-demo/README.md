@@ -37,14 +37,20 @@ To build the browser version yourself, see the
 ## How to play
 
 You can play for secret ambitions: press the cards by the clock, and keep two of four. The first to fulfil both ends the game, and
-a bell rings whenever anybody fulfils one. Seven of the twelve cannot be fulfilled yet,
-and say so, so the game does not ask you to. The old village, The lettered town, The long line, The full market and The quiet hand can.
+a bell rings whenever anybody fulfils one. Six of the twelve cannot be fulfilled yet,
+and say so, so the game does not ask you to. The full larder, The old village, The lettered town, The long line, The full market and The quiet hand can.
 
-The game is played in turns of a season. Nothing moves until you press **Next turn**; then the days go by at the
+The game is played in slow real time: a day takes 10 seconds, a season two minutes, and nothing asks you to hurry. You can pause
+whenever you like, and give orders meanwhile, or let time go 3 or 10 times as fast.
+
+- **Each season leaves a report** on what changed and what needs you. It waits by the clock until you click it or the date.
+- **When something new goes wrong,** or gets so bad that people will leave, time slows down to 1×.
+- **You can step away.** If you touch nothing for two minutes, the world goes on while all is well. As soon as something goes wrong it stops and
+  waits. When you are back, a report says what you missed. In a window or tab that is hidden the world stands still.
+
+Or play by turns, under Settings. Then nothing moves until you press **Next turn**; the days go by at the
 speed you choose while you go on giving orders, until they are over or you press **End turn**, which lets the rest go by in a
-moment. A short report says what changed and what needs you. Under Settings a turn can be anything from 4 days (Marathon) to a
-year (Fastest), or you can play in real time, with a day every
-10 seconds at 1×.
+moment. A turn can be anything from 4 days to a year, and ends with the same report.
 
 It starts with one village: 8 peasants, 2 houses and some supplies. Later you can found
 more in the parcels around it. A neighbour of 48 people lives next door from the start. It is not yours, but
@@ -52,9 +58,9 @@ its merchant is already in your village.
 
 | Control | Does |
 |---------|------|
-| Enter | Start the next turn, or end this one |
+| Enter | By turns: start the next turn, or end this one |
 | Space | Pause and go on |
-| 1 / 2 / 3 / 4 | Speed: 1×, 2×, 3×, 5× (in real time 1×, 3×, 10×) |
+| 1 / 2 / 3 | Speed: 1×, 3×, 10× (by turns 1×, 2×, 3×, 5×, with 4 too) |
 | A tab on the left | Open its window, or close it. Drag a window to move it |
 | B, or the arrow on the drawer | Fold the buildings away, or out |
 | V, or one of your towns' banners at the top | Go to the next town, or to that one |
@@ -84,6 +90,7 @@ on one page, once you have two.
   Tick "subsidy" to have a job always pay enough to fill its posts, which suits priests and teachers.
 - **Growing too much is no disaster:** farmers keep their jobs and get enough to live on. Food just gets cheap, so you
   earn less from it, and some goes bad.
+- **Get ready for winter.** Homes burn twice the wood then, and fields give half. Autumn gives the most grain and fruit: store it.
 - **Keep food cheap.** Prices rise when a good runs short and fall when it piles up. When food is dear, people have less
   left for what they want, and ask for more pay. More food, or food sent from another village, brings the price down.
 - **Watch the treasury.** If it runs dry, people are paid in part and start to quit: close posts, lower the salaries you
@@ -159,7 +166,8 @@ on one page, once you have two.
 | Part | State |
 |------|-------|
 | Peasant tier: all its buildings and their jobs, with a dock and an orchard | Done |
-| Needs, wants and the four stages of happiness | Done, except wine and mead, shenanigans, and warmth by season and temperature |
+| Needs, wants and the four stages of happiness | Done, except wine and mead, shenanigans, and warmth by temperature |
+| Seasons | Firewood, fields and orchards follow them. The world looks the same all year |
 | Basic education, priests and teachers teaching themselves, work speed from literacy | Done |
 | Population as groups | Done |
 | Farms, orchards and animal farms built automatically, with a toggle | Done |
@@ -241,7 +249,7 @@ In the demo so far, for peasants:
 
 - Each eats 1 food a day to live on and 1 more of another kind if there is any, 2 in all. Everybody
   is fed before anybody has a second kind.
-- Each home of 4 burns 1 wood a day, whatever the season and temperature.
+- Each home of 4 burns 1 wood a day, but for [the season](#seasons), whatever the temperature.
 - Each has 1 cider or beer a day, if there is any.
 - They do not ask for crafts, but enjoy 1 a day: that makes them up to 5% happier, and nobody is less happy without. They
   spend up to a tenth of the money they have left on them, so everybody buys when crafts are cheap and few when they are dear.
@@ -249,7 +257,7 @@ In the demo so far, for peasants:
 And for townsfolk:
 
 - Each eats 2 different foods a day and 1 more of the third kind, 3 in all. With one kind only, the need is half met.
-- Eight of them burn 1 wood a day. Whatever there is too little of, townsfolk get theirs first, then peasants.
+- Eight of them burn 1 wood a day, but for the season. Whatever there is too little of, townsfolk get theirs first, then peasants.
 - Each has 1 beer and 1 cider a day. With only one of the two, the want is half met. Everybody has a first drink before anybody has a second.
 - A church and an alehouse each give half of the community they want. Peasants are content with either.
 - Each takes 1 craft a day.
@@ -267,9 +275,29 @@ While there is a bed to spare somebody moves in every 6 days, every 3 where peop
 Nobody comes where people lack what they cannot live without. So a plain village grows slowly, and seeing to any one want makes it grow
 twice as fast.
 
+### Seasons
+
+A game begins in spring. A season has 12 days, and changes two things:
+
+| | Spring | Summer | Autumn | Winter |
+|---|---|---|---|---|
+| Wood a home burns a day | 1 | ½ | ½ | 2 |
+| What farms, orchards and gardens give | 1× | 1× | 1½× | ½× |
+
+- **A year comes to the same** as if there were no seasons. What changes is that there has to be enough in store by the end of
+  autumn. Hunting, fishing, animals, woodcutting and an orchard's wood are the same all year.
+- **Those without a job** gather what they need in winter too.
+- **Prices, keepers, merchants and routes** go by the weeks ahead, not by today. So firewood gets dearer before winter comes, and
+  keepers put more by.
+- **From autumn on** a note says if food or firewood will run out before the winter is over.
+- **Pay:** a fire costs more in winter. Automatic salaries see to that before it begins. One you set by hand may be too low then.
+
+The numbers are first guesses, in `season` in [`balance.rs`](../../crates/sim/src/town/balance.rs).
+
 ### How long a game takes
 
-A Standard game is meant to fit in an evening: about 75 turns at two minutes each. A player who opens sensibly, hands everything over
+A game is meant to fit in an evening: about 900 days, which take two and a half hours in real time at 1×. By turns of a season that is
+75 turns at two minutes each. A turn here is a season of 12 days. A player who opens sensibly, hands everything over
 and refuses nothing gets this far, on land with room for all of it:
 
 | Stage | Turn |
@@ -535,7 +563,7 @@ Borders work differently before and after:
 A toll counts 4% against the player in villages that have left, and a closed border 12%. Both kinds of border are drawn on the ground from far off, and there is a view
 of the map for them, as woods hide the lines.
 
-**The council** sits once a turn, and no more often than every 12 days. Governors and mayors bring what follows from how things are, up to two matters at a time, and the
+**The council** sits once a turn, or once a season in real time, and no more often than every 12 days. Governors and mayors bring what follows from how things are, up to two matters at a time, and the
 same not again for 120 days, though a governor asks again after 72. There are two turns, and no fewer than 24 days, to answer. What nobody answers counts 3% against the player in the towns concerned.
 
 | Matter | When | Answers |
@@ -823,7 +851,7 @@ one for each person, dressed for their job and mostly at it. They stand still wh
 
 ## For developers
 
-- **Balance:** the numbers of the rules are in [`balance.rs`](../../crates/sim/src/town/balance.rs), those of turns at the top of [`turns.rs`](../../worldgen/viewer/src/town/turns.rs).
+- **Balance:** the numbers of the rules are in [`balance.rs`](../../crates/sim/src/town/balance.rs), those of real time at the top of [`watch.rs`](../../worldgen/viewer/src/town/watch.rs), and those of turns at the top of [`turns.rs`](../../worldgen/viewer/src/town/turns.rs).
 - **Rules:** [`crates/sim/src/town`](../../crates/sim/src/town/mod.rs), pure and deterministic, one
   step a day. The balance numbers are the constants at the top of `mod.rs` and the tables in
   `components.rs`. Wood costs, distances and days are first guesses.

@@ -13,7 +13,7 @@
 //! the presentation.
 //!
 //! Kept simple on purpose, to find out what is fun first: the village shares one stock,
-//! nothing is carried about inside it, woods never run out, and there are no seasons. All the numbers are first guesses.
+//! nothing is carried about inside it, and woods never run out. All the numbers are first guesses.
 
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +41,7 @@ pub mod roads;
 pub mod routes;
 mod saved;
 pub mod scouts;
+pub mod season;
 pub mod settled;
 pub mod settlers;
 pub mod systems;
@@ -779,7 +780,8 @@ impl Town {
         self.draws_of(class).div_ceil(class.share_a_home())
     }
 
-    /// The homes that burn the village's wood. Each burns one a day.
+    /// The homes that burn the village's wood. Each burns one a day, but for the season
+    /// ([`season::Season::fires`]).
     #[must_use]
     pub fn hearths(&self) -> u32 {
         Class::ALL.into_iter().map(|c| self.hearths_of(c)).sum()
@@ -886,7 +888,7 @@ impl Town {
     fn makes_too_thousandths(&self, job: Job) -> Option<(Good, u32)> {
         let kind = job.workplace()?;
         let (good, n) = kind.makes_too()?;
-        let made = u64::from(self.makes_thousandths(job)) * u64::from(n);
+        let made = u64::from(self.makes_in_any_season(job)) * u64::from(n);
         let made = made.checked_div(u64::from(kind.output()))?;
         Some((good, u32::try_from(made).unwrap_or(u32::MAX)))
     }
@@ -913,6 +915,14 @@ impl Town {
     }
 
     fn makes_thousandths(&self, job: Job) -> u32 {
+        let made = self.makes_in_any_season(job);
+        match job {
+            Job::Farmer | Job::TreeKeeper => self.in_season(made),
+            _ => made,
+        }
+    }
+
+    fn makes_in_any_season(&self, job: Job) -> u32 {
         let Some(kind) = job.workplace() else {
             return 0;
         };
@@ -1067,7 +1077,7 @@ impl Town {
                 let others = Good::FOOD.into_iter().filter(|f| *f != g);
                 food.saturating_sub(others.map(|f| stock.get(f)).sum())
             }
-            Good::Wood => self.hearths() * KEPT_DAYS,
+            Good::Wood => self.wood_ahead(self.hearths(), KEPT_DAYS),
             _ => 0,
         };
         stock.get(g).saturating_sub(kept)
@@ -1157,6 +1167,12 @@ impl Town {
     /// What a good gains and loses in a day, as things are.
     #[must_use]
     pub fn flow(&self, g: Good) -> (u32, u32) {
+        let (made, bought, used) = self.flow_parts(g);
+        (made, bought + used)
+    }
+
+    /// What a good gains in a day, what people buy of it, and what else it loses.
+    fn flow_parts(&self, g: Good) -> (u32, u32, u32) {
         let day = self.day();
         let shopping = self.shop(&day.stock);
         let consumed = match g {
@@ -1172,7 +1188,7 @@ impl Town {
             },
         };
         let gone = self.spoils(g) / 1000;
-        (day.gained.get(g), consumed + day.used.get(g) + gone)
+        (day.gained.get(g), consumed, day.used.get(g) + gone)
     }
 
     /// How much of a good goes bad in a day, in thousandths ([`Good::spoils`]).
