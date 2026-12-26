@@ -67,7 +67,17 @@ and the lanes both use it, so the map never promises what a boat cannot do.
 ### 6. A neighbour across the water
 
 The first place to sail to is a village that the player does not control, on land that no road reaches.
-It trades by the rules of any neighbour. Settlers who cross the sea come later.
+It trades by the rules of any neighbour.
+
+### 6a. Settlers cross the water
+
+- **A town with a finished dock can found another on a shore that no road reaches,** up to 9 km off by water. It takes
+  what any new village takes, and a boat (60 wood).
+- **The way takes time.** The settlers build the boat for 6 days and are then at sea, at the pace of any boat. The place is
+  theirs from the day they set to work. If there is no room for a village when they land, they come home.
+- **They are cut off until they have a dock.** The boat they came in then sails between the two towns, so the first
+  trade over the new way costs no more than the dock. A town left cut off for long goes its own way, by the rules of loyalty.
+- **A road is preferred** where there can be one: only land that no road from the town reaches is settled by sea.
 
 ### 7. What it means for loyalty
 
@@ -78,10 +88,20 @@ It trades by the rules of any neighbour. Settlers who cross the sea come later.
 - **When a town leaves,** it keeps its dock. Boats go to the player's nearest dock, and what was sent to
   the town as supply stops until the player says otherwise.
 
-### Not decided here: standing routes
+### 8. The player can decide where goods go, and does not have to
 
-How a player sets up a route that runs by itself is still being discussed, together with how much of
-it keepers and decrees should do.
+- **It all goes by itself until the player touches it.** Workplaces share what people do not put by, and keepers
+  set up routes to towns that are short.
+- **Every use of a good can be given a set amount a day:** each kind of workplace in a town, and each other town.
+  Grain can so be bread, beer, meat or somebody else's. None at all is also an amount.
+- **What is set by hand comes first,** before what people put by and before what goes by itself. A player can brew the
+  last grain. The game says beforehand what a share would change, and warns when food would run out.
+- **It is set for each town,** not for the realm, and one click hands it back.
+
+### Not decided here: which town comes first
+
+Which town gets its goods first on a full road, ways to avoid, detours and roads that the player lays are
+still being discussed.
 
 ## Consequences
 
@@ -103,7 +123,7 @@ it keepers and decrees should do.
 
 ## Open questions
 
-1. How are standing routes set up, and what do keepers and decrees do about them?
+1. What should decrees do about routes and shares that the player has set by hand?
 2. Are the capacities right? Does a track that carries 30 a day starve new villages?
 3. Does trade from a dock need workers, and does a trading post still have to be there too?
 4. What do merchants pay for a boat?

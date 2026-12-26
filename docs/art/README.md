@@ -5,7 +5,7 @@ ADR 0028 stays the style bible; this folder records what the frames look like an
 
 ## Palette
 
-`worldgen/viewer/assets/palettes/materials.gpl` holds one 6-shade ramp per material,
+`apps/game/assets/palettes/materials.gpl` holds one 6-shade ramp per material,
 darkest (cool, violet-leaning) to lightest (warm, cream-leaning). It opens in Aseprite,
 GIMP or Lospec tools. The ramps were sampled from the four reference frames and then
 hand-adjusted for hue shift.
@@ -104,11 +104,12 @@ Judged against the hamlet, river valley and lake-map references.
 | 51   | `snapshots/51-wolves.png` (at bay, howling, the leader at bay, stalking) | Wolves, an early enemy (`art/wolves.wgsl`). Told by the outline: high shoulders, deep chest, long legs, a heavy ruff, dark above and pale below. Mostly grey, some tawny, dark or pale; the leader is the biggest and near black with a frosted ruff. What they are about to do shows in the outline too: level in single file on the trail, flat when stalking, stretched at the run, hackles up and teeth bare in a half ring at bay, throat to the sky to howl. |
 | 52   | `snapshots/52-closest-zoom.png` (the closest view before and after, villagers at the new one, trees there without and with their sprays) | The camera comes in to 22 m half-width (was 70), and the smallest dab is 0.0365 m (was 0.083), so a villager is up to 75 dabs tall in place of 23. From about 42 dabs people have a face that blinks, plaited brims and hat bands, buttons, cuffs, braces, hem bands and mended patches. The leaf cells of a crown, which showed as cubes that close, come apart into sprays with gaps between them. Nothing changes at 70 m and further out. |
 | 54   | `snapshots/54-wagons.png` (sacks, logs, casks and fruit crates; a bridge) | Cart roads and their ox carts (`cart_road_look` in `art/ground.wgsl`, `art/wagons.wgsl`). The road is pale rolled stone with two pairs of wheel ruts and edge stones, wider than a track. Plain open carts of bare timber are told by their load and by big spoked wheels that turn with the ground covered. No canvas covers: tried, and they looked tacky. Two oxen of one breed draw each, and somebody leads them with a staff. Carts keep to their side, and to the middle of a bridge. |
+| 55   | `snapshots/55-shallows.png` (260 and 110 m; left before, right after) | The sea's shallows. All sea under 1.5 m deep used to count as breaking surf, so on wide shelves white scribble covered hundreds of metres of one flat blue. Now sand shows through in clean bands with a ramp of their own (`shallows`: mid blue to pale green at the beach), and the white is only what waves do: a few long crests rolling in along the shore, and an edge that washes up and drains back (`shoal_look`, art/ground.wgsl). Colour goes by the wide shape of the bed (`broad_sea_depth`), so small humps no longer fray the bands or wear rings of surf. River water fades into the sea's instead of cutting across it. |
 
 ## Look audit
 
-`worldgen/viewer/tools/look_audit/` renders a camera sweep (zoom, pan, turn, tilt) through
-`worldgen-viewer --cdlod-sweep` and scores it on nine checks a player would notice: screen-locked
+`apps/game/tools/look_audit/` renders a camera sweep (zoom, pan, turn, tilt) through
+`strategy-game --cdlod-sweep` and scores it on nine checks a player would notice: screen-locked
 seams while panning, jumps while zooming, grain changes, things moving with zoom, size
 agreement, view angle and void, saturation against the references, palette crispness, and
 turns. Re-run it after a visual change and compare with the last numbers.
@@ -124,7 +125,7 @@ What changes over time is three small values per parcel (`ParcelState`): its pur
 The picture glides to a change over a few seconds (`Settlement::ease`).
 `Settlement::set_parcel` changes one, `Settlement::grow` sets them all as if the place had grown
 by itself. Streets, bridges and promenades follow from which parcels are in use. To try it:
-`worldgen-viewer --cdlod-sweep shots.txt out continents 9`, where a line of `shots.txt` is
+`strategy-game --cdlod-sweep shots.txt out continents 9`, where a line of `shots.txt` is
 `name 200 45 36 0 0 0.42 6:market:80` (the last part, repeatable, is parcel:purpose:level, and
 `:condition` if it is not sound). Add `glide` and the second of each shot to see the change happen.
 
@@ -141,7 +142,7 @@ reads as long white streamers at some yaws and should shorten with zoom.
 ## Trees as fields
 
 Trees are signed distance fields traced once per art pixel (`forest_common.wgsl`,
-`forest_map.wgsl`, `forest.wgsl` in `worldgen/viewer/src/cdlod/`).
+`forest_map.wgsl`, `forest.wgsl` in `apps/game/src/cdlod/`).
 
 - **Forest map.** A compute pass writes one texel per 24 m lattice cell for 512 × 512 cells
   round the focus (recentred in 32-cell steps): the trunk foot's offset in its cell, the

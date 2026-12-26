@@ -49,6 +49,9 @@ pub struct Route {
     pub days: u32,
     /// Whether a keeper set it up, and ends it when the town can do without.
     pub by_keeper: bool,
+    /// So many leave every day instead, whatever there is at either end ([`County::send_daily`]).
+    #[serde(default)]
+    pub a_day: Option<u32>,
     pub going: Going,
 }
 
@@ -70,6 +73,7 @@ impl StateHash for Route {
         h.write_u8(self.good as u8);
         h.write_u32(self.days);
         self.by_keeper.hash_into(h);
+        h.write_u32(self.a_day.map_or(0, |n| n.saturating_add(1)));
         h.write_u8(self.going as u8);
     }
 }
@@ -81,7 +85,7 @@ impl Town {
     pub(super) fn uses(&self, good: Good) -> u32 {
         let people = self.population();
         let to_live = match good {
-            Good::Wood => people.div_ceil(BEDS) * FAIR_DAYS,
+            Good::Wood => self.wood_ahead(people.div_ceil(BEDS), FAIR_DAYS),
             _ if Good::FOOD.contains(&good) => {
                 let others = Good::FOOD.iter().filter(|g| **g != good);
                 let others: u32 = others.map(|g| self.stock().get(*g)).sum();
@@ -92,7 +96,7 @@ impl Town {
         let mut enough = self.clone();
         enough.price_all_alike();
         enough.add_stock(good, people * PLENTY_EACH);
-        let used = enough.flow(good).1;
+        let used = enough.flow_ahead(good, FAIR_DAYS).1;
         let used = used.saturating_sub(enough.spoils(good) / 1000);
         (used * FAIR_DAYS).max(to_live)
     }
@@ -156,6 +160,27 @@ impl County {
         self.keep_stocked(from, to, good, days, false)
     }
 
+    /// The player has a town send another so much of a good every day, out of all it has. None at
+    /// all is also something to decide: then no keeper sends any there from here.
+    ///
+    /// # Errors
+    /// Returns why there can be no such route; the state is then unchanged.
+    pub fn send_daily(
+        &mut self,
+        from: usize,
+        to: usize,
+        good: Good,
+        a_day: u32,
+    ) -> Result<(), RouteError> {
+        self.keep_stocked(from, to, good, USUAL_DAYS, false)?;
+        let same = |r: &Route| (r.from, r.to, r.good) == (from, to, good);
+        if let Some(k) = self.routes.iter().position(same) {
+            self.routes[k].a_day = Some(a_day);
+            self.routes[k].going = self.today_on(&self.routes[k]).0;
+        }
+        Ok(())
+    }
+
     pub(super) fn keep_stocked(
         &mut self,
         from: usize,
@@ -182,6 +207,7 @@ impl County {
             good,
             days,
             by_keeper,
+            a_day: None,
             going: Going::Filling,
         };
         new.going = self.today_on(&new).0;
@@ -230,6 +256,15 @@ impl County {
         let Some(room) = self.room_today(r.from, r.to) else {
             return (Going::NoWay, 0);
         };
+        if let Some(asked) = r.a_day {
+            let goes = asked.min(self.towns[r.from].stock().get(r.good));
+            return match asked {
+                0 => (Going::Stocked, 0),
+                _ if goes > room => (Going::RoadFull, room),
+                _ if goes < asked => (Going::NoneToSpare, goes),
+                _ => (Going::Filling, goes),
+            };
+        }
         let should = self.should_have(r);
         if should == 0 {
             return (Going::NoUse, 0);
@@ -252,9 +287,11 @@ impl County {
         (Going::Filling, goes)
     }
 
-    /// A morning on all routes.
+    /// A morning on all routes. Those with a set amount go first.
     pub(super) fn run_routes(&mut self) {
-        for k in 0..self.routes.len() {
+        let mut turns: Vec<usize> = (0..self.routes.len()).collect();
+        turns.sort_by_key(|k| self.routes[*k].a_day.is_none());
+        for k in turns {
             if self.routes[k].by_keeper {
                 self.routes[k].days = self.days_kept(&self.routes[k]);
             }

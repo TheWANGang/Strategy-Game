@@ -1,0 +1,80 @@
+[workspace]
+
+[package]
+name = "strategy-game"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.86"
+description = "The game, in a window and in the browser, with the tools that draw its worlds without one."
+publish = false
+
+[dependencies]
+worldgen = { path = "../../worldgen" }
+sim = { path = "../../crates/sim" }
+mesh = { path = "../../crates/networking/mesh", optional = true }
+futures-channel = { version = "0.3", optional = true }
+futures-util = { version = "0.3", optional = true }
+eframe = { version = "0.38", default-features = false, features = ["wgpu_no_default_features"], optional = true }
+egui = { version = "0.38", optional = true }
+# The same wgpu eframe renders with; the headless tools use it directly.
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "wgsl"] }
+bytemuck = { version = "1", features = ["derive"] }
+glam = { version = "0.34", features = ["bytemuck"] }
+serde = { version = "1", features = ["derive"] }
+# Saves hold places, which have to come back to the last digit.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+png = "0.18"
+log = "0.4"
+web-time = "1"
+
+# The browser build is WebGPU only (ADR 0024): wgpu's WebGL backend would bring its own shader
+# compiler into the download.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["webgpu", "fragile-send-sync-non-atomic-wasm"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement", "Element", "Location", "Performance", "AnimationTimeline", "DocumentTimeline"] }
+js-sys = "0.3"
+transport-web = { path = "../../crates/networking/transport-web", optional = true }
+console_error_panic_hook = "0.1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+env_logger = "0.11"
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "persistence", "x11", "wayland"], optional = true }
+wgpu = "30"
+pollster = "0.4"
+transport-native = { path = "../../crates/networking/transport-native", optional = true }
+tokio = { version = "1", features = ["rt", "time", "net", "macros"], optional = true }
+
+# Multiplayer transport (WebRTC) is most of the dependency tree; worldgen and rendering
+# experiments build without it. `--features net` for multiplayer.
+[features]
+# `ui`: the window (eframe/egui) and the multiplayer protocol. Headless experiments:
+# `cargo build --profile fast --no-default-features` (snapshot/eval tools only).
+default = ["ui"]
+ui = ["dep:eframe", "dep:egui", "dep:mesh", "dep:futures-channel", "dep:futures-util"]
+net = ["ui", "dep:transport-native", "dep:transport-web", "dep:tokio"]
+
+[dev-dependencies]
+signaling = { path = "../signaling" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+# The browser build (index.html `data-cargo-profile`): slower to build, smaller to download.
+[profile.web]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# Quick native iteration: release speed without LTO, built incrementally.
+# `cargo build --profile fast` -> target/fast/strategy-game
+[profile.fast]
+inherits = "release"
+lto = false
+incremental = true
+codegen-units = 256

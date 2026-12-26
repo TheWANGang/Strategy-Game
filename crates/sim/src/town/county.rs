@@ -27,7 +27,9 @@ use super::region::{Regions, Stir};
 use super::requests::Request;
 use super::roads::{Road, RoadKind};
 use super::routes::Route;
+use super::scouts::{Known, ScoutNews, Scouts};
 use super::transport::Load;
+use super::voyage::Voyage;
 use super::wishes::Courtier;
 use super::works::{Works, Wrought};
 use super::{BuildingKind, FIRST_PEOPLE, Good, Plot, Resources, Stock, Town};
@@ -88,6 +90,8 @@ pub enum FoundError {
     },
     /// Nobody would be left behind.
     NobodyLeft,
+    /// Nobody sails from a village without a finished dock.
+    NoDock,
     NotEnough {
         good: Good,
         needs: u32,
@@ -115,6 +119,8 @@ pub struct News {
     pub stirs: Vec<Stir>,
     /// Of the great works.
     pub works: Vec<Wrought>,
+    /// Of the scouts.
+    pub scouts: Vec<ScoutNews>,
 }
 
 /// The villages and what is on the roads between them.
@@ -151,6 +157,13 @@ pub struct County {
     pub(super) courtiers: Vec<Courtier>,
     #[serde(default)]
     pub(super) laws: Laws,
+    /// What has been seen of the land, if it is not known from the start.
+    #[serde(default)]
+    pub(super) known: Option<Known>,
+    #[serde(default)]
+    pub(super) scouts: Vec<Scouts>,
+    #[serde(default)]
+    pub(super) voyages: Vec<Voyage>,
 }
 
 impl County {
@@ -178,6 +191,9 @@ impl County {
             works: Works::default(),
             courtiers: Vec::new(),
             laws: Laws::default(),
+            known: None,
+            scouts: Vec::new(),
+            voyages: Vec::new(),
         }
     }
 
@@ -190,6 +206,16 @@ impl County {
         self.join(0, new, road_m);
         let days = self.days(new, 0).unwrap_or(1);
         self.merchants.push(Merchant::new(new, 0, days));
+        new
+    }
+
+    /// A village that no road goes to, and that looks after itself like a neighbour. Boats can get
+    /// there once there is a lane ([`County::add_lane`]). Until then its merchant stays at home.
+    pub fn add_overseas(&mut self, town: Town) -> usize {
+        self.towns.push(town);
+        let new = self.towns.len() - 1;
+        self.neighbours.push(new);
+        self.merchants.push(Merchant::new(new, new, 1));
         new
     }
 
@@ -435,6 +461,7 @@ impl County {
         }
         self.see_to_docks();
         self.new_day_on_roads();
+        self.sail_on();
         events.extend(self.keepers_send());
         self.run_routes();
         let asked = self.review_requests();
@@ -457,6 +484,7 @@ impl County {
         let (heard, left) = self.sit(&would_leave);
         changed.extend(left.into_iter().map(|k| (k, Change::Left)));
         let roads = self.work_on_roads();
+        let scouts = self.scouts_go_on();
         News {
             events,
             delivered,
@@ -468,6 +496,7 @@ impl County {
             roads,
             stirs,
             works,
+            scouts,
         }
     }
 
@@ -534,9 +563,12 @@ impl County {
         self.regions.hash_into(&mut h);
         self.works.hash_into(&mut h);
         self.laws.hash_into(&mut h);
+        self.hash_voyages(&mut h);
         for c in &self.courtiers {
             c.hash_into(&mut h);
         }
+        self.known.hash_into(&mut h);
+        self.scouts.hash_into(&mut h);
         h.finish()
     }
 }

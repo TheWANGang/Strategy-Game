@@ -65,7 +65,10 @@ impl Town {
             self.set_treasury(self.treasury() + FINDS);
         }
         let people = self.population();
-        for (good, a_day) in [(Good::Grain, people), (Good::Wood, people.div_ceil(BEDS))] {
+        for (good, a_day) in [
+            (Good::Grain, people),
+            (Good::Wood, self.wood_ahead(people.div_ceil(BEDS), 1)),
+        ] {
             if self.stock().get(good) < a_day * SHORT_DAYS {
                 self.add_stock(good, a_day.div_ceil(2));
             }

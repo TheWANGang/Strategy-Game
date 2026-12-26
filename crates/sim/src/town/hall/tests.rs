@@ -1,5 +1,5 @@
 use super::super::county::County;
-use super::super::{Education, Ground, Group, Kind, Plot, Resource, Resources, Stock};
+use super::super::{Education, Ground, Group, Kind, Plot, Resource, Resources, Soil, Stock};
 use super::*;
 
 /// Forty plots along a street and sixteen fields, thinly wooded.
@@ -258,7 +258,11 @@ fn a_hall_that_is_used_becomes_a_town_hall_with_a_mayor() {
 fn a_village_left_to_a_mayor_gets_on() {
     let with = |a: Trait| {
         for b in Trait::ALL.into_iter().filter(|b| *b > a) {
-            for resources in [land(), Resources::default()] {
+            for resources in [
+                land(),
+                Resources::default(),
+                Resources::default().on(Soil::Poor),
+            ] {
                 let mut w = kept(1, [a, b], &Duty::ALL).with_resources(resources);
                 let events = days(&mut w, 500);
                 let left = events.iter().filter(|e| **e == Event::Left).count();

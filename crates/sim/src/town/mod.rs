@@ -13,7 +13,7 @@
 //! the presentation.
 //!
 //! Kept simple on purpose, to find out what is fun first: the village shares one stock,
-//! nothing is carried about inside it, woods never run out, and there are no seasons. All the numbers are first guesses.
+//! nothing is carried about inside it, and woods never run out. All the numbers are first guesses.
 
 use serde::{Deserialize, Serialize};
 
@@ -34,16 +34,21 @@ pub mod laws;
 pub mod loyalty;
 pub mod market;
 pub mod merchants;
+pub mod orders;
 pub mod palace;
 pub mod region;
 pub mod requests;
 pub mod roads;
 pub mod routes;
 mod saved;
+pub mod scouts;
+pub mod season;
 pub mod settled;
 pub mod settlers;
+pub mod shares;
 pub mod systems;
 pub mod transport;
+pub mod voyage;
 pub mod wishes;
 pub mod works;
 pub mod yard;
@@ -68,11 +73,12 @@ crate::define_world! {
         settlers: settlers::Settlers,
         words: decrees::Word,
         waters: fishing::Water,
+        shares: shares::Share,
     }
 }
 
 /// What the player asks for. The only way anything outside the sim changes the state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
     /// Start a building on a free plot. Builders do the rest. A townhouse is made out of a
     /// finished house instead, for peasants who can read and are happy ([`Town::rising`]).
@@ -115,6 +121,13 @@ pub enum Command {
     SendSettlers { go: bool },
     /// Send the boats of the docks to fish this water, or call them back ([`fishing`]).
     Fish { water: Option<fishing::WaterId> },
+    /// How much of a good a kind of workplace gets in a day, or let the village see to it again
+    /// ([`shares`]).
+    SetShare {
+        kind: BuildingKind,
+        good: Good,
+        a_day: Option<u32>,
+    },
 }
 
 /// Why a command was refused. A refused command changes nothing.
@@ -177,6 +190,11 @@ pub enum CommandError {
     NothingPlanned,
     /// The mayor does not mean to send any.
     NoSettlers,
+    /// Nobody makes anything out of that good there.
+    NoUseFor {
+        kind: BuildingKind,
+        good: Good,
+    },
 }
 
 /// What happened during a day, for the presentation to show.
@@ -312,6 +330,14 @@ impl Town {
     pub fn has(&self, r: Resource) -> bool {
         let mut all = self.village.iter();
         all.next().is_some_and(|(_, v)| v.resources.has(r))
+    }
+
+    /// How good the soil of the village's parcel is.
+    #[must_use]
+    pub fn soil(&self) -> Soil {
+        let mut all = self.village.iter();
+        all.next()
+            .map_or(Soil::default(), |(_, v)| v.resources.soil())
     }
 
     fn hunt_thousandths(&self) -> u32 {
@@ -485,6 +511,7 @@ impl Town {
             Command::Guide { aim } => self.guide(aim)?,
             Command::SendSettlers { go } => self.send_settlers(go)?,
             Command::Fish { water } => self.send_to_fish(water)?,
+            Command::SetShare { kind, good, a_day } => self.set_share(kind, good, a_day)?,
         }
         Ok(())
     }
@@ -499,7 +526,8 @@ impl Town {
         self.set_posts(job, count);
         let now = self.workers(job);
         self.lay_off(job, now.saturating_sub(count));
-        for _ in now..count {
+        // However many are wanted, no more than those without a job can take it.
+        for _ in now..count.min(now.saturating_add(self.idle())) {
             self.fill(job, 1);
         }
         Ok(())
@@ -777,7 +805,8 @@ impl Town {
         self.draws_of(class).div_ceil(class.share_a_home())
     }
 
-    /// The homes that burn the village's wood. Each burns one a day.
+    /// The homes that burn the village's wood. Each burns one a day, but for the season
+    /// ([`season::Season::fires`]).
     #[must_use]
     pub fn hearths(&self) -> u32 {
         Class::ALL.into_iter().map(|c| self.hearths_of(c)).sum()
@@ -884,7 +913,7 @@ impl Town {
     fn makes_too_thousandths(&self, job: Job) -> Option<(Good, u32)> {
         let kind = job.workplace()?;
         let (good, n) = kind.makes_too()?;
-        let made = u64::from(self.makes_thousandths(job)) * u64::from(n);
+        let made = u64::from(self.makes_in_any_season(job)) * u64::from(n);
         let made = made.checked_div(u64::from(kind.output()))?;
         Some((good, u32::try_from(made).unwrap_or(u32::MAX)))
     }
@@ -911,6 +940,14 @@ impl Town {
     }
 
     fn makes_thousandths(&self, job: Job) -> u32 {
+        let made = self.makes_in_any_season(job);
+        match job {
+            Job::Farmer | Job::TreeKeeper => self.in_season(made),
+            _ => made,
+        }
+    }
+
+    fn makes_in_any_season(&self, job: Job) -> u32 {
         let Some(kind) = job.workplace() else {
             return 0;
         };
@@ -944,6 +981,7 @@ impl Town {
         let made = u32::try_from(made).unwrap_or(u32::MAX);
         match job {
             Job::Hunter => made.min(self.hunt_thousandths()),
+            Job::Farmer => self.soil().of(made),
             _ => made,
         }
     }
@@ -1065,7 +1103,7 @@ impl Town {
                 let others = Good::FOOD.into_iter().filter(|f| *f != g);
                 food.saturating_sub(others.map(|f| stock.get(f)).sum())
             }
-            Good::Wood => self.hearths() * KEPT_DAYS,
+            Good::Wood => self.wood_ahead(self.hearths(), KEPT_DAYS),
             _ => 0,
         };
         stock.get(g).saturating_sub(kept)
@@ -1088,7 +1126,7 @@ impl Town {
     /// How many lots a kind of building could make of what `stock` has to spare.
     fn lots(&self, stock: &Stock, kind: BuildingKind) -> u32 {
         let uses = kind.uses().iter();
-        let most = uses.map(|(g, n)| self.spare(stock, *g) / n).min();
+        let most = uses.map(|(g, n)| self.may_take(stock, kind, *g) / n).min();
         most.unwrap_or(u32::MAX)
     }
 
@@ -1114,10 +1152,14 @@ impl Town {
             used: Stock::default(),
         };
         let makers = Job::ALL.map(|j| (j, j.workplace().and_then(|k| Some((k, k.makes()?)))));
-        // What takes nothing comes first: the others may take it.
-        for raw in [true, false] {
+        // What takes nothing comes first: the others may take it. Then what the player has set.
+        for turn in [Turn::Raw, Turn::Set, Turn::Rest] {
             for kind in yard::YardKind::FOOD {
-                if (kind == yard::YardKind::Pen) == raw {
+                let its = match kind {
+                    yard::YardKind::Pen => Turn::Rest,
+                    _ => Turn::Raw,
+                };
+                if its != turn {
                     continue;
                 }
                 let mut made = self.yards_make(kind) / 1000;
@@ -1130,7 +1172,12 @@ impl Town {
                 day.gained.add(kind.makes(), made);
             }
             for (job, (kind, good)) in makers.iter().filter_map(|(j, m)| Some((*j, (*m)?))) {
-                if kind.uses().is_empty() != raw {
+                let its = match kind.uses() {
+                    [] => Turn::Raw,
+                    _ if self.is_set(job) => Turn::Set,
+                    _ => Turn::Rest,
+                };
+                if its != turn {
                     continue;
                 }
                 let most = self.lots(&day.stock, kind).saturating_mul(kind.lot());
@@ -1155,9 +1202,22 @@ impl Town {
     /// What a good gains and loses in a day, as things are.
     #[must_use]
     pub fn flow(&self, g: Good) -> (u32, u32) {
+        let (made, bought, used) = self.flow_parts(g);
+        (made, bought + used)
+    }
+
+    /// What a good gains in a day, what people buy of it, and what else it loses.
+    fn flow_parts(&self, g: Good) -> (u32, u32, u32) {
         let day = self.day();
-        let shopping = self.shop(&day.stock);
-        let consumed = match g {
+        let gone = self.spoils(g) / 1000;
+        let consumed = self.buys(&day.stock, g);
+        (day.gained.get(g), consumed, day.used.get(g) + gone)
+    }
+
+    /// What people would have of a good in a day, out of what `stock` holds.
+    fn buys(&self, stock: &Stock, g: Good) -> u32 {
+        let shopping = self.shop(stock);
+        match g {
             Good::Wood => shopping.wood_wanted,
             Good::Crafts => shopping.crafts,
             _ => match (
@@ -1168,9 +1228,7 @@ impl Town {
                 (_, Some(k)) => shopping.drunk[k],
                 _ => 0,
             },
-        };
-        let gone = self.spoils(g) / 1000;
-        (day.gained.get(g), consumed + day.used.get(g) + gone)
+        }
     }
 
     /// How much of a good goes bad in a day, in thousandths ([`Good::spoils`]).
@@ -1286,6 +1344,11 @@ impl Town {
         self.groups.insert(e, new);
     }
 
+    /// `n` of the idle go away, the least educated first.
+    fn idle_leave(&mut self, n: u32) {
+        self.move_idle(&mut Self::empty(), n);
+    }
+
     /// Moves `n` of the idle to another village, the least educated first.
     fn move_idle(&mut self, to: &mut Self, n: u32) {
         let idle = self.groups.iter().filter(|(_, g)| g.kind.job.is_none());
@@ -1356,6 +1419,16 @@ impl Town {
     fn lay_off(&mut self, job: Job, n: u32) {
         self.change_job(Some(job), None, n, |k| k.education);
     }
+}
+
+/// When in a day something is made ([`Town::day`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    /// It takes nothing.
+    Raw,
+    /// The player has said how much it gets.
+    Set,
+    Rest,
 }
 
 /// What a day's work brings and takes ([`Town::day`]).

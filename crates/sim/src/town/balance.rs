@@ -1,6 +1,6 @@
 //! The numbers of the town rules, all in one place so that they are easy to change. All of them are
 //! first guesses. How long a turn is and how fast days go by is up to the presentation
-//! (`town/turns.rs` in the world viewer).
+//! (`town/turns.rs` in `apps/game`).
 //!
 //! Each part is used by the module of the same name, which also exports what is public of it.
 
@@ -21,7 +21,7 @@ pub(super) struct Numbers {
     /// How many it takes to run it fully.
     pub staff: u32,
     /// What it makes in a day, fully staffed on the best ground. A person eats one of each kind
-    /// of food they have, and a home burns one wood. A blacksmith's tools do for ten farms, and the
+    /// of food they have, and a home burns one wood, but for the [`season`]. A blacksmith's tools do for ten farms, and the
     /// iron of a mine keeps two blacksmiths going.
     pub output: u32,
 }
@@ -119,6 +119,24 @@ pub mod town {
     pub const FIRST_BUILDERS: u32 = 2;
     /// What there is on the first day: food for the first weeks, and wood to build with.
     pub const FIRST_STOCK: Stock = Stock::new(320, 240, 160);
+}
+
+/// What the seasons change, from spring to winter. Each row comes to four seasons' worth, so that a
+/// year has as much of everything as if they were all alike.
+pub mod season {
+    /// The wood a home burns in a day, in halves.
+    pub(in crate::town) const FIRES: [u32; 4] = [2, 1, 1, 4];
+    /// What fields, orchards and gardens give, in thousandths.
+    pub(in crate::town) const GROWS: [u32; 4] = [1000, 1000, 1500, 500];
+}
+
+/// What the soil of a parcel changes, from poor to rich.
+pub mod soil {
+    /// What farms and vegetable gardens give, in thousandths.
+    pub(in crate::town) const GROWS: [u32; 3] = [600, 1000, 1400];
+    /// How much settlers think of it when they look for a place. A resource that none of the
+    /// player's towns has counts for 40.
+    pub(in crate::town) const LIKED: [u32; 3] = [0, 20, 40];
 }
 
 /// What goods give, and what makes people happy.
@@ -237,6 +255,24 @@ pub mod county {
         (Good::Grain, FIRST_STOCK.get(Good::Grain)),
         (Good::Wood, FIRST_STOCK.get(Good::Wood)),
     ];
+}
+
+/// Scouts, and what can be seen of the land.
+pub mod scouts {
+    /// How many go, and the most days of food they take along. Nobody goes with less than the least.
+    pub const SCOUTS: u32 = 2;
+    pub const PROVISIONS_DAYS: u32 = 30;
+    pub const LEAST_PROVISIONS_DAYS: u32 = 10;
+    /// How many times as far as a band with all its goods they come in a day.
+    pub const SCOUTS_PACE: u32 = 3;
+    /// How many parties a village can have out at once.
+    pub const PARTIES: usize = 1;
+    /// How far people on level ground see, and a village, which has gone about its land for
+    /// longer, in metres. Then for each metre that they stand over the land around, and the most.
+    pub const SIGHT_M: u32 = 1_000;
+    pub const VILLAGE_SIGHT_M: u32 = 1_800;
+    pub const SIGHT_PER_M: u32 = 8;
+    pub const MOST_SIGHT_M: u32 = 3_000;
 }
 
 /// Cart roads.

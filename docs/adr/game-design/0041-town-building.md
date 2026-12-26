@@ -29,7 +29,7 @@ A **pop** is one person in the simulated population.
 - Players set decrees such as "build 10 more houses" or "expand wood production", rather than
   doing these things by hand.
 - The existing parcel system suits this: it already lets towns grow organically.
-- It runs in **real time, with pause** and three speeds. One step is a day.
+- It runs in **real time, with pause** and three speeds. One step is a day. [ADR 0046](0046-slow-real-time.md) says how slow.
 - For now villagers follow decrees perfectly. Later there should be a system for
   **disobedience**.
 
@@ -122,7 +122,7 @@ Compared with other strategy games, some buildings are also **built automaticall
 demand for a job grows. Each village has a toggle for this.
 
 Inputs and outputs aren't final. Most are given as ratios of other values. Some will depend on
-the resources available: farm output, for example, will take fertility into account.
+the resources available: farm output, for example, takes the soil into account ([section 9](#9-parcels-have-resources-and-hold-one-village-each)).
 
 **Peasant tier**
 
@@ -180,10 +180,15 @@ The clerics' buildings will be described later.
 - **Husbandry is the dependable source of meat,** and a dear one, since the animals eat grain.
 - **Some food goes bad:** a little of the grain each day, and more of the fruit, meat and bread. Drinks keep, so pressing and
   brewing save what there is too much of.
+- **Every parcel also has soil:** poor, fair or rich. Farms and vegetable gardens go by it, and nothing else does. It is no resource that
+  a parcel may lack, so a town can always feed itself, but on poor soil it takes more people, whom it then lacks for other work.
+- **Soil follows from the ground** that world generation makes, unlike the resources, so that good land lies where it looks as if it would.
 
 ### 10. New villages are founded where the player chooses
 
-- A village can found another in a parcel next door, for the goods and 8 people it takes to start one.
+- A village can found another in a parcel next door, for the goods and 8 people it takes to start one. From a dock it can
+  also found one on a shore across the water: the settlers build a boat for it (60 wood) and sail there
+  ([ADR 0045](0045-trade-routes-by-land-and-water.md)).
 - **The player picks the spot within the parcel.** The parcel shows how good the ground is, and the streets, plots and
   fields there would be, before anything is paid.
 - **Villages are laid out to fit the land.** Streets follow the contours of hills and stop where it is too steep. By
@@ -199,7 +204,10 @@ The clerics' buildings will be described later.
   every morning, as far as the sender can spare it and the road has room. The player says what should be so, and nobody
   has to send loads one by one. Keepers with the page of the merchants set routes up too, and end them when a town can
   do without. A decree about what is in store raises what theirs keep.
-- **Boats carry goods between docks** on the same water. Such a lane is a way like a road, open while there is a dock at
+- **A village lies across the water** where the land has room for one. It is nobody's, no road goes there, and it asks
+  and pays for goods as a neighbour does. If the first village has no dock for boats, a town on wider water does.
+- **Boats carry goods between docks** on the same water, where it is wide enough for them: at least 40 m, and no
+  narrows at sea. A dock on less is for fishing. Such a lane is a way like a road, open while there is a dock at
   both ends and a boat on it. A boat takes 60 wood and 6 days, carries 400 goods a trip at 600 m a day after a day of loading, and has to come
   back for more; up to 4 sail a lane. Goods take the quickest way, and what is too much for it takes the next, if that
   is no more than twice as long.
@@ -234,7 +242,14 @@ The clerics' buildings will be described later.
 - On screen, little pops run around doing their jobs. They are **eye candy** and don't stand
   for particular simulated pops, but their number should roughly match the population.
 
-### 14. Scope of the first demo
+### 14. Winter is harder than summer
+
+- **Homes burn twice the wood in winter** and half in summer and autumn. **Fields, orchards and gardens give half in winter**
+  and half as much again in autumn. Seasons are those of [ADR 0026](0026-scale-time-and-units.md), 12 days each.
+- **Over a year both come to the same** as without seasons, so that they ask for foresight and not for more of everything.
+- **Whoever plans for the player looks ahead:** keepers, merchants, routes and prices go by the weeks to come.
+
+### 15. Scope of the first demo
 
 - It is a demo, not a finished product.
 - It covers the peasant and townsfolk tiers, several villages, and trade between them.

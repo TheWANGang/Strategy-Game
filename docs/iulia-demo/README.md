@@ -22,7 +22,7 @@ You need [Rust](https://rustup.rs) and a graphics card with Vulkan, Metal or Dir
 root of the repository, on macOS or Linux:
 
 ```bash
-VIEWER_TOWN=1 cargo run --profile fast --manifest-path worldgen/viewer/Cargo.toml -- continents 42
+VIEWER_TOWN=1 cargo run --profile fast --manifest-path apps/game/Cargo.toml -- continents 42
 ```
 
 The first build takes a few minutes. On Windows, or to pick your own world, leave out
@@ -32,19 +32,25 @@ The first build takes a few minutes. On Windows, or to pick your own world, leav
 should work, as long as the world has a settlement.
 
 To build the browser version yourself, see the
-[viewer's README](../../worldgen/viewer/README.md#run-locally) and add `?town=1` to the address.
+[viewer's README](../../apps/game/README.md#run-locally) and add `?town=1` to the address.
 
 ## How to play
 
 You can play for secret ambitions: press the cards by the clock, and keep two of four. The first to fulfil both ends the game, and
-a bell rings whenever anybody fulfils one. Seven of the twelve cannot be fulfilled yet,
-and say so, so the game does not ask you to. The old village, The lettered town, The long line, The full market and The quiet hand can.
+a bell rings whenever anybody fulfils one. Six of the twelve cannot be fulfilled yet,
+and say so, so the game does not ask you to. The full larder, The old village, The lettered town, The long line, The full market and The quiet hand can.
 
-The game is played in turns of a season. Nothing moves until you press **Next turn**; then the days go by at the
+The game is played in slow real time: a day takes 10 seconds, a season two minutes, and nothing asks you to hurry. You can pause
+whenever you like, and give orders meanwhile, or let time go 3 or 10 times as fast.
+
+- **Each season leaves a report** on what changed and what needs you. It waits by the clock until you click it or the date.
+- **When something new goes wrong,** or gets so bad that people will leave, time slows down to 1×.
+- **You can step away.** If you touch nothing for two minutes, the world goes on while all is well. As soon as something goes wrong it stops and
+  waits. When you are back, a report says what you missed. In a window or tab that is hidden the world stands still.
+
+Or play by turns, under Settings. Then nothing moves until you press **Next turn**; the days go by at the
 speed you choose while you go on giving orders, until they are over or you press **End turn**, which lets the rest go by in a
-moment. A short report says what changed and what needs you. Under Settings a turn can be anything from 4 days (Marathon) to a
-year (Fastest), or you can play in real time, with a day every
-10 seconds at 1×.
+moment. A turn can be anything from 4 days to a year, and ends with the same report.
 
 It starts with one village: 8 peasants, 2 houses and some supplies. Later you can found
 more in the parcels around it. A neighbour of 48 people lives next door from the start. It is not yours, but
@@ -52,15 +58,15 @@ its merchant is already in your village.
 
 | Control | Does |
 |---------|------|
-| Enter | Start the next turn, or end this one |
+| Enter | By turns: start the next turn, or end this one |
 | Space | Pause and go on |
-| 1 / 2 / 3 / 4 | Speed: 1×, 2×, 3×, 5× (in real time 1×, 3×, 10×) |
+| 1 / 2 / 3 | Speed: 1×, 3×, 10× (by turns 1×, 2×, 3×, 5×, with 4 too) |
 | A tab on the left | Open its window, or close it. Drag a window to move it |
 | B, or the arrow on the drawer | Fold the buildings away, or out |
 | V, or one of your towns' banners at the top | Go to the next town, or to that one |
 | Click a town from far off, or the map | Go there |
 | R | Back to the middle of this one |
-| M, or the buttons by the map | A view of the map: resources, people, wants, waterways, and borders once there are two towns |
+| M, or the buttons by the map | A view of the map: resources, soil, people, wants, waterways, and borders once there are two towns |
 | C, or the cards by the clock | Choose your two ambitions, or look at them |
 | Click a building in the drawer, then a marked plot | Build |
 | Right-click or Esc | Put the tool away |
@@ -84,6 +90,7 @@ on one page, once you have two.
   Tick "subsidy" to have a job always pay enough to fill its posts, which suits priests and teachers.
 - **Growing too much is no disaster:** farmers keep their jobs and get enough to live on. Food just gets cheap, so you
   earn less from it, and some goes bad.
+- **Get ready for winter.** Homes burn twice the wood then, and fields give half. Autumn gives the most grain and fruit: store it.
 - **Keep food cheap.** Prices rise when a good runs short and fall when it piles up. When food is dear, people have less
   left for what they want, and ask for more pay. More food, or food sent from another village, brings the price down.
 - **Watch the treasury.** If it runs dry, people are paid in part and start to quit: close posts, lower the salaries you
@@ -127,6 +134,8 @@ on one page, once you have two.
 - **Your neighbour asks for goods too.** Send them from a trading post, and you are paid when they arrive.
 - **To have somebody run things for you,** build a guild hall. Three people come forward: choose one, then hand them any page. They say what they mean to do some days before. Press "Not this" to strike it out, or take the page back.
   Tell them what to work towards, if you like: more people, goods or money, or happier people.
+- **To settle across the water,** build a dock, then choose Found a town. Good shores are marked "By boat". Your settlers
+  build a boat and sail there. Build a dock in the new town soon: until then nothing can be sent there.
 - **A mayor founds the next village.** Whoever keeps every page of a town hall is its mayor. When 48 people live there, or the town has no plots left, they pick a
   place next door and send 8 settlers ten days later. A card asks whether they should go now or stay here. One of the
   settlers leads the new village: they build a guild hall and keep it, until you take a page back.
@@ -145,7 +154,7 @@ on one page, once you have two.
 - **To choose where to settle,** open the resources on the map. Every parcel shows what it has, and what none of your towns has
   yet is ringed in gold. Click a resource on the card to see only where there is some. The other views show how many people live
   where, what each town asks for or runs out of, and which rivers and lakes a small barge could use. Nothing sails on them yet:
-  the limits, in [`waterways.rs`](../../worldgen/viewer/src/waterways.rs), are first guesses. On a phone the buttons are under the clock, while the ledger is folded away.
+  the limits, in [`waterways.rs`](../../apps/game/src/waterways.rs), are first guesses. On a phone the buttons are under the clock, while the ledger is folded away.
 - Zoom out to see each village's name, with how many live there and how happy they are.
 - A town's banner has a red mark when life there is too hard.
 - Hover over things for their numbers.
@@ -157,7 +166,8 @@ on one page, once you have two.
 | Part | State |
 |------|-------|
 | Peasant tier: all its buildings and their jobs, with a dock and an orchard | Done |
-| Needs, wants and the four stages of happiness | Done, except wine and mead, shenanigans, and warmth by season and temperature |
+| Needs, wants and the four stages of happiness | Done, except wine and mead, shenanigans, and warmth by temperature |
+| Seasons | Firewood, fields and orchards follow them. So does the world: leaves, crops, grass, and snow where it is cold enough |
 | Basic education, priests and teachers teaching themselves, work speed from literacy | Done |
 | Population as groups | Done |
 | Farms, orchards and animal farms built automatically, with a toggle | Done |
@@ -186,7 +196,7 @@ on one page, once you have two.
 | Resources of parcels | Fish, hunt, fruit, stone and iron |
 | Standing trade routes | Not started |
 | Production chains | Cider, bread, beer, crafts and tools |
-| Fertility | Not started |
+| Fertility | Done: poor, fair and rich soil by parcel. Soil that wears out or is improved is not started |
 | Animal husbandry | Done, for meat only |
 | Villagers on screen matching the population and its jobs | Done: one for each person, at their own job. Whoever changes job or house is somewhere else at once |
 | Building graphics | Placeholders |
@@ -239,7 +249,7 @@ In the demo so far, for peasants:
 
 - Each eats 1 food a day to live on and 1 more of another kind if there is any, 2 in all. Everybody
   is fed before anybody has a second kind.
-- Each home of 4 burns 1 wood a day, whatever the season and temperature.
+- Each home of 4 burns 1 wood a day, but for [the season](#seasons), whatever the temperature.
 - Each has 1 cider or beer a day, if there is any.
 - They do not ask for crafts, but enjoy 1 a day: that makes them up to 5% happier, and nobody is less happy without. They
   spend up to a tenth of the money they have left on them, so everybody buys when crafts are cheap and few when they are dear.
@@ -247,7 +257,7 @@ In the demo so far, for peasants:
 And for townsfolk:
 
 - Each eats 2 different foods a day and 1 more of the third kind, 3 in all. With one kind only, the need is half met.
-- Eight of them burn 1 wood a day. Whatever there is too little of, townsfolk get theirs first, then peasants.
+- Eight of them burn 1 wood a day, but for the season. Whatever there is too little of, townsfolk get theirs first, then peasants.
 - Each has 1 beer and 1 cider a day. With only one of the two, the want is half met. Everybody has a first drink before anybody has a second.
 - A church and an alehouse each give half of the community they want. Peasants are content with either.
 - Each takes 1 craft a day.
@@ -265,9 +275,29 @@ While there is a bed to spare somebody moves in every 6 days, every 3 where peop
 Nobody comes where people lack what they cannot live without. So a plain village grows slowly, and seeing to any one want makes it grow
 twice as fast.
 
+### Seasons
+
+A game begins in spring. A season has 12 days, and changes two things:
+
+| | Spring | Summer | Autumn | Winter |
+|---|---|---|---|---|
+| Wood a home burns a day | 1 | ½ | ½ | 2 |
+| What farms, orchards and gardens give | 1× | 1× | 1½× | ½× |
+
+- **A year comes to the same** as if there were no seasons. What changes is that there has to be enough in store by the end of
+  autumn. Hunting, fishing, animals, woodcutting and an orchard's wood are the same all year.
+- **Those without a job** gather what they need in winter too.
+- **Prices, keepers, merchants and routes** go by the weeks ahead, not by today. So firewood gets dearer before winter comes, and
+  keepers put more by.
+- **From autumn on** a note says if food or firewood will run out before the winter is over.
+- **Pay:** a fire costs more in winter. Automatic salaries see to that before it begins. One you set by hand may be too low then.
+
+The numbers are first guesses, in `season` in [`balance.rs`](../../crates/sim/src/town/balance.rs).
+
 ### How long a game takes
 
-A Standard game is meant to fit in an evening: about 75 turns at two minutes each. A player who opens sensibly, hands everything over
+A game is meant to fit in an evening: about 900 days, which take two and a half hours in real time at 1×. By turns of a season that is
+75 turns at two minutes each. A turn here is a season of 12 days. A player who opens sensibly, hands everything over
 and refuses nothing gets this far, on land with room for all of it:
 
 | Stage | Turn |
@@ -375,7 +405,7 @@ its share.
 | **House** | A home for a family of 4 pops | – | – | – |
 | **Animal farm** | Meat | 2 herders | 10 meat, for 3 grain each | A bit of wood |
 | **Woodcutter's hut** | Wood | 2 woodcutters | 10 wood, in proportion to the trees around it | – |
-| **Farm** | Grain | 4 farmers | 18 grain; affected by fertility in the future | A bit of wood |
+| **Farm** | Grain | 4 farmers | 18 grain, by [the soil](#resources) | A bit of wood |
 | **Orchard** | Fruit, and some wood | 4 tree keepers | 12 fruit and 4 wood, however wooded the land is. Needs fruit | A bit of wood |
 | **Huntsman's cabin** | Meat | 3 hunters | 20 meat, in proportion to how few buildings are around it. Needs hunt, and uses it up | – |
 | **Dock** | Meat, once its boats are sent out | 2 fishers | 10 meat, less from further off. Needs a shore with water that carries boats | – |
@@ -533,7 +563,7 @@ Borders work differently before and after:
 A toll counts 4% against the player in villages that have left, and a closed border 12%. Both kinds of border are drawn on the ground from far off, and there is a view
 of the map for them, as woods hide the lines.
 
-**The council** sits once a turn, and no more often than every 12 days. Governors and mayors bring what follows from how things are, up to two matters at a time, and the
+**The council** sits once a turn, or once a season in real time, and no more often than every 12 days. Governors and mayors bring what follows from how things are, up to two matters at a time, and the
 same not again for 120 days, though a governor asks again after 72. There are two turns, and no fewer than 24 days, to answer. What nobody answers counts 3% against the player in the towns concerned.
 
 | Matter | When | Answers |
@@ -655,6 +685,19 @@ own rule for where it is found, apart from the deposits that world generation pu
 | **Stone** | Parcels with hills: the highest land 80 m or more above the lowest, some 2 in 3 of them | Quarries | No |
 | **Iron** | Half of the parcels with mountains (400 m or more), and always the one nearest to where a player starts | Iron mines | No |
 
+**Soil** is not among them, as every parcel has some. It decides what farms and vegetable gardens give, and nothing else:
+
+| Soil | Gives | Found in |
+|------|-------|----------|
+| Poor | 40% less | Some 1 parcel in 4: thin, sour, wet or cold ground, as in the mountains |
+| Fair | As in the tables above | About half |
+| Rich | 40% more | Some 1 in 4: deep loam or silt that drains well, where summers are warm |
+
+It follows from the ground that world generation makes: depth, lime, drainage, texture and the warmth of summer. The map has a view of it, and
+so do the card of a parcel and that of a farm. On poor soil more people have to farm to feed a town, and grain is dearer. Settlers sent by a mayor like
+rich soil, though a resource that none of your towns has counts for as much. Towns in games saved before there was any difference have fair soil. The numbers are in
+`soil` in [`balance.rs`](../../crates/sim/src/town/balance.rs).
+
 **Docks** go on a shore of their own, not on a plot in the village: by the sea, a lake, or a river at least
 20 m wide that carries boats. A village has up to three such places, no more than 500 m from a street, and a path is
 worn to each dock. Some villages have none. Without a dock a town has no boats.
@@ -686,6 +729,13 @@ stream, on open land and in the woods, as far as it has them. It costs what a vi
 grain, 240 wood and 8 idle people, the least educated first. They all go to the new village, which
 has 2 houses for them, but no meat or anything else that people only want. At least one person has
 to stay behind. A road is laid between the two.
+
+**Settlers can also go by sea.** From a town with a finished dock, shores up to 9 km off by water can be settled too, where no
+road from the town goes. Up to four good ones are marked "By boat", and any other place there can be tried the same way. The
+settlers take the same goods and 60 wood for a boat. They build it in 6 days and are at sea for at least 4, at the pace of
+cargo boats. Nobody else can settle there meanwhile, and if there is no room when they land, they come home. The new town has no
+way to any other until it has a dock: then the boat they came in carries goods between the two. The rules are in
+[`voyage.rs`](../../crates/sim/src/town/voyage.rs).
 
 Goods cover 200 m of road a day, by the quickest way, through other villages if need be. Sending them takes no people and
 costs nothing. A track carries 30 goods a day, both ways together. What is more than that waits in the village that
@@ -816,29 +866,29 @@ one for each person, dressed for their job and mostly at it. They stand still wh
 
 ## For developers
 
-- **Balance:** the numbers of the rules are in [`balance.rs`](../../crates/sim/src/town/balance.rs), those of turns at the top of [`turns.rs`](../../worldgen/viewer/src/town/turns.rs).
+- **Balance:** the numbers of the rules are in [`balance.rs`](../../crates/sim/src/town/balance.rs), those of real time at the top of [`watch.rs`](../../apps/game/src/town/watch.rs), and those of turns at the top of [`turns.rs`](../../apps/game/src/town/turns.rs).
 - **Rules:** [`crates/sim/src/town`](../../crates/sim/src/town/mod.rs), pure and deterministic, one
   step a day. The balance numbers are the constants at the top of `mod.rs` and the tables in
   `components.rs`. Wood costs, distances and days are first guesses.
 - **More villages:** [`county.rs`](../../crates/sim/src/town/county.rs) holds them, their roads and
-  what is on those, [`merchants.rs`](../../crates/sim/src/town/merchants.rs) what merchants do, [`hall.rs`](../../crates/sim/src/town/hall.rs) the guild hall, [`keeper.rs`](../../crates/sim/src/town/keeper.rs) what its keeper decides, [`loyalty.rs`](../../crates/sim/src/town/loyalty.rs) what towns think of the player, [`crown.rs`](../../crates/sim/src/town/crown.rs) and [`council.rs`](../../crates/sim/src/town/council.rs) what a kingdom has, [`works.rs`](../../crates/sim/src/town/works.rs) its great works, [`region.rs`](../../crates/sim/src/town/region.rs) its regions, [`palace.rs`](../../crates/sim/src/town/palace.rs) the hall of its capital, and [`settled.rs`](../../crates/sim/src/town/settled.rs) what the neighbour is. [`neighbour.rs`](../../worldgen/viewer/src/cdlod/neighbour.rs) finds places for
-  new ones and lays them out where the player points, and [`citizens_traders.rs`](../../worldgen/viewer/src/cdlod/citizens_traders.rs) draws
+  what is on those, [`merchants.rs`](../../crates/sim/src/town/merchants.rs) what merchants do, [`hall.rs`](../../crates/sim/src/town/hall.rs) the guild hall, [`keeper.rs`](../../crates/sim/src/town/keeper.rs) what its keeper decides, [`loyalty.rs`](../../crates/sim/src/town/loyalty.rs) what towns think of the player, [`crown.rs`](../../crates/sim/src/town/crown.rs) and [`council.rs`](../../crates/sim/src/town/council.rs) what a kingdom has, [`works.rs`](../../crates/sim/src/town/works.rs) its great works, [`region.rs`](../../crates/sim/src/town/region.rs) its regions, [`palace.rs`](../../crates/sim/src/town/palace.rs) the hall of its capital, and [`settled.rs`](../../crates/sim/src/town/settled.rs) what the neighbour is. [`neighbour.rs`](../../apps/game/src/cdlod/neighbour.rs) finds places for
+  new ones and lays them out where the player points, and [`citizens_traders.rs`](../../apps/game/src/cdlod/citizens_traders.rs) draws
   the traders.
-- **Streets and plots:** [`settlement.rs`](../../worldgen/viewer/src/cdlod/settlement.rs) lays them out. On slopes and
-  along shores it goes by [`lie.rs`](../../worldgen/viewer/src/cdlod/lie.rs): streets follow the contours and turn back on
+- **Streets and plots:** [`settlement.rs`](../../apps/game/src/cdlod/settlement.rs) lays them out. On slopes and
+  along shores it goes by [`lie.rs`](../../apps/game/src/cdlod/lie.rs): streets follow the contours and turn back on
   themselves where it is steep, no plot rises more than 7 m, and a street along the shore has a row of plots at the water.
-- **Resources:** [`resources.rs`](../../worldgen/viewer/src/resources.rs) has the rule for where each
+- **Resources:** [`resources.rs`](../../apps/game/src/resources.rs) has the rule for where each
   is found. The list is `Resource` in `components.rs`.
-- **Fishing boats:** [`boats.rs`](../../worldgen/viewer/src/cdlod/boats.rs). The places for docks and
-  their paths are found in [`settlement/docks.rs`](../../worldgen/viewer/src/cdlod/settlement/docks.rs), the waters to fish in
-  [`grounds.rs`](../../worldgen/viewer/src/cdlod/grounds.rs), both by the network of [`waters.rs`](../../worldgen/viewer/src/waters.rs). The rules are in
+- **Fishing boats:** [`boats.rs`](../../apps/game/src/cdlod/boats.rs). The places for docks and
+  their paths are found in [`settlement/docks.rs`](../../apps/game/src/cdlod/settlement/docks.rs), the waters to fish in
+  [`grounds.rs`](../../apps/game/src/cdlod/grounds.rs), both by the network of [`waters.rs`](../../apps/game/src/waters.rs). The rules are in
   [`fishing.rs`](../../crates/sim/src/town/fishing.rs).
-- **Interface:** [`worldgen/viewer/src/town.rs`](../../worldgen/viewer/src/town.rs): the clock, the
+- **Interface:** [`apps/game/src/town.rs`](../../apps/game/src/town.rs): the clock, the
   clicks, and which placeholder graphic each building uses.
-  [`town/desk.rs`](../../worldgen/viewer/src/town/desk.rs) is the layout on a computer,
-  [`town/ledger.rs`](../../worldgen/viewer/src/town/ledger.rs) the pages and the ledger on a phone, and
-  [`style.rs`](../../worldgen/viewer/src/style.rs) the towns' styles, typefaces and icons
-  ([where they come from](../../worldgen/viewer/art/ui/README.md)).
+  [`town/desk.rs`](../../apps/game/src/town/desk.rs) is the layout on a computer,
+  [`town/ledger.rs`](../../apps/game/src/town/ledger.rs) the pages and the ledger on a phone, and
+  [`style.rs`](../../apps/game/src/style.rs) the towns' styles, typefaces and icons
+  ([where they come from](../../apps/game/art/ui/README.md)).
 - **Tests:**
 
   ```bash

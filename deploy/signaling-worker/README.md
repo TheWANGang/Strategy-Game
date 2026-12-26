@@ -17,7 +17,7 @@ npx wrangler dev --port 8787
 Then point clients at `ws://127.0.0.1:8787`. The viewer's two-client test can use it:
 
 ```bash
-cd ../../worldgen/viewer && VIEWER_TEST_SIGNAL=ws://127.0.0.1:8787 cargo test --release two_clients
+cd ../../apps/game && VIEWER_TEST_SIGNAL=ws://127.0.0.1:8787 cargo test --release two_clients
 ```
 
 ## Deploy (free)

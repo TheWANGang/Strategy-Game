@@ -254,6 +254,11 @@ impl Town {
         if kind.needs().is_some_and(|r| !self.has(r)) {
             return 0;
         }
+        let all = match kind {
+            YardKind::Garden => self.in_season(self.soil().of(all)),
+            YardKind::FruitTrees => self.in_season(all),
+            _ => all,
+        };
         match self.beds() {
             0 => 0,
             beds => Permille::ratio(self.population().min(beds), beds).of(all),
@@ -300,6 +305,7 @@ pub fn tend(w: &mut Town, events: &mut Vec<Event>) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::season::Season;
     use super::super::{
         Class, Command, Education, Ground, Plot, Resources, Stock, TOWNHOUSE_BEDS, Town,
     };
@@ -377,10 +383,18 @@ mod tests {
         live(&mut w, YARD_DAYS);
         live(&mut bare, YARD_DAYS);
         assert_eq!(lead(&w, &bare), 0, "nothing is ripe yet");
-        assert_eq!(w.flow(Good::Grain).0, 1, "what is shown is whole");
-        live(&mut w, 20);
-        live(&mut bare, 20);
-        let grown = 20 * YardKind::Garden.output(300) / 1000;
+        let days = 20;
+        let given = (0..u64::from(days)).map(|n| Season::of(w.tick + n).grows());
+        let given: u32 = given.sum();
+        let a_day = YardKind::Garden.output(300) * w.season().grows() / 1000;
+        assert_eq!(
+            w.flow(Good::Grain).0,
+            a_day / 1000,
+            "what is shown is whole"
+        );
+        live(&mut w, days);
+        live(&mut bare, days);
+        let grown = YardKind::Garden.output(300) * given / 1_000_000;
         assert!(lead(&w, &bare).abs_diff(grown) <= 1, "{}", lead(&w, &bare));
         assert_eq!(
             YardKind::Garden.output(MOST_LAND),
