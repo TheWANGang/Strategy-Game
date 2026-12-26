@@ -147,7 +147,20 @@ pub(super) struct Rig {
     pub water_y: f64,
     /// It carries goods and does not fish: whether it has any aboard.
     pub cargo: Option<bool>,
+    /// How many people are aboard besides the two who sail it.
+    pub settlers: u32,
 }
+
+/// Where they are, forward and to starboard of amidships (m, before `Rig::size`), and what they have
+/// with them. Whoever has the bow looks out from it.
+const SETTLERS: [(f64, f64, Act, Load); 6] = [
+    (2.45, 0.1, Act::Stand, Load::Staff),
+    (1.2, 0.42, Act::Sit, Load::None),
+    (1.35, -0.42, Act::Stand, Load::Basket),
+    (-1.0, -0.4, Act::Sit, Load::None),
+    (-1.15, 0.45, Act::Stand, Load::Sack),
+    (1.95, -0.3, Act::Sit, Load::None),
+];
 
 pub(super) fn smooth(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
@@ -190,7 +203,7 @@ impl Boat {
     }
 
     fn rig(&self) -> Rig {
-        Rig { seed: self.seed, size: SIZE, water_y: self.water_y, cargo: None }
+        Rig { seed: self.seed, size: SIZE, water_y: self.water_y, cargo: None, settlers: 0 }
     }
 
     fn people(&self, crowd: &mut Crowd) {
@@ -247,7 +260,7 @@ impl Rig {
     pub fn people(&self, n: &Now, crowd: &mut Crowd) {
         let [rise, pitch, roll] = self.sway(crowd.time_s, n);
         let starboard = n.ahead.perp();
-        let mut aboard = |k: u32, x: f64, z: f64, faces: DVec2, act: Act, pace: f64, dress: Dress| {
+        let mut aboard = |k: u32, x: f64, z: f64, faces: DVec2, (act, load): (Act, Load), pace: f64, dress: Dress| {
             // They stand on the floor boards.
             let y = self.water_y + rise + (0.02 + pitch * x + roll * z) * self.size;
             crowd.add(&Citizen {
@@ -256,7 +269,7 @@ impl Rig {
                 ahead: faces,
                 footing: Footing::Floor(y),
                 act,
-                load: Load::None,
+                load,
                 dress,
                 child: false,
                 walked: 0.0,
@@ -264,11 +277,15 @@ impl Rig {
             });
         };
         // One sits aft with the steering oar to hand; the other hauls the net, or looks out.
-        aboard(0, -2.15, 0.1, n.ahead, Act::Sit, 1.0, Dress::Farmer);
+        aboard(0, -2.15, 0.1, n.ahead, (Act::Sit, Load::None), 1.0, Dress::Farmer);
         if n.hauls > 0.0 {
-            aboard(1, -0.05, 0.5, starboard, Act::Draw, n.hauls, Dress::Village);
+            aboard(1, -0.05, 0.5, starboard, (Act::Draw, Load::None), n.hauls, Dress::Village);
         } else {
-            aboard(1, -0.05, 0.5, starboard, Act::Stand, 1.0, Dress::Village);
+            aboard(1, -0.05, 0.5, starboard, (Act::Stand, Load::None), 1.0, Dress::Village);
+        }
+        for (k, (x, z, act, load)) in (0..self.settlers).zip(SETTLERS) {
+            let dress = [Dress::Wayfarer, Dress::Village, Dress::Farmer][k as usize % 3];
+            aboard(2 + k, x, z, n.ahead.rotate(DVec2::from_angle(0.5 * share(self.seed, 20 + k) - 0.25)), (act, load), 1.0, dress);
         }
     }
 }

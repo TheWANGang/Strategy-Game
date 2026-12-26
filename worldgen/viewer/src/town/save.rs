@@ -48,6 +48,9 @@ struct Game {
     turns: u32,
     table: Option<Cards>,
     seen: Seen,
+    /// Where settlers at sea are bound for.
+    #[serde(default)]
+    bound: Vec<voyages::Bound>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -118,10 +121,14 @@ impl Save {
         if n == 0 || n != g.county.towns.len() {
             return Err("its villages do not add up");
         }
-        // All but the first came from one before them, or lie across the water.
-        let overseas = |k: usize| (0..n).all(|o| g.county.road(o, k).is_none());
+        // All but the first came from one before them, or lie across the water. Others may have been
+        // founded from there since.
+        let overseas = |k: usize| (0..k).all(|o| g.county.road(o, k).is_none());
         if g.villages.iter().enumerate().any(|(k, v)| v.from.as_ref().map_or(k > 0 && !overseas(k), |f| f.0 >= k)) {
             return Err("a road goes nowhere");
+        }
+        if g.county.voyages().len() != g.bound.len() || g.county.voyages().iter().any(|v| v.from >= n) {
+            return Err("settlers are lost at sea");
         }
         Ok(())
     }
@@ -166,6 +173,7 @@ impl TownPlay {
             playing: self.turns.playing.clone(),
             turns: self.turns.ended,
             table: self.table.as_ref().map(cards),
+            bound: self.bound.clone(),
             seen: Seen {
                 rank: self.rank,
                 towns_away: self.heard.away.clone(),
@@ -183,7 +191,7 @@ impl TownPlay {
 
     /// Goes on with a saved game, paused, on its villages as the renderer has laid them out again.
     pub fn go_on_with(save: Save, laid: Vec<(PlayedVillage, Vec<DVec2>, Climate)>, trees: impl Fn(DVec2) -> f64) -> Self {
-        let Game { mut county, villages, here, send_to, people_s, speed, labels, log, tempo, playing, turns, table, seen } = save.game;
+        let Game { mut county, villages, here, send_to, people_s, speed, labels, log, tempo, playing, turns, table, seen, bound } = save.game;
         let mut moved = Vec::new();
         let mut out: Vec<Village> = Vec::new();
         for (k, ((mut laid, road, climate), was)) in laid.into_iter().zip(villages).enumerate() {
@@ -210,6 +218,7 @@ impl TownPlay {
         play.turns.tempo = Tempo::named(&tempo).unwrap_or_default();
         play.turns.playing = playing;
         play.turns.ended = turns;
+        play.bound = bound;
         play.speed = speed.min(play.speeds().len() - 1);
         play.table = table.map(|t| ambitions::Table::again(t.game, t.realms, t.picked, t.goes_on));
         play.rank = seen.rank;
@@ -244,7 +253,7 @@ pub(crate) mod tests {
         WorldSpec { preset: "continents".into(), seed: 42, size: 1, players: 4, shape: crate::world::Shape::default() }
     }
 
-    fn saved(p: &TownPlay) -> Save {
+    pub(crate) fn saved(p: &TownPlay) -> Save {
         p.save(world(), false, |_| None)
     }
 
@@ -256,7 +265,7 @@ pub(crate) mod tests {
     }
 
     /// Opens a save on villages with those plots.
-    fn open(save: Save, sites: impl Fn(usize) -> Vec<Site>) -> TownPlay {
+    pub(crate) fn open(save: Save, sites: impl Fn(usize) -> Vec<Site>) -> TownPlay {
         let laid = |(k, v): (usize, Laid)| (PlayedVillage { settlement: 20 + k, hearth: v.hearth, parcel: None, sites: sites(k), grounds: Vec::new(), lanes: if k == 1 { vec![(20, vec![DVec2::ZERO, DVec2::X * 900.0])] } else { Vec::new() } }, vec![DVec2::ZERO, v.hearth], Climate::default());
         let laid = save.villages().into_iter().enumerate().map(laid).collect();
         TownPlay::go_on_with(save, laid, |_| 1.0)

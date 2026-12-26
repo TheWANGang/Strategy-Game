@@ -127,6 +127,8 @@ on one page, once you have two.
 - **Your neighbour asks for goods too.** Send them from a trading post, and you are paid when they arrive.
 - **To have somebody run things for you,** build a guild hall. Three people come forward: choose one, then hand them any page. They say what they mean to do some days before. Press "Not this" to strike it out, or take the page back.
   Tell them what to work towards, if you like: more people, goods or money, or happier people.
+- **To settle across the water,** build a dock, then choose Found a town. Good shores are marked "By boat". Your settlers
+  build a boat and sail there. Build a dock in the new town soon: until then nothing can be sent there.
 - **A mayor founds the next village.** Whoever keeps every page of a town hall is its mayor. When 48 people live there, or the town has no plots left, they pick a
   place next door and send 8 settlers ten days later. A card asks whether they should go now or stay here. One of the
   settlers leads the new village: they build a guild hall and keep it, until you take a page back.
@@ -684,6 +686,13 @@ stream, on open land and in the woods, as far as it has them. It costs what a vi
 grain, 240 wood and 8 idle people, the least educated first. They all go to the new village, which
 has 2 houses for them, but no meat or anything else that people only want. At least one person has
 to stay behind. A road is laid between the two.
+
+**Settlers can also go by sea.** From a town with a finished dock, shores up to 9 km off by water can be settled too, where no
+road from the town goes. Up to four good ones are marked "By boat", and any other place there can be tried the same way. The
+settlers take the same goods and 60 wood for a boat. They build it in 6 days and are at sea for at least 4, at the pace of
+cargo boats. Nobody else can settle there meanwhile, and if there is no room when they land, they come home. The new town has no
+way to any other until it has a dock: then the boat they came in carries goods between the two. The rules are in
+[`voyage.rs`](../../crates/sim/src/town/voyage.rs).
 
 Goods cover 200 m of road a day, by the quickest way, through other villages if need be. Sending them takes no people and
 costs nothing. A track carries 30 goods a day, both ways together. What is more than that waits in the village that
