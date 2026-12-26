@@ -18,7 +18,7 @@ use sim::town::market::{Books, COIN, FAIR_DAYS, MOST_PAY, POCKET, expects};
 use sim::town::merchants::{CARRIES, MERCHANTS_PURSE, Merchant};
 use sim::town::palace::Grade;
 use sim::town::requests::{MOST_ASKED, Request};
-use sim::town::roads::{CART_ROAD_CARRIES, CARTS_GO_FURTHER, BOAT_CARRIES, BOAT_DAYS, BOAT_LOADS_DAYS, BOAT_WOOD, ImproveError, MOST_BOATS, RoadKind, TRACK_CARRIES};
+use sim::town::roads::{CART_ROAD_CARRIES, CARTS_GO_FURTHER, GREAT_ROAD_CARRIES, GREAT_ROADS_GO_FURTHER, BOAT_CARRIES, BOAT_DAYS, BOAT_LOADS_DAYS, BOAT_WOOD, ImproveError, MOST_BOATS, RoadKind, TRACK_CARRIES};
 use sim::town::lanes::BoatError;
 use sim::town::routes::{Going, LEAST_DAYS, MOST_DAYS as MOST_KEPT, Route, RouteError, USUAL_DAYS};
 use sim::town::yard::{LEAST_LAND, WORKSHOP_COST, WORKSHOP_PLACES, YARD_DAYS, Yard, YardKind};
@@ -33,6 +33,7 @@ mod decrees;
 mod desk;
 mod hall;
 mod hand;
+mod laws;
 mod ledger;
 mod loyalty;
 mod realm;
@@ -43,6 +44,8 @@ mod towns;
 mod turns;
 mod views;
 mod workplace;
+mod wishes;
+mod works;
 
 use crate::cdlod::settlement::{Behind, GOVERNORS_LEVEL, HALL_LEVEL, PALACE_LEVEL, ParcelState, Purpose, ROYAL_LEVEL, Site, SiteKind};
 use crate::cdlod::grounds::Fishing;
@@ -747,7 +750,7 @@ impl TownPlay {
     /// what share of it is done.
     pub fn cart_roads(&self) -> Vec<([usize; 2], f64)> {
         let made = |r: &sim::town::roads::Road| match r.kind {
-            RoadKind::CartRoad => Some(1.0),
+            RoadKind::CartRoad | RoadKind::GreatRoad => Some(1.0),
             RoadKind::Track if r.left > 0 => Some(1.0 - f64::from(r.left) / f64::from(r.metres.max(1))),
             RoadKind::Track | RoadKind::Lane => None,
         };
@@ -883,7 +886,7 @@ impl TownPlay {
                 let text = if kind == RoadKind::Lane { format!("A new boat sails between {} and {}", name(a), name(b)) } else { format!("The road from {} to {} is a cart road now. Goods go {CARTS_GO_FURTHER} times as fast", name(a), name(b)) };
                 self.write(if self.county.is_players(a) { a } else { b }, text, Tone::Good);
             }
-            for d in news.delivered {
+            for d in news.delivered.into_iter().filter(|d| !d.for_works) {
                 if !self.county.is_players(d.to) {
                     let text = format!("{} got {} {}, and paid {}", self.villages[d.to].name, d.amount, good_name(d.good).to_lowercase(), coins(d.pays));
                     self.write(d.from, text, Tone::Good);
@@ -900,6 +903,9 @@ impl TownPlay {
             }
             for stir in news.stirs {
                 self.region_heard(stir);
+            }
+            for wrought in news.works {
+                self.works_heard(wrought);
             }
             self.note_rank();
             self.judge_ambitions();
@@ -2151,7 +2157,7 @@ pub(crate) mod tests {
         p
     }
 
-    fn words(shown: egui::FullOutput) -> Vec<(String, egui::Pos2)> {
+    fn words(mut shown: egui::FullOutput) -> Vec<(String, egui::Pos2)> {
         fn within(s: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
             match s {
                 egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect().center())),
@@ -2159,6 +2165,8 @@ pub(crate) mod tests {
                 _ => {}
             }
         }
+        // In debug, egui panics if textures are dropped that nobody has taken.
+        shown.textures_delta.clear();
         let mut out = Vec::new();
         shown.shapes.iter().for_each(|s| within(&s.shape, &mut out));
         out
@@ -3752,6 +3760,9 @@ pub(crate) mod tests {
             for what in ["The regions", "The lands of ", "How it is ruled", "a day"] {
                 assert!(screen.contains(what), "{what} in {screen}");
             }
+            desk.click(&mut p, "Forge", 0.0);
+            assert_eq!(p.county.regions().iter().filter(|r| r.calling() == Some(sim::town::region::Calling::Forge)).count(), 1);
+            assert!(told(&mut desk, &mut p).contains("The forge of your realm"));
             desk.click(&mut p, "Home rule", 0.0);
             assert_eq!(p.county.regions().iter().filter(|r| r.rule == sim::town::region::Rule::Home).count(), 1);
         }
@@ -3784,6 +3795,134 @@ pub(crate) mod tests {
             let screen = told(&mut Desk::new(width, height), &mut p);
             assert!(screen.contains("Northfold breaks away") && screen.contains("You have lost"), "{screen}");
         }
+    }
+
+    /// A kingdom with regions, where a governor's wish is the first thing before the council. Also
+    /// returns their town.
+    fn play_court() -> (TownPlay, usize) {
+        use sim::town::council::{Answer, Matter};
+        let mut p = play_ten();
+        p.end_moment();
+        p.county.draw_regions().expect("mayors enough");
+        for _ in 0..200 {
+            fill_stores(&mut p);
+            pass(&mut p, 1);
+            p.end_moment();
+            match p.county.matters().first().map(|b| b.matter) {
+                Some(Matter::Wish { seat, .. }) => return (p, seat),
+                Some(m) => p.county.answer(m, Answer::No).expect("can be refused"),
+                None => {}
+            }
+        }
+        panic!("nobody wanted anything")
+    }
+
+    #[test]
+    fn a_law_is_made_and_holds() {
+        use sim::town::laws::Law;
+        for (width, height) in WINDOWS {
+            let mut p = play_kingdom_with_roads();
+            p.show_moment(realm::Moment::Laws);
+            let mut desk = Desk::new(width, height);
+            let screen = told(&mut desk, &mut p);
+            assert!(screen.contains("Free movement") && screen.contains("There is room for 2, and you have 0"), "{screen}");
+            desk.click(&mut p, "Make it law", 0.0);
+            let made: Vec<Law> = p.county.laws().iter().map(|m| m.law).collect();
+            assert_eq!(made, [Law::FreeMovement]);
+            let screen = told(&mut desk, &mut p);
+            assert!(screen.contains("Take it back") && screen.contains("It holds for 240 days more"), "{screen}");
+        }
+    }
+
+    #[test]
+    fn a_governor_asks_and_is_refused() {
+        use sim::town::council::Answer;
+        for (width, height) in WINDOWS {
+            let (mut p, seat) = play_court();
+            let name = p.keepers_name(seat);
+            let mut desk = Desk::new(width, height);
+            let screen = told(&mut desk, &mut p);
+            assert!(screen.contains(&format!("{name} wants")) && screen.contains("a grudge"), "{screen}");
+            let m = p.county.matters()[0].matter;
+            p.county.answer(m, Answer::No).expect("can be refused");
+            assert_eq!(p.county.courtier(seat).map(|c| c.grudge), Some(1));
+            p.court.region = Some(seat);
+            p.show_moment(realm::Moment::Regions);
+            let screen = told(&mut desk, &mut p);
+            assert!(screen.contains("Slighted") && screen.contains("They are "), "{screen}");
+        }
+    }
+
+    /// Gives every town of the player's enough for any great work.
+    fn fill_stores(p: &mut TownPlay) {
+        for k in p.our_numbers() {
+            for (_, v) in p.county.towns[k].village.iter_mut() {
+                v.stock = v.stock.with(Good::Grain, 2_000).with(Good::Wood, 2_000).with(Good::Stone, 1_000);
+                v.treasury = 5_000 * COIN;
+            }
+        }
+    }
+
+    #[test]
+    fn a_great_work_is_begun_carried_and_finished() {
+        use sim::town::works::{Share, Work};
+        for (width, height) in WINDOWS {
+            let mut p = play_kingdom_with_roads();
+            p.end_moment();
+            fill_stores(&mut p);
+            assert!(p.needs().iter().any(|(_, n)| n.text.starts_with("No great work")));
+            p.show_moment(realm::Moment::Works);
+            let mut desk = Desk::new(width, height);
+            desk.click(&mut p, "Granary", 0.0);
+            let screen = told(&mut desk, &mut p);
+            for what in ["What to build", "400 wood", "coins now, and", "Who carries it", "your capital"] {
+                assert!(screen.contains(what), "{what} in {screen}");
+            }
+            let begin = screen.lines().find(|l| l.starts_with("Begin the royal granary")).expect("a button").to_string();
+            desk.click(&mut p, &begin, 0.0);
+            let project = p.county.site().expect("begun").project;
+            assert_eq!(project.work, Work::Granary);
+            desk.click(&mut p, "Heavy", 0.0);
+            assert!(p.our_numbers().into_iter().all(|k| p.county.share(k) == Share::Heavy), "the first row is for all");
+            p.end_moment();
+            for _ in 0..200 {
+                fill_stores(&mut p);
+                p.advance(REAL_DAY_S);
+                if p.court.moment == Some(realm::Moment::Built(project)) {
+                    break;
+                }
+                p.end_moment();
+            }
+            assert_eq!(p.court.moment, Some(realm::Moment::Built(project)));
+            assert!(told(&mut desk, &mut p).contains("It is finished"));
+            assert!(!p.log.iter().any(|l| l.text.contains("stone came from")), "loads for it are no news");
+            p.show_moment(realm::Moment::Works);
+            assert!(told(&mut desk, &mut p).contains("What stands"));
+        }
+    }
+
+    #[test]
+    fn a_work_that_waits_says_for_what_and_can_be_given_up() {
+        let mut p = play_kingdom_with_roads();
+        fill_stores(&mut p);
+        let project = sim::town::works::Project { work: sim::town::works::Work::Granary, town: p.our_numbers()[1] };
+        p.county.begin_work(project).expect("all it takes");
+        for _ in 0..60 {
+            for k in p.our_numbers() {
+                for (_, v) in p.county.towns[k].village.iter_mut() {
+                    v.stock = v.stock.with(Good::Stone, 0);
+                }
+            }
+            pass(&mut p, 1);
+        }
+        assert!(p.needs().iter().any(|(_, n)| n.text.ends_with("waits for stone")));
+        p.show_moment(realm::Moment::Works);
+        let mut desk = Desk::new(390.0, 844.0);
+        assert!(told(&mut desk, &mut p).contains("It waits for stone"));
+        desk.click(&mut p, "Give it up", 0.0);
+        assert!(p.county.site().is_some(), "it asks first");
+        desk.click(&mut p, "Give it up, and lose the coins", 0.0);
+        assert!(p.county.site().is_none());
     }
 
     #[test]
@@ -3996,12 +4135,59 @@ pub(crate) mod tests {
                 p.county.draw_regions().expect("mayors enough");
                 let seat = p.county.regions()[0].seat;
                 p.county.stir_region(seat, 550);
+                p.county.call_region(seat, Some(sim::town::region::Calling::Breadbasket));
+                p.court.lost = Some(sim::town::region::Calling::Breadbasket);
+                p.court.leader = Some("Ada".into());
                 p.court.risen = Some(("Northfold".into(), p.county.region_towns(seat)));
                 for (size, on) in [(PC, "pc"), (PHONE, "phone")] {
                     for (m, name) in [(realm::Moment::Regions, "regions"), (realm::Moment::Choices, "choices"), (realm::Moment::Rose, "rising")] {
                         p.show_moment(m);
                         shoot(&mut p, &format!("{on}-{name}"), usual, size);
                     }
+                }
+                let (mut p, seat) = play_court();
+                for (size, on) in [(PC, "pc"), (PHONE, "phone")] {
+                    shoot(&mut p, &format!("{on}-wish"), usual, size);
+                }
+                p.county.answer(p.county.matters()[0].matter, sim::town::council::Answer::No).expect("can be refused");
+                p.court.region = Some(seat);
+                for (size, on) in [(PC, "pc"), (PHONE, "phone")] {
+                    p.show_moment(realm::Moment::Regions);
+                    shoot(&mut p, &format!("{on}-slighted"), usual, size);
+                }
+                p.end_moment();
+                p.turn_to_all();
+                (p.page, p.open) = (Page::Hall, true);
+                shoot(&mut p, "phone-courtiers", usual, PHONE);
+                let mut p = play_kingdom_with_roads();
+                p.end_moment();
+                fill_stores(&mut p);
+                for (size, on) in [(PC, "pc"), (PHONE, "phone")] {
+                    p.show_moment(realm::Moment::Works);
+                    shoot(&mut p, &format!("{on}-works-choose"), usual, size);
+                }
+                let project = sim::town::works::Project { work: sim::town::works::Work::Granary, town: p.our_numbers()[1] };
+                p.county.set_share(p.our_numbers()[2], sim::town::works::Share::Heavy);
+                p.county.begin_work(project).expect("all it takes");
+                for _ in 0..45 {
+                    fill_stores(&mut p);
+                    p.county.step();
+                }
+                for (size, on) in [(PC, "pc"), (PHONE, "phone")] {
+                    for (m, name) in [(realm::Moment::Works, "works"), (realm::Moment::Built(project), "built")] {
+                        p.show_moment(m);
+                        shoot(&mut p, &format!("{on}-{name}"), usual, size);
+                    }
+                }
+                p.end_moment();
+                p.county.make_law(sim::town::laws::Law::GrainReserve).expect("room for it");
+                for _ in 0..30 {
+                    fill_stores(&mut p);
+                    p.county.step();
+                }
+                for (size, on) in [(PC, "pc"), (PHONE, "phone")] {
+                    p.show_moment(realm::Moment::Laws);
+                    shoot(&mut p, &format!("{on}-laws"), usual, size);
                 }
                 let mut p = play_kingdom();
                 shoot(&mut p, "pc-council", usual, PC);

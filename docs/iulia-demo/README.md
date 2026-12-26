@@ -139,6 +139,7 @@ on one page, once you have two.
 - **Every town but your first has a view of you.** The page of the people says how loyal it is and why. One that is let down for long drags
   its feet, then says some turns ahead that it will leave. It then looks after itself, and still trades. Send it goods and keep your
   own people happy, and it may ask to come back.
+- **A kingdom builds great works,** which all its towns carry together. Begin one on the page of the halls, for all towns.
 - **From ten towns your kingdom has regions,** each ruled by a governor from its own capital. See to them under the choices for
   your kingdom: a restless one warns you, then rises, and all its disloyal towns leave together.
 - **To choose where to settle,** open the resources on the map. Every parcel shows what it has, and what none of your towns has
@@ -175,6 +176,7 @@ on one page, once you have two.
 | Loyalty: towns that leave and come back | Done. Rival realms and battles are not started |
 | The crown, its council and its borders | Done, from five towns |
 | Regions, risings, the royal hall and the palace | Done, regions from ten towns |
+| Great works: roads, a granary, a cathedral | Done, one at a time in a kingdom |
 | Towns whose mayors found more, and a ledger of all of them | Done |
 | Founding villages in the parcels around | Done |
 | Sending goods between villages by road | Done, one load at a time |
@@ -532,21 +534,64 @@ A toll counts 4% against the player in villages that have left, and a closed bor
 of the map for them, as woods hide the lines.
 
 **The council** sits once a turn, and no more often than every 12 days. Governors and mayors bring what follows from how things are, up to two matters at a time, and the
-same not again for 120 days. There are two turns, and no fewer than 24 days, to answer. What nobody answers counts 3% against the player in the towns concerned.
+same not again for 120 days, though a governor asks again after 72. There are two turns, and no fewer than 24 days, to answer. What nobody answers counts 3% against the player in the towns concerned.
 
 | Matter | When | Answers |
 |--------|------|---------|
-| A road | Two towns next to each other | Side with one: 6% there, 6% against in the other. Or the crown pays 60 coins a kilometre: 4% in both |
+| A road | Two towns next to each other, once in 120 days | Side with one: 6% there, 6% against in the other. Or the crown pays 60 coins a kilometre: 4% in both |
 | Food | Less than 8 days of it, where another town has 40 | It is sent by cart: 8%, and 3% against in the other town. Refused: 5% against |
 | Relief | Taxes of 10% or more | 3 coins for each person: 8%. Refused: 5% against |
-| A fair | 70% happy | 2 coins for each person: 6%. Refused: 3% against |
+| A fair | 70% happy, nothing else to hear, and none for 480 days | 2 coins for each person: 6%. Refused: 3% against |
 | The border | Makers of crafts and tools want a toll, towns that only trade an open border | 8%. Refused: 5% against |
 | Leaving | A warning is over | Let go, or held back: 4% against in every other town |
 | Home rule | A region's unrest is at 50% | Granted, paid off with coins, or refused, which makes it angrier |
+| A wish | A governor or mayor wants something for themselves, see below | Granted: 8%. A gift of 2 coins for each person, more each time. Refused: 5% against, and a grudge |
+| A lighter load | A town has a heavy share of a great work | It has a fair one from then on, or thinks less of you |
+
+**Governors want things.** Every governor, and every mayor who is under none, wants something, and what they are like decides what: a great road to their town, a
+cathedral in it, to be a warden of the realm, or to govern a town that is now another's. It is told on the page of the halls and with their region. What the player
+does for them unasked counts as well.
+
+- **Each refusal is a grudge,** up to three, as is losing a town to another governor or a promised work that is given up. Each counts 3% against the player in all
+  towns of that governor, and is forgiven after 240 days, or at once when they get what they want. They then want nothing for 180 days.
+- **An able governor is dangerous.** Those who have governed for 48 days, learned it from the keeper before them or are wardens make their region 0.2% more restless a day
+  for each grudge, and others 0.1%. With two grudges an able one leads the region when it rises, and only towns that are at least 75% loyal stay.
+
+The numbers are in `wishes` in [`balance.rs`](../../crates/sim/src/town/balance.rs).
 
 **The capital's town hall** can be made into a royal hall in 48 days, for 120 wood, 60 stone and 300 coins: its tower is built higher, of stone, with a turret at
 either side. With regions it can become a palace in 84 days, for 200 wood, 150 stone and 900 coins: the hall is built anew in stone and slate, with two more turrets.
 They count 2% and 4% for the player in every town, and calm every region. The numbers are in `palace` in [`balance.rs`](../../crates/sim/src/town/balance.rs).
+
+### Laws
+
+A kingdom has room for two lasting laws, and with a palace for a third. People take to one over 96 days, and it cannot be taken back for 240. Who likes a law is told
+before it is made. They fall with the crown.
+
+| Law | What it does | Who likes it | Who minds |
+| --- | --- | --- | --- |
+| Free movement | Every 6 days two people without work go from an unhappy town to the happiest one with beds | Towns at least as happy as the realm, and a market: 3% | Towns less happy by 5% or more: 4% |
+| A grain reserve | Each town puts by a fifth of a day's food a day beyond 15 days of grain, up to 30 days. None goes bad, and it is opened when food runs short | Towns with fewer people in food than the realm: 3% | Those with more, and a breadbasket: 4% |
+| The rights of guilds | 25% more crafts and tools, 5% less of all else | Towns with more people in workshops than the realm, and a forge: 5% | The others: 2% |
+| Local customs | Towns pay 15% less in dues, and regions are 0.1% calmer a day | Towns more than 1.5 km from the capital: 4% | Those nearer: 3% |
+
+The numbers are in `laws` in [`balance.rs`](../../crates/sim/src/town/balance.rs).
+
+### Great works
+
+A kingdom can have one great work under way at a time. It pays the coins at once, and its towns do the rest: they send wood and stone they can spare over the
+roads, and some of their people, who do that much less at home. The player says how much of it each town carries: nothing, a fair share (5% of its people) or a
+heavy one (15%, and more goods), which counts 6% against the player there. A work goes only as far as the goods that have come.
+
+| Work | Takes | Gives |
+| --- | --- | --- |
+| A great road from the capital to a town | For each 100 m: 6 wood, 10 stone, 36 days of work, 20 coins | Goods go four times as fast as on a track, 300 a day, and towns along it are nearer |
+| A royal granary | 400 wood, 160 stone, 500 days of work, 200 coins | Up to 2,000 grain that does not go bad, sent to any town with food for less than 8 days. It counts 2% in every town |
+| A cathedral, out of a finished church | 900 wood, 600 stone, 1,200 days of work, 500 coins | Room for 200 more. It counts 3% in every town |
+
+A granary or a cathedral counts 3% more in its own town. With a fair share from everybody a granary took a scripted player six turns, right after the crown, and
+a cathedral about as long some twenty turns later. The granary and the cathedral are not to be seen in the world yet. The numbers are in `works` in
+[`balance.rs`](../../crates/sim/src/town/balance.rs).
 
 ### Regions
 
@@ -561,14 +606,27 @@ towns to governors by hand. Each has a name, a colour in the view of the borders
 | Distance from the capital | Up to 0.3% more |
 | How it is ruled | Closely 0.3% less, with home rule 0.1% more |
 | A royal hall or a palace | 0.1% or 0.2% less |
+| People keep their own customs by law | 0.1% less |
+| Its governor bears grudges | 0.1% more for each, or 0.2% if they are able |
 | Another region has risen, for 120 days | 0.2% more |
 | Time | 0.1% less |
 
 - **Ruled closely,** its towns think 5% less of the player. With **home rule** they think 6% more, but pay half their dues.
 - **At 40% it is restless,** which is told among what needs the player, with the days that are left. At 50% it asks the council for home rule.
-- **At 100% it rises.** All its towns that are less than 60% loyal leave at once, and the loyal ones too if it ruled itself. They become villages of nobody's, as any town that
+- **At 100% it rises.** All its towns that are less than 60% loyal, or 75% if its governor leads it, leave at once, and the loyal ones too if it ruled itself. They become villages of nobody's, as any town that
   leaves, and can be won back one by one.
 - **A visit** costs 2 coins for each person and takes 20% off. **Another capital** takes 30% off, and the old one minds. Each does so once in 120 days.
+
+A region can also do something for the whole realm. Only one can be each, and people take to it over 48 days:
+
+| It is the realm's | It makes more | It makes less |
+| --- | --- | --- |
+| Breadbasket | 40% more food and drink | 30% less stone, iron, tools and crafts |
+| Forge | 50% more stone, iron, tools and crafts | 25% less food and drink |
+| Market | It pays 60% more dues | 15% less of everything |
+
+Wood is made as before everywhere. Goods get to the others by the roads and routes there are. Such a region knows its worth, which makes it 0.1% more restless a
+day, and if it rises the realm loses what it did.
 
 A large kingdom is therefore harder to hold than a small one: a single town leaves by itself, but a region takes several. The numbers are in `region` in
 [`balance.rs`](../../crates/sim/src/town/balance.rs).
@@ -761,7 +819,7 @@ one for each person, dressed for their job and mostly at it. They stand still wh
   step a day. The balance numbers are the constants at the top of `mod.rs` and the tables in
   `components.rs`. Wood costs, distances and days are first guesses.
 - **More villages:** [`county.rs`](../../crates/sim/src/town/county.rs) holds them, their roads and
-  what is on those, [`merchants.rs`](../../crates/sim/src/town/merchants.rs) what merchants do, [`hall.rs`](../../crates/sim/src/town/hall.rs) the guild hall, [`keeper.rs`](../../crates/sim/src/town/keeper.rs) what its keeper decides, [`loyalty.rs`](../../crates/sim/src/town/loyalty.rs) what towns think of the player, [`crown.rs`](../../crates/sim/src/town/crown.rs) and [`council.rs`](../../crates/sim/src/town/council.rs) what a kingdom has, [`region.rs`](../../crates/sim/src/town/region.rs) its regions, [`palace.rs`](../../crates/sim/src/town/palace.rs) the hall of its capital, and [`settled.rs`](../../crates/sim/src/town/settled.rs) what the neighbour is. [`neighbour.rs`](../../worldgen/viewer/src/cdlod/neighbour.rs) finds places for
+  what is on those, [`merchants.rs`](../../crates/sim/src/town/merchants.rs) what merchants do, [`hall.rs`](../../crates/sim/src/town/hall.rs) the guild hall, [`keeper.rs`](../../crates/sim/src/town/keeper.rs) what its keeper decides, [`loyalty.rs`](../../crates/sim/src/town/loyalty.rs) what towns think of the player, [`crown.rs`](../../crates/sim/src/town/crown.rs) and [`council.rs`](../../crates/sim/src/town/council.rs) what a kingdom has, [`works.rs`](../../crates/sim/src/town/works.rs) its great works, [`region.rs`](../../crates/sim/src/town/region.rs) its regions, [`palace.rs`](../../crates/sim/src/town/palace.rs) the hall of its capital, and [`settled.rs`](../../crates/sim/src/town/settled.rs) what the neighbour is. [`neighbour.rs`](../../worldgen/viewer/src/cdlod/neighbour.rs) finds places for
   new ones and lays them out where the player points, and [`citizens_traders.rs`](../../worldgen/viewer/src/cdlod/citizens_traders.rs) draws
   the traders.
 - **Streets and plots:** [`settlement.rs`](../../worldgen/viewer/src/cdlod/settlement.rs) lays them out. On slopes and

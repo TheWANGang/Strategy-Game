@@ -115,6 +115,25 @@ fn sample_macro(world_xz: vec2<f32>) -> vec4<f32> {
     return macro_at(at);
 }
 
+// How deep the wide bed of the sea lies at a point (m), without the small relief: `sample_macro`
+// for a place known to be under the sea, at a fraction of its cost.
+fn broad_sea_depth(world_xz: vec2<f32>) -> f32 {
+    let w = i32(p.dims.y);
+    let h = i32(p.dims.z);
+    let do_wrap = p.misc.z > 0.5;
+    let uv = (world_xz + shore_warp(world_xz)) / p.dims.w - 0.5;
+    let i0 = vec2<i32>(floor(uv));
+    let wx = bspline_w(fract(uv.x));
+    let wy = bspline_w(fract(uv.y));
+    var bed = 0.0;
+    for (var k = 0; k < 16; k++) {
+        let xx = wrap_coord(i0.x + (k & 3) - 1, w, do_wrap);
+        let yy = clamp(i0.y + (k >> 2u) - 1, 0, h - 1);
+        bed += textureLoad(macro_tex, vec2<i32>(xx, yy), 0).r * wx[k & 3] * wy[k >> 2u];
+    }
+    return (p.misc.w - bed) * p.misc.x;
+}
+
 fn macro_at(world_xz: vec2<f32>) -> vec4<f32> {
     let w = i32(p.dims.y);
     let h = i32(p.dims.z);

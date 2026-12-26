@@ -1104,7 +1104,7 @@ pub mod shot {
         let mut picture = back(size);
         for frame in 0..4 {
             let input = egui::RawInput { screen_rect: Some(screen), time: Some(f64::from(frame)), ..Default::default() };
-            let out = ctx.run_ui(input, |ui| show(ui.ctx(), &style));
+            let mut out = ctx.run_ui(input, |ui| show(ui.ctx(), &style));
             let changes = out.textures_delta.set.iter().flat_map(|(id, all)| all.iter().map(move |d| (*id, d)));
             for (id, delta) in changes {
                 let egui::ImageData::Color(new) = &delta.image;
@@ -1118,6 +1118,7 @@ pub mod shot {
                     _ => _ = textures.insert(id, (**new).clone()),
                 }
             }
+            out.textures_delta.clear();
             if frame == 3 {
                 for p in ctx.tessellate(out.shapes, 1.0) {
                     let egui::epaint::Primitive::Mesh(mesh) = p.primitive else { continue };

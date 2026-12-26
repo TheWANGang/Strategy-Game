@@ -74,7 +74,7 @@ fn light_dab(c: vec2<i32>, idx: u32) {
     let art = max(u.eye.w, GROUND_PX_MIN_M);
     if g.b > 0.5 {
         col = lt_shade(id, emissive_shade(tone));
-    } else if id == MAT_WATER {
+    } else if is_water_mat(id) {
         // Water's level (art/ground.wgsl water_look) steps into the palette with a narrow,
         // world-fixed dither (2 art px cells) that only frays the band edges, and cast shadow takes a shade off it (foam stays white).
         var wl = g.g * 5.0;

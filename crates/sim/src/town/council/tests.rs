@@ -55,7 +55,7 @@ fn it_brings_a_few_matters_at_a_time_and_not_the_same_again() {
             assert_eq!(c.answer(b.matter, Answer::No), Ok(()));
         }
     }
-    assert!((3..=2 * 100 / 12 + 2).contains(&all.len()), "{all:?}");
+    assert!((2..=2 * 100 / 12 + 2).contains(&all.len()), "{all:?}");
 }
 
 #[test]

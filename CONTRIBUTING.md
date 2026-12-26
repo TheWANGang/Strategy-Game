@@ -85,6 +85,13 @@ cargo test --workspace
 ./scripts/check-architecture.sh
 ```
 
+The world viewer is a workspace of its own. CI runs its tests too, so if your change
+reaches it, run them in `worldgen/viewer`:
+
+```bash
+cargo test --release --locked
+```
+
 The architecture check needs `jq`.
 
 ## Adding a crate

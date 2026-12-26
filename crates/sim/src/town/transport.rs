@@ -11,7 +11,7 @@ use super::Good;
 use super::county::{County, Shipment};
 use super::lanes::Aboard;
 use super::roads::{BOAT_CARRIES, BOAT_LOADS_DAYS, NO_LONGER_THAN, Road, RoadKind};
-use crate::ecs::Fnv;
+use crate::ecs::{Fnv, StateHash};
 
 /// Nobody looks further ahead than this for when goods would be there (days).
 const LOOKS_AHEAD: u32 = 400;
@@ -26,6 +26,9 @@ pub struct Load {
     pub amount: u32,
     /// What a neighbour has put by for all of it.
     pub pays: u32,
+    /// It is for a great work and not for the village ([`super::works`]).
+    #[serde(default)]
+    pub for_works: bool,
 }
 
 impl Load {
@@ -49,6 +52,7 @@ impl Load {
         h.write_u8(self.good as u8);
         h.write_u32(self.amount);
         h.write_u32(self.pays);
+        self.for_works.hash_into(h);
     }
 }
 
@@ -63,7 +67,7 @@ fn quickest(roads: &[Road], from: usize, to: usize) -> Option<(Vec<usize>, u32)>
 }
 
 /// The same, over those roads that `may` be taken from a village.
-fn quickest_by(
+pub(super) fn quickest_by(
     roads: &[Road],
     from: usize,
     to: usize,
@@ -309,6 +313,7 @@ impl County {
             good: Good::Grain,
             amount,
             pays: 0,
+            for_works: false,
         });
         let mut there = 0;
         for day in 0..LOOKS_AHEAD {
@@ -341,7 +346,10 @@ impl County {
     /// Puts goods that were taken out of a village's stock on their way, or as many as there is
     /// room for today.
     pub(super) fn dispatch(&mut self, load: Load) {
-        let same = |l: &&mut Load| (l.from, l.to, l.good) == (load.from, load.to, load.good);
+        let same = |l: &&mut Load| {
+            let of = |l: &Load| (l.from, l.to, l.good, l.for_works);
+            of(l) == of(&load)
+        };
         match self.waiting.last_mut().filter(same) {
             Some(last) => {
                 last.amount += load.amount;
@@ -372,6 +380,7 @@ impl County {
                 pays: l.pays,
                 way: part.way,
                 aboard: part.aboard,
+                for_works: l.for_works,
             });
         }
     }

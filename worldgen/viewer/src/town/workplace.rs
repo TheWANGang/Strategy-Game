@@ -8,6 +8,7 @@ use super::ledger::{beside, building_icon, card, good_icon, heading, many};
 use super::*;
 use crate::style::{Icon, NARROW};
 use eframe::egui::{Button, Rect, vec2};
+use sim::town::works::CATHEDRAL_SEATS;
 
 const WIDE: f32 = 360.0;
 
@@ -249,7 +250,7 @@ impl TownPlay {
         self.output(&mut a, b.kind, job);
         let served = |able: u32, each_serves: u32| format!("{able} of {}", a.of_kind * each_serves);
         let service = match b.kind {
-            BuildingKind::Church => Some(("Can serve", served(t.seats(), SEATS))),
+            BuildingKind::Church => Some(("Can serve", format!("{} of {}", t.seats(), a.of_kind * SEATS + if t.has_cathedral() { CATHEDRAL_SEATS } else { 0 }))),
             BuildingKind::Schoolhouse => Some(("Can serve", served(t.pupils(), PUPILS))),
             BuildingKind::Alehouse => Some(("Guests a day", format!("{} of {}", t.alehouse_guests(), t.alehouse_seats()))),
             _ => None,

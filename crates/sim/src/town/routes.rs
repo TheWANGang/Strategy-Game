@@ -271,6 +271,7 @@ impl County {
                     good: r.good,
                     amount,
                     pays: 0,
+                    for_works: false,
                 });
             }
         }

@@ -251,6 +251,7 @@ impl TownPlay {
         out.extend(self.would_return().into_iter().filter_map(|k| Some((k, self.loyalty_note(k, false)?))));
         out.extend(self.council_notes());
         out.extend(self.region_notes());
+        out.extend(self.works_notes());
         out.sort_by_key(|(_, n)| match n.tone {
             Tone::Poor => 0,
             Tone::Good => 1,

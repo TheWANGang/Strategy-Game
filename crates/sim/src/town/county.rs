@@ -20,6 +20,7 @@ use super::council::{Council, Heard};
 use super::crown::Crown;
 use super::decrees::{Decree, Standing};
 use super::lanes::Aboard;
+use super::laws::Laws;
 use super::loyalty::{Change, Tie};
 use super::merchants::{Deal, Merchant};
 use super::region::{Regions, Stir};
@@ -27,6 +28,8 @@ use super::requests::Request;
 use super::roads::{Road, RoadKind};
 use super::routes::Route;
 use super::transport::Load;
+use super::wishes::Courtier;
+use super::works::{Works, Wrought};
 use super::{BuildingKind, FIRST_PEOPLE, Good, Plot, Resources, Stock, Town};
 use crate::ecs::{Fnv, StateHash};
 
@@ -49,6 +52,9 @@ pub struct Shipment {
     /// The boats that take it over those lanes.
     #[serde(default)]
     pub(super) aboard: Vec<Aboard>,
+    /// It is for a great work and not for the village ([`super::works`]).
+    #[serde(default)]
+    pub for_works: bool,
 }
 
 /// Why goods were not sent. Nothing has changed then.
@@ -107,6 +113,8 @@ pub struct News {
     pub roads: Vec<(RoadKind, [usize; 2])>,
     /// In the regions of a kingdom.
     pub stirs: Vec<Stir>,
+    /// Of the great works.
+    pub works: Vec<Wrought>,
 }
 
 /// The villages and what is on the roads between them.
@@ -137,6 +145,12 @@ pub struct County {
     pub(super) council: Council,
     pub(super) charter: Charter,
     pub(super) regions: Regions,
+    #[serde(default)]
+    pub(super) works: Works,
+    #[serde(default)]
+    pub(super) courtiers: Vec<Courtier>,
+    #[serde(default)]
+    pub(super) laws: Laws,
 }
 
 impl County {
@@ -161,6 +175,9 @@ impl County {
             council: Council::default(),
             charter: Charter::default(),
             regions: Regions::default(),
+            works: Works::default(),
+            courtiers: Vec::new(),
+            laws: Laws::default(),
         }
     }
 
@@ -357,6 +374,7 @@ impl County {
             good,
             amount,
             pays,
+            for_works: false,
         });
         Ok(())
     }
@@ -372,6 +390,7 @@ impl County {
                 good,
                 amount,
                 pays: 0,
+                for_works: false,
             });
         }
     }
@@ -409,6 +428,11 @@ impl County {
         let there = |s: &Shipment| s.left == 0;
         let delivered: Vec<Shipment> = self.shipments.extract_if(.., |s| there(s)).collect();
         for s in &delivered {
+            if s.for_works {
+                let over = self.bring_to_site(s);
+                self.towns[s.to].add_stock(s.good, over);
+                continue;
+            }
             // Before it is there.
             let wanted = self.lacks(s.to, s.good);
             self.towns[s.to].add_stock(s.good, s.amount);
@@ -437,6 +461,8 @@ impl County {
             }
         }
         self.loses_crown();
+        let works = self.work_on_works();
+        self.abide();
         self.share_stores();
         let (heard, left) = self.sit(&would_leave);
         changed.extend(left.into_iter().map(|k| (k, Change::Left)));
@@ -451,6 +477,7 @@ impl County {
             heard,
             roads,
             stirs,
+            works,
         }
     }
 
@@ -475,6 +502,7 @@ impl County {
             for n in [s.amount, s.days, s.left, s.pays] {
                 h.write_u32(n);
             }
+            s.for_works.hash_into(&mut h);
             for k in &s.way {
                 h.write_u64(*k as u64);
             }
@@ -514,6 +542,11 @@ impl County {
         self.council.hash_into(&mut h);
         self.charter.hash_into(&mut h);
         self.regions.hash_into(&mut h);
+        self.works.hash_into(&mut h);
+        self.laws.hash_into(&mut h);
+        for c in &self.courtiers {
+            c.hash_into(&mut h);
+        }
         h.finish()
     }
 }

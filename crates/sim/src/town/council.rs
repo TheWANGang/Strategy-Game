@@ -13,6 +13,8 @@ use super::crown::Border;
 use super::hall::Title;
 use super::loyalty::{FAIR_TAX, Faith};
 use super::region::Rule;
+use super::wishes::{COVETED, Wish};
+use super::works::Share;
 use super::{Good, Town};
 use crate::ecs::{Fnv, StateHash};
 
@@ -38,6 +40,10 @@ pub enum Matter {
     Leave(usize),
     /// A restless region demands to rule itself ([`super::region`]). By its capital.
     HomeRule(usize),
+    /// A town that carries a heavy load of a great work asks for a fair one ([`super::works`]).
+    Burden(usize),
+    /// A governor or mayor asks for something for themselves ([`super::wishes`]). By their own town.
+    Wish { seat: usize, wish: Wish },
 }
 
 /// What the crown can say to a matter.
@@ -48,7 +54,7 @@ pub enum Answer {
     /// Not so. Of a road: for the second.
     No,
     /// Of a road: the crown pays for it, and both have what they want. Of a region: it is given
-    /// coins, and is ruled as before.
+    /// coins, and is ruled as before. Of a wish: a gift instead, and they go on wanting it.
     Pay,
 }
 
@@ -61,6 +67,8 @@ pub struct Outcome {
     pub coins: u32,
     /// How much more or less restless a region gets, in thousandths.
     pub unrest: i32,
+    /// Who at the court has so many grudges more against the crown, or less.
+    pub grudges: Vec<(usize, i32)>,
 }
 
 /// Why a matter was not decided. Nothing has changed then.
@@ -106,12 +114,17 @@ pub(super) struct Council {
 }
 
 impl Matter {
-    /// Whether the council can settle it by itself. The border is the crown's, and so is who stays and who rules.
+    /// Whether the council can settle it by itself. The border is the crown's,
+    /// and so is who stays, who rules and who carries what.
     #[must_use]
     pub const fn is_small(self) -> bool {
         !matches!(
             self,
-            Self::Border { .. } | Self::Leave(_) | Self::HomeRule(_)
+            Self::Border { .. }
+                | Self::Leave(_)
+                | Self::HomeRule(_)
+                | Self::Burden(_)
+                | Self::Wish { .. }
         )
     }
 
@@ -123,8 +136,10 @@ impl Matter {
             Self::Food { town, from, .. } => vec![town, from],
             Self::Relief(town)
             | Self::Fair(town)
+            | Self::Burden(town)
             | Self::Border { town, .. }
             | Self::HomeRule(town)
+            | Self::Wish { seat: town, .. }
             | Self::Leave(town) => vec![town],
         }
     }
@@ -132,7 +147,9 @@ impl Matter {
     #[must_use]
     pub const fn answers(self) -> &'static [Answer] {
         match self {
-            Self::Road(_) | Self::HomeRule(_) => &[Answer::Yes, Answer::No, Answer::Pay],
+            Self::Road(_) | Self::HomeRule(_) | Self::Wish { .. } => {
+                &[Answer::Yes, Answer::No, Answer::Pay]
+            }
             _ => &[Answer::Yes, Answer::No],
         }
     }
@@ -146,15 +163,25 @@ impl Matter {
             Self::Border { .. } => 4,
             Self::Leave(_) => 5,
             Self::HomeRule(_) => 6,
+            Self::Burden(_) => 7,
+            Self::Wish { .. } => 8,
+        }
+    }
+
+    /// For how many days nothing like it is brought again.
+    const fn again_days(self) -> u64 {
+        match self {
+            Self::Fair(_) => FAIR_AGAIN_DAYS,
+            Self::Wish { .. } => WISH_AGAIN_DAYS,
+            _ => AGAIN_DAYS,
         }
     }
 
     /// Whether one was heard so lately that the other has to wait. The border is everybody's,
-    /// and no town is at odds with one after the other.
+    /// and one fair or dispute over a road is enough for a while.
     fn is_like(self, other: Self) -> bool {
         let same = match self {
-            Self::Border { .. } => true,
-            Self::Road(both) => other.towns().iter().any(|t| both.contains(t)),
+            Self::Border { .. } | Self::Fair(_) | Self::Road(_) => true,
             Self::Food { town, .. } => other.towns().first() == Some(&town),
             _ => self.towns() == other.towns(),
         };
@@ -207,7 +234,27 @@ impl County {
                 (vec![(town, HELPED)], people(town) * RELIEF_EACH)
             }
             (Matter::Fair(town), Answer::Yes) => (vec![(town, FEASTED)], people(town) * FAIR_EACH),
-            (Matter::Border { town, .. }, Answer::Yes) => (vec![(town, HELPED)], 0),
+            (Matter::Border { town, .. } | Matter::Burden(town), Answer::Yes) => {
+                (vec![(town, HELPED)], 0)
+            }
+            (Matter::Wish { seat, wish }, Answer::Yes) => {
+                let mut minds = vec![(seat, HELPED)];
+                match wish {
+                    Wish::Work(_) => {}
+                    Wish::Title => {
+                        let others = self.courtiers().iter().filter(|c| c.seat != seat);
+                        minds.extend(others.map(|c| (c.seat, -JEALOUS)));
+                    }
+                    Wish::Town(town) => {
+                        minds.extend(self.rival(town).map(|k| (k, -SLIGHTED)));
+                    }
+                }
+                (minds, self.wish_costs(seat, wish))
+            }
+            (Matter::Wish { seat, .. }, Answer::Pay) => {
+                let gifts = self.courtier(seat).map_or(0, |c| c.gifts);
+                (Vec::new(), people(seat) * GIFT_EACH * (gifts + 1))
+            }
             (Matter::Fair(town), _) => (vec![(town, -SLIGHTED / 2)], 0),
             (Matter::Leave(_) | Matter::HomeRule(_), Answer::Yes) => (Vec::new(), 0),
             (Matter::HomeRule(seat), Answer::Pay) => {
@@ -223,9 +270,14 @@ impl County {
                 let others = others.filter(|k| *k != town);
                 (others.map(|k| (k, -HELD_BACK)).collect(), 0)
             }
-            (Matter::Food { town, .. } | Matter::Relief(town) | Matter::Border { town, .. }, _) => {
-                (vec![(town, -REFUSED)], 0)
-            }
+            (
+                Matter::Food { town, .. }
+                | Matter::Relief(town)
+                | Matter::Border { town, .. }
+                | Matter::Burden(town)
+                | Matter::Wish { seat: town, .. },
+                _,
+            ) => (vec![(town, -REFUSED)], 0),
         };
         let mut minds = minds;
         // The capital thinks what the crown does.
@@ -236,10 +288,24 @@ impl County {
             (Matter::HomeRule(_), Answer::No) => DENIED,
             _ => 0,
         };
+        let grudges = match (m, a) {
+            (Matter::Wish { seat, wish }, Answer::Yes) => {
+                let had = self.courtier(seat).map_or(0, |c| c.grudge.cast_signed());
+                let rival = match wish {
+                    Wish::Town(town) => self.rival(town).filter(|k| self.courtier(*k).is_some()),
+                    _ => None,
+                };
+                let rival = rival.map(|k| (k, COVETED));
+                std::iter::once((seat, -had)).chain(rival).collect()
+            }
+            (Matter::Wish { seat, .. }, Answer::No) => vec![(seat, 1)],
+            _ => Vec::new(),
+        };
         Outcome {
             minds,
             coins,
             unrest,
+            grudges,
         }
     }
 
@@ -257,6 +323,7 @@ impl County {
             minds,
             coins,
             unrest,
+            grudges,
         } = self.outcome(m, a);
         let seat = self.seat();
         let has = self.towns[seat].treasury();
@@ -264,6 +331,20 @@ impl County {
             return Err(CouncilError::CannotPay { needs: coins });
         }
         self.council.waiting.remove(at);
+        for (who, by) in grudges {
+            self.slight(who, by);
+        }
+        if let (Matter::Wish { seat, wish }, Answer::Yes) = (m, a) {
+            // A great work takes its coins itself.
+            for (town, by) in minds {
+                self.minds_council(town, by);
+            }
+            self.grant(seat, wish);
+            return Ok(());
+        }
+        if let (Matter::Wish { seat, .. }, Answer::Pay) = (m, a) {
+            self.had_gift(seat);
+        }
         self.towns[seat].set_treasury(has - coins);
         self.share_treasury(seat);
         for (town, by) in minds {
@@ -280,7 +361,8 @@ impl County {
                     self.towns[town].gives_out(part);
                 }
             }
-            (Matter::Relief(town) | Matter::Fair(town), Answer::Yes) => {
+            (Matter::Relief(town) | Matter::Fair(town), Answer::Yes)
+            | (Matter::Wish { seat: town, .. }, Answer::Pay) => {
                 self.towns[town].gives_out(coins);
             }
             (Matter::Road(both), Answer::Pay) => {
@@ -299,6 +381,7 @@ impl County {
                 Answer::Yes,
             ) => self.haul(from, town, good, amount),
             (Matter::Leave(town), Answer::Yes) => _ = self.let_go(town),
+            (Matter::Burden(town), Answer::Yes) => _ = self.set_share(town, Share::Fair),
             (Matter::Leave(town), Answer::No) => self.hold(town),
             _ => {}
         }
@@ -311,6 +394,7 @@ impl County {
     pub(super) fn sit(&mut self, would_leave: &[usize]) -> (Vec<Heard>, Vec<usize>) {
         let (mut out, mut left) = (Vec::new(), Vec::new());
         let today = self.today();
+        self.aspire();
         if !self.has_council() {
             for town in would_leave {
                 if self.let_go(*town) {
@@ -341,6 +425,9 @@ impl County {
                 if let Matter::HomeRule(seat) = b.matter {
                     self.stir_region(seat, DENIED);
                 }
+                if let Matter::Wish { seat, .. } = b.matter {
+                    self.slight(seat, 1);
+                }
             }
         }
         // One that left may have been in another matter.
@@ -359,7 +446,7 @@ impl County {
             self.council.sat = today;
             self.council
                 .past
-                .retain(|(_, day)| today < day + AGAIN_DAYS);
+                .retain(|(m, day)| today < day + m.again_days());
             for m in self.troubles() {
                 if self.council.waiting.len() >= MOST_WAITING {
                     break;
@@ -426,6 +513,11 @@ impl County {
             && match m {
                 Matter::Leave(town) => self.faith(town) == Faith::Leaving,
                 Matter::Border { to, .. } => self.border() != to,
+                Matter::Burden(town) => self.is_burdened(town),
+                Matter::Wish { seat, wish } => {
+                    let wants = self.courtier(seat).and_then(|c| c.wish);
+                    wants == Some(wish) && self.could_grant(seat, wish)
+                }
                 Matter::HomeRule(seat) => {
                     let r = self.region(seat);
                     r.is_some_and(|r| r.rule != Rule::Home && r.is_stirring())
@@ -449,8 +541,8 @@ impl County {
             .collect();
         let mut all = Vec::new();
         for k in spoken.iter().copied() {
-            // Common stores see to it without being asked.
-            if !self.shares_stores() {
+            // Common stores and granaries see to it without being asked.
+            if !self.shares_stores() && !self.has_grain() {
                 all.extend(self.asks_for_food(k, &own));
             }
         }
@@ -459,12 +551,16 @@ impl County {
             if i32::from(t.usual_tax().get()) >= FAIR_TAX + TAXED {
                 all.push(Matter::Relief(k));
             }
-            all.extend(self.asks_for_border(k));
-            if t.happiness() >= FESTIVE && self.faith(k) == Faith::Steady {
-                all.push(Matter::Fair(k));
+            if self.is_burdened(k) {
+                all.push(Matter::Burden(k));
             }
+            all.extend(self.asks_for_border(k));
         }
         all.extend(self.quarrel(&spoken));
+        for c in self.courtiers() {
+            let wish = c.wish.filter(|w| self.could_grant(c.seat, *w));
+            all.extend(wish.map(|wish| Matter::Wish { seat: c.seat, wish }));
+        }
         let last = |m: &Matter| {
             let same = self.council.past.iter().filter(|p| p.0.code() == m.code());
             same.map(|p| p.1).max()
@@ -473,7 +569,15 @@ impl County {
         // Nothing is more pressing than a region that is about to rise.
         let seats = self.regions().iter().map(|r| r.seat);
         let regions = seats.filter(|k| self.demands(*k)).map(Matter::HomeRule);
-        regions.chain(all).collect()
+        // A fair can wait until there is nothing else.
+        let merry = |k: &usize| {
+            let happy = self.towns[*k].happiness() >= FESTIVE;
+            *k != self.seat() && happy && self.faith(*k) == Faith::Steady
+        };
+        let merriest = spoken.iter().copied().filter(merry);
+        let merriest = merriest.max_by_key(|k| self.towns[*k].happiness());
+        let fair = merriest.map(Matter::Fair);
+        regions.chain(all).chain(fair).collect()
     }
 
     fn asks_for_food(&self, town: usize, own: &[usize]) -> Option<Matter> {
@@ -490,6 +594,14 @@ impl County {
         let t = &self.towns[town];
         let has: u32 = Good::FOOD.iter().map(|g| t.stock().get(*g)).sum();
         has / t.population().max(1)
+    }
+
+    pub(super) fn is_hungry(&self, town: usize) -> bool {
+        self.food_days(town) < HUNGRY_DAYS
+    }
+
+    fn is_burdened(&self, town: usize) -> bool {
+        self.site().is_some() && self.share(town) == Share::Heavy
     }
 
     pub(super) fn has_plenty(&self, town: usize) -> bool {
@@ -557,6 +669,7 @@ impl StateHash for Matter {
                 h.write_u32(*amount);
             }
             Self::Border { to, .. } => h.write_u8(*to as u8),
+            Self::Wish { wish, .. } => wish.hash_into(h),
             _ => {}
         }
     }

@@ -118,6 +118,7 @@ fn nothing_paid_for_is_lost_when_a_load_goes_in_parts() {
         to: 1,
         good: Good::Wood,
         amount: 100,
+        for_works: false,
         pays: 1_001,
     };
     let parts = [30, 30, 30, 30].map(|n| l.split(n));

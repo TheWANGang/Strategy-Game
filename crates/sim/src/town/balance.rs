@@ -261,6 +261,9 @@ pub mod roads {
     pub(in crate::town) const NO_LONGER_THAN: u32 = 2;
     /// How many times as far goods get on a cart road in a day as on a track.
     pub const CARTS_GO_FURTHER: u32 = 2;
+    /// The same of a great road.
+    pub const GREAT_ROADS_GO_FURTHER: u32 = 4;
+    pub const GREAT_ROAD_CARRIES: u32 = 300;
     /// What each 100 m of track takes to be made into a cart road.
     pub const CART_ROAD_100_M: [(Good, u32); 2] = [(Good::Wood, 2), (Good::Stone, 3)];
     /// How many metres of one are made in a day.
@@ -565,6 +568,117 @@ pub mod palace {
     pub(in crate::town) const FOR_PALACE: i32 = 40;
 }
 
+/// The great works of a kingdom. Loyalty is in thousandths, as in [`loyalty`].
+pub mod works {
+    use super::*;
+
+    /// What a great road takes for each 100 m that is not one yet: goods, days of work and coins.
+    pub const ROAD_100_M: [(Good, u32); 2] = [(Good::Wood, 6), (Good::Stone, 10)];
+    pub const ROAD_LABOUR_100_M: u32 = 36;
+    pub const ROAD_COINS_100_M: u32 = 20 * COIN;
+    pub const GRANARY_GOODS: [(Good, u32); 2] = [(Good::Wood, 400), (Good::Stone, 160)];
+    pub const GRANARY_LABOUR: u32 = 500;
+    pub const GRANARY_COINS: u32 = 200 * COIN;
+    pub const CATHEDRAL_GOODS: [(Good, u32); 2] = [(Good::Wood, 900), (Good::Stone, 600)];
+    pub const CATHEDRAL_LABOUR: u32 = 1200;
+    pub const CATHEDRAL_COINS: u32 = 500 * COIN;
+
+    /// The people of a town who are away for a fair share, and for a heavy one.
+    pub const FAIR_HANDS: Permille = Permille::new(50);
+    pub const HEAVY_HANDS: Permille = Permille::new(150);
+    /// The most goods it then sends at a time, and what it keeps of each beyond its daily needs.
+    pub(in crate::town) const FAIR_GOODS: (u32, u32) = (12, 60);
+    pub(in crate::town) const HEAVY_GOODS: (u32, u32) = (40, 10);
+    /// Days between one load and the next.
+    pub(in crate::town) const SENDS_EVERY: u64 = 4;
+    /// One part in so many of the work can be done before any goods have come.
+    pub(in crate::town) const BREAKS_GROUND: u32 = 10;
+
+    /// How much grain a granary holds, and how much it takes in a day of what its town has beyond
+    /// so many days' worth.
+    pub const GRANARY_HOLDS: u32 = 2_000;
+    pub(in crate::town) const GRANARY_TAKES: u32 = 20;
+    pub(in crate::town) const GRANARY_LEAVES_DAYS: u32 = 20;
+    /// How many days' worth it sends to a town that is short of food.
+    pub(in crate::town) const GRANARY_SENDS_DAYS: u32 = 15;
+    /// How many more people find a place in a cathedral than in its church.
+    pub const CATHEDRAL_SEATS: u32 = 200;
+
+    /// How much a load counts against the crown in a town while there is work, and for it that the
+    /// work is theirs.
+    pub(in crate::town) const FOR_FAIR: i32 = 10;
+    pub(in crate::town) const FOR_HEAVY: i32 = 60;
+    pub(in crate::town) const FOR_THEIRS: i32 = 40;
+    /// How much a finished work counts in every town, however many there are, and how much more in
+    /// its own.
+    pub(in crate::town) const FOR_GRANARY: i32 = 20;
+    pub(in crate::town) const FOR_CATHEDRAL: i32 = 30;
+    pub(in crate::town) const FOR_OWN: i32 = 30;
+}
+
+/// The lasting laws of a kingdom. Loyalty and unrest are in thousandths.
+pub mod laws {
+
+    /// How many there is room for without a palace.
+    pub const MOST_LAWS: usize = 2;
+    /// Days until people have wholly taken to one, and until it can be taken back.
+    pub const LAW_TAKES_DAYS: u32 = 96;
+    pub const LAW_STANDS_DAYS: u64 = 240;
+
+    /// How much less happy a town has to be for its people to go to another, how many go at a time
+    /// and how often, and how many have to live there.
+    pub(in crate::town) const LESS_HAPPY: u16 = 50;
+    pub(in crate::town) const MOVE_AT_ONCE: u32 = 2;
+    pub(in crate::town) const MOVES_EVERY_DAYS: u64 = 6;
+    pub(in crate::town) const MOVES_FROM: u32 = 16;
+    pub(in crate::town) const MOVEMENT_PLEASES: i32 = 30;
+    pub(in crate::town) const MOVEMENT_ANNOYS: i32 = 40;
+
+    /// What a reserve leaves a town, holds and gives at a time, in days of food for everybody. One
+    /// in so many people's day of food is put by each day.
+    pub(in crate::town) const RESERVE_LEAVES_DAYS: u32 = 15;
+    pub const RESERVE_HOLDS_DAYS: u32 = 30;
+    pub(in crate::town) const RESERVE_GIVES_DAYS: u32 = 10;
+    pub(in crate::town) const RESERVE_TAKES: u32 = 5;
+    pub(in crate::town) const RESERVE_PLEASES: i32 = 30;
+    pub(in crate::town) const RESERVE_ANNOYS: i32 = 40;
+
+    /// Percent of the usual that workshops make under the rights of guilds, and that others do.
+    pub const GUILDS_MAKE: u32 = 125;
+    pub const OTHERS_MAKE: u32 = 95;
+    pub(in crate::town) const GUILDS_PLEASE: i32 = 50;
+    pub(in crate::town) const GUILDS_ANNOY: i32 = 20;
+
+    /// Percent of the dues that are paid where people keep their own customs.
+    pub const CUSTOMS_DUES: u32 = 85;
+    pub(in crate::town) const CUSTOMS_CALM: i32 = 1;
+    pub(in crate::town) const CUSTOMS_PLEASE: i32 = 40;
+    pub(in crate::town) const CUSTOMS_ANNOY: i32 = 30;
+}
+
+/// What governors want, and what they do if they do not get it. Loyalty and unrest are in
+/// thousandths.
+pub mod wishes {
+    use super::*;
+
+    /// Days until somebody new at the court wants something, and until one who had what they
+    /// wanted wants something else.
+    pub(in crate::town) const SETTLES_DAYS: u64 = 24;
+    pub(in crate::town) const RESTS_DAYS: u64 = 180;
+    pub const MOST_GRUDGES: u32 = 3;
+    /// Days until one is forgiven.
+    pub(in crate::town) const FORGIVES_DAYS: u64 = 240;
+    /// How much each counts in the towns of that governor.
+    pub(in crate::town) const GRUDGE_EACH: i32 = 30;
+    /// How much more restless their region gets for each in a day, if they are able.
+    pub(in crate::town) const ABLE_STIRS: i32 = 2;
+    /// The grudges that a governor has when a town of theirs goes to another.
+    pub(in crate::town) const COVETED: i32 = 1;
+    /// From so many on an able governor leads a rising, and only towns at least so loyal stay then.
+    pub const LEADS: u32 = 2;
+    pub const LED: Permille = Permille::new(750);
+}
+
 /// Regions and their unrest, which is in thousandths, as loyalty is.
 pub mod region {
     use super::*;
@@ -605,6 +719,18 @@ pub mod region {
     pub(in crate::town) const RIPPLES: i32 = 2;
     pub(in crate::town) const RIPPLES_DAYS: u64 = 120;
 
+    /// What a region with a calling makes of what it is for and of the rest, in percent of the
+    /// usual, and the dues that a market pays.
+    pub const BASKET_FEEDS: u32 = 140;
+    pub const BASKET_FORGES: u32 = 70;
+    pub const FORGE_FEEDS: u32 = 75;
+    pub const FORGE_FORGES: u32 = 150;
+    pub const MARKET_MAKES: u32 = 85;
+    pub const MARKET_DUES: u32 = 160;
+    /// Days until people have wholly taken to it.
+    pub const TAKES_DAYS: u32 = 48;
+    pub(in crate::town) const CALLING_STIRS: i32 = 1;
+
     /// Percent of the dues that a region pays which rules itself.
     pub const HOME_DUES: u32 = 50;
     /// How much each counts in its towns.
@@ -639,6 +765,9 @@ pub mod council {
     pub const LEAST_ANSWER_DAYS: u32 = 24;
     /// The same is not brought again for so long.
     pub(in crate::town) const AGAIN_DAYS: u64 = 120;
+    pub(in crate::town) const WISH_AGAIN_DAYS: u64 = 72;
+    /// Of all fairs together.
+    pub(in crate::town) const FAIR_AGAIN_DAYS: u64 = 480;
 
     /// The town that a dispute was decided for, the one against, and both if the crown pays.
     pub(in crate::town) const SIDED: i32 = 60;
@@ -659,6 +788,10 @@ pub mod council {
     /// What it gives to each person: as relief from taxes, and at a fair.
     pub(in crate::town) const RELIEF_EACH: u32 = 3 * COIN;
     pub(in crate::town) const FAIR_EACH: u32 = 2 * COIN;
+    /// The same of a gift to a town whose governor cannot have what they want, and how much every
+    /// other minds when one is made a warden.
+    pub(in crate::town) const GIFT_EACH: u32 = 2 * COIN;
+    pub(in crate::town) const JEALOUS: i32 = 20;
     /// How far above the tax that nobody minds is heavy enough to complain of.
     pub(in crate::town) const TAXED: i32 = 50;
     /// How happy people are who would hold a fair.

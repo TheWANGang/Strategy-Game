@@ -69,9 +69,13 @@ town grows, while the player can still see to things themselves.
 - **A new rank fills the window,** and brings choices: from a confederation on a name, colours, dues and whether food is shared, and in a kingdom the border and whether the
   council settles small matters by itself. Each pleases some towns and costs something.
 - **Governors bring matters to the council.** Each comes out of how things are, says beforehand what an answer does, and changes the loyalty of the towns concerned.
+- **Governors want things for themselves,** from what they are like. One who is refused again and again bears a grudge that their towns share, and an able one leads the next rising.
 - **From ten towns a kingdom has regions.** A governor's town is a regional capital. Each region has unrest, for reasons that are told, and the player can rule it closely,
   share the rule or let it rule itself. When it boils over its disloyal towns leave together, after warnings. They too become villages of nobody's, never a rival.
 - **The capital's hall goes on growing,** into a royal hall and with regions into a palace. It takes goods, coins and time, and steadies the kingdom.
+- **A kingdom builds one great work at a time.** Towns carry it with goods and hands, as much as the player says for each. A heavy share costs loyalty, and those
+  who are away are missing at home.
+- **A kingdom has a few lasting laws,** two or, with a palace, three. Each changes how all towns live, takes time to be taken to, and pleases some towns while it annoys others.
 - **Battles are not part of this.** Whatever takes a town, frees it or changes its mind does so through `County::take`, `let_go` and `stir`.
 
 All of it is part of the deterministic simulation: the same village with the same orders is kept in the

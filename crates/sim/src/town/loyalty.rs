@@ -58,6 +58,8 @@ pub enum Reason {
     /// How far it is to the player's seat, or to the governor's.
     Distance,
     Governor,
+    /// How often their governor or mayor was slighted.
+    Grudge,
     /// What was decreed and is so there, less what is forbidden that they need.
     Decrees,
     /// Goods that the player's towns have sent.
@@ -74,6 +76,10 @@ pub enum Reason {
     Rule,
     /// A capital with more than a town hall.
     Court,
+    /// The great works, and what the town carries of the one under way.
+    Works,
+    /// The lasting laws of the kingdom.
+    Laws,
     /// A border that keeps the merchants of a village that has left out, or tolls them.
     Border,
 }
@@ -282,6 +288,8 @@ impl County {
                 (Reason::Stores, stores),
                 (Reason::Rule, self.for_rule(town)),
                 (Reason::Court, self.for_court()),
+                (Reason::Works, self.for_works(town)),
+                (Reason::Laws, self.for_laws(town)),
                 (Reason::Needs, needs),
                 (
                     Reason::Happiness,
@@ -289,6 +297,7 @@ impl County {
                 ),
                 (Reason::Tax, tax),
                 (Reason::Governor, self.for_governor(town)),
+                (Reason::Grudge, self.for_grudge(town)),
                 (Reason::Decrees, self.for_decrees(town)),
                 (Reason::Goods, thanks / 2),
                 (Reason::Council, self.tie(town).map_or(0, |t| t.council)),
@@ -329,7 +338,7 @@ impl County {
     }
 
     /// The average happiness of everybody in the player's towns.
-    fn own_happiness(&self) -> Permille {
+    pub(super) fn own_happiness(&self) -> Permille {
         let own = self
             .share_with(self.seat())
             .into_iter()

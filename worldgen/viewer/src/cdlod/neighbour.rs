@@ -247,7 +247,7 @@ pub fn with_road(on: &Ground, towns: &mut Vec<Settlement>, from: usize, st: Sett
     let map = roads::Map::new(on.world, on.scale.cell_m, on.rivers);
     // It is there only while the road is looked for.
     towns.push(st);
-    let road = map.road(on.rivers, towns, [from, towns.len() - 1]);
+    let road = map.road(towns, [from, towns.len() - 1]);
     let settlement = towns.pop().expect("just put there");
     match road.filter(|(r, _)| r.length() <= MOST_ROAD_M) {
         Some((road, streets)) => Ok(Offer { settlement, road, streets }),
