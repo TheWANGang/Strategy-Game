@@ -839,6 +839,12 @@ fn hedge_paint(q: vec3<f32>, h: HouseF, px: f32) -> Paint {
     let c = vec3<i32>(floor(q / cs));
     let rnd = hash2(vec2<i32>(c.x ^ (c.z * 7919), c.y), 240u);
     o.mat = select(MAT_OAK, MAT_BEECH, house_rnd(h, 6u) < 0.18);
+    // Twigs in winter, but for the holly in it. The first leaves are light.
+    if season() == 2 && rnd > 0.25 {
+        o.mat = MAT_BARK;
+    } else if season() == 3 && rnd > 0.4 {
+        o.mat = MAT_BIRCH;
+    }
     o.tone = (rnd - 0.5) * 1.5 + (house_rnd(h, 7u) - 0.5) * 0.8;
     // Dark at the foot, where no light gets in.
     o.ao = 0.26 * (1.0 - smoothstep(0.0, 0.7, q.y / max(h.dims.y, 0.1)));

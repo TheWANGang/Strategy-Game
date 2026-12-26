@@ -91,9 +91,12 @@ fn cs_tufts(@builtin(global_invocation_id) id: vec3<u32>) {
     // Flowers come in drifts of one kind.
     var flower = 0.0;
     let drift = vnoise(xz / 9.0, 206u);
-    if mat != MAT_MOSS && hash2(cell, 207u) < 0.34 * smoothstep(0.52, 0.74, drift) {
+    if mat != MAT_MOSS && season() != 2 && hash2(cell, 207u) < 0.34 * smoothstep(0.52, 0.74, drift) {
         let which = vnoise(xz / 21.0, 208u) + (hash2(cell, 209u) - 0.5) * 0.3;
         flower = f32(select(select(MAT_WOAD, MAT_BLOOM, which > 0.4), MAT_LINEN, which > 0.56));
+    }
+    if lt_winter(xz) > 0.35 {
+        return; // under the snow
     }
     let root = vec3<f32>(xz.x - u.origin.x, surface_y(pt.f0), xz.y - u.origin.z);
     let at = (u.view_proj * vec4<f32>(root, 1.0)).xy;
