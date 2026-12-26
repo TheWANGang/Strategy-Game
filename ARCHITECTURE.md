@@ -4,25 +4,24 @@ This document describes how the program is divided, and the rules that let peopl
 work on different parts at the same time without breaking each other.
 
 Status: the crate boundaries are **proposed** in [ADR 0005](docs/adr/architecture/0005-crate-boundaries.md).
-Mesh transport is specified in [docs/net](docs/net/README.md).
+Networking is being rebuilt as version 3 ([ADR 0047](docs/adr/netv3/0047-transport-crate.md)).
+Only its lowest layer, `transport`, exists. The version 2 crates are deleted.
+`client`, `signaling` and `networking-demo` were built on them: their source is still
+here, but they are outside the workspace and do not build. The old specification is in
+[docs/net-old](docs/net-old/README.md).
 Most of what crosses those boundaries is not decided yet; see the
 [decision index](docs/adr/README.md).
 
 ## Crates and dependency direction
 
 ```
-layer 5   apps         web               native            signaling       networking-demo
-layer 4   session      netclient       client
-layer 3   roles        lobby             host  leadership  turnstate
-layer 2   mesh         mesh
-layer 1   backends     transport-native  transport-web
-layer 0   foundation   sim               transport          protocol
+layer 2   apps         web    native
+layer 1   roles        lobby  host
+layer 0   foundation   sim    transport
 ```
 
 A crate may depend only on crates in lower layers, and only on the specific crates
-the table below allows. `sim`, `transport`, and `protocol` are independent of each
-other, and `lobby` does not need `sim`. `mesh` is generic over `transport` and does
-not depend on a backend; the apps choose `transport-native` or `transport-web`.
+the table below allows. `sim` and `transport` are independent of each other.
 
 The allowed edges are listed in `[workspace.metadata.architecture]` in the root
 `Cargo.toml`, and CI fails on any other edge (`scripts/check-architecture.sh`).
@@ -30,21 +29,11 @@ The allowed edges are listed in `[workspace.metadata.architecture]` in the root
 | Crate | May depend on | Owns |
 |-------|---------------|------|
 | `sim` | nothing (no external crates without an allowlist entry) | Game rules, full game state, each player's view of it, deterministic randomness. |
-| `protocol` | nothing in the workspace | Protobuf signaling and mesh messages (`sg.net.v1`), framing, spec constants. |
-| `transport` | nothing in the workspace | Abstraction for signaling, peer-session handshake, and `sg` channels. |
-| `transport-native` | `transport` | Native shim from `webrtc` and WebSocket onto `transport`. |
-| `transport-web` | `transport` | Browser shim from `RtcPeerConnection` and `WebSocket` onto `transport`. |
-| `mesh` | `transport`, `protocol` | Advertise, Hello, gossip, ICE relay, and message relay. Knows nothing about the game. |
-| `leadership` | `mesh` | Fixed-roster quorum votes, signed election certificates, and referee pause/rejoin/activation state. Does not own the mesh loop or game state. |
-| `turnstate` | nothing in the workspace | Network-specific action logs, turn readiness and collection reducer, and unsigned turn-certificate contents. The client executes its effects. |
-| `lobby` | `protocol`, `mesh` | Finding peers and handing out the resulting connections. |
-| `host` | `sim`, `protocol`, `mesh` | Retired as a separate role. The elected authority runs within `client`, as described in [ADR 0030](docs/adr/netv2/0030-game-referee-and-leadership-voting.md). |
-| `netclient` | `mesh`, `leadership`, `turnstate` | The networking session facade: joins a mesh room, owns the mesh loop, adapts leadership and turn reducers, coordinates quorum-certified late roster additions at signed turn boundaries, owns reconnect/election timers, and exposes state queries and events. Game-specific payload, snapshots, and results remain application-owned and generic. |
-| `client` | `netclient` | Game-facing client logic. Networking session implementation lives in `netclient`; the crate currently re-exports its API for compatibility and is the home for game-specific client logic. |
-| `web` | `sim`, `transport-web`, `client` | Browser presentation and input; selects the browser transport backend and uses the client-logic crate. |
-| `native` | `sim`, `transport-native`, `client` | Native presentation and input; selects the native transport backend and uses the client-logic crate. |
-| `signaling` | `protocol` | In-memory WebSocket signaling server: advertise, list peers, and unicast dial handshake. |
-| `networking-demo` | `netclient`, `mesh`, `transport-web`, `leadership`, `turnstate` | Browser integration example for the networking stack, including the networking session facade; not a production client. |
+| `transport` | nothing in the workspace | WebRTC peer connections and data channels, with one interface for native and web. Knows nothing about signaling or the game. |
+| `lobby` | nothing yet | Finding peers and handing out the resulting connections. Empty until networking v3 reaches it. |
+| `host` | `sim` | Retired as a separate role. Empty. |
+| `web` | `sim`, `transport` | Browser presentation and input. |
+| `native` | `sim`, `transport` | Native presentation and input. |
 
 The playable game is [`apps/game`](apps/game/README.md): one crate for the browser and the desktop,
 which draws the world and runs the interface on top of `sim`. It is a Cargo workspace of its own, so it
@@ -63,8 +52,9 @@ the code, plus a few that sit outside it:
 | game-design | none: what the game is, which `sim` implements |
 | sim | `sim` |
 | protocol | `protocol` |
-| net | `transport`, `transport-native`, `transport-web`, `protocol`, `mesh` |
-| netv2 | `net`, `protocol`, `lobby`, `client`, `proofs` |
+| net | superseded by netv2 |
+| netv2 | being replaced by netv3; its decisions above the transport still stand |
+| netv3 | `transport` |
 | multiplayer | superseded by netv2 |
 | presentation | `native` |
 | architecture, process | everything |
@@ -74,15 +64,9 @@ the code, plus a few that sit outside it:
 1. **`sim` is pure.** No IO, clock, threads, floats, or iteration over hashed
    collections. The compiler and clippy enforce what they can (`crates/sim/clippy.toml`).
    Anything `sim` needs from outside arrives as data.
-2. **The mesh is game-agnostic.** It moves opaque bytes. Swapping a transport
-   backend must not touch anything above `mesh`.
-3. **Applications use one session facade.** `netclient` joins a mesh room, drives
-   the mesh event loop, and adapts `leadership` and `turnstate` for follower or
-   elected-referee behavior. Apps use its commands, queries, and event stream
-   rather than wiring gameplay networking directly. The game-facing `client`
-   crate is separate from the transport/reducer adapter. `lobby` remains a
-   separate discovery component until it exposes a runtime API. The retired
-   `host` crate is not a separate authority role.
+2. **Networking is game-agnostic.** `transport` moves opaque bytes. Whether it runs
+   natively or in a browser must not show above it.
+3. **Subsystems do not share a data channel.** Each declares its own, with a fixed id.
 4. **Each crate can be tested on its own.** Where a crate needs a lower layer at test
    time, it uses a fake (for example an in-memory transport) rather than the real thing.
 5. **Presentation never reaches into game state directly.** It renders what
