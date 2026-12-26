@@ -15,26 +15,27 @@ This describes the demo, not the finished game. What was decided along the way, 
 
 ## Run it
 
-**[Play it in the browser](https://thewangang.github.io/Strategy-Game/main/?town=1)**: it needs WebGPU, so a recent Chrome or Edge, or Safari 26. Running it
+**[Play it in the browser](https://thewangang.github.io/Strategy-Game/main/)**: it needs WebGPU, so a recent Chrome or Edge, or Safari 26. Running it
 yourself is faster:
 
 You need [Rust](https://rustup.rs) and a graphics card with Vulkan, Metal or DirectX 12. From the
-root of the repository, on macOS or Linux:
+root of the repository:
 
 ```bash
-VIEWER_TOWN=1 cargo run --profile fast --manifest-path apps/game/Cargo.toml -- continents 42
+cargo run --profile fast --manifest-path apps/game/Cargo.toml --features net
 ```
 
-The first build takes a few minutes. On Windows, or to pick your own world, leave out
-`VIEWER_TOWN=1` and click **Play the village demo** in the World panel at the top left.
-
-`continents` is the kind of world and `42` its seed. The demo is tried out on this one; others
-should work, as long as the world has a settlement.
+The first build takes a few minutes. `--features net` is for playing together. The game opens on its main menu, where a
+new game lets you choose the world.
 
 To build the browser version yourself, see the
-[viewer's README](../../apps/game/README.md#run-locally) and add `?town=1` to the address.
+[viewer's README](../../apps/game/README.md#run-locally).
 
 ## How to play
+
+**You start with a band of 8 settlers** in a world you choose under **New game**. Click the ground to send them. They carry food and
+wood, and see what the land has as they go by. **Settle here** shows the village there would be, and
+founds it if you like it. Some places have water for boats, and most do not.
 
 You can play for secret ambitions: press the cards by the clock, and keep two of four. The first to fulfil both ends the game, and
 a bell rings whenever anybody fulfils one. Six of the twelve cannot be fulfilled yet,
@@ -52,7 +53,20 @@ Or play by turns, under Settings. Then nothing moves until you press **Next turn
 speed you choose while you go on giving orders, until they are over or you press **End turn**, which lets the rest go by in a
 moment. A turn can be anything from 4 days to a year, and ends with the same report.
 
-It starts with one village: 8 peasants, 2 houses and some supplies. Later you can found
+**Playing with others.** In the main menu, press **Play together**, say what you are called, and open a lobby. Send the others the link, choose
+the world, and press **Set out** when all are ready. There is room for 8. You are all in the same world from the start, each with a band on
+land of your own a few days' walk from the others, and see each other walk. Others can still join later by the same link. Whoever opened the
+lobby has to have the game in front for the first ones to get in.
+
+- You share one clock. It goes as slowly as the slowest of you wants, and stands still while one of you has paused.
+- You see each other's towns on the map, but not how they are doing: that is their own affair. NPC villages are open to all.
+- You can send each other goods. If you settle within reach, a road joins you. By boat, you both need a dock.
+- **Players**, by the clock or in Settings, lists who plays, who is here and how many towns they have.
+- If one of you steps away, the world goes on for the others.
+- Each of you keeps your own game. When one leaves, also the one who opened the lobby, the others play on. Their villages stay theirs and look after themselves, and **Continue** brings you together again.
+- Not yet: seeing each other's boats, and people who move from one of you to the other. Two who settle in the very same moment get no road between them.
+
+Your village begins with the 8 of them, 2 houses and what they carried. Later you can found
 more in the parcels around it. A neighbour of 48 people lives next door from the start. It is not yours, but
 its merchant is already in your village.
 
@@ -204,7 +218,8 @@ on one page, once you have two.
 | Villagers on screen matching the population and its jobs | Done: one for each person, at their own job. Whoever changes job or house is somewhere else at once |
 | Building graphics | Placeholders |
 | Interface | Barebones on purpose |
-| Saving and multiplayer | Not started |
+| Saving | Done: the game saves itself |
+| Multiplayer | Two players in one world, each from their own band of settlers on |
 
 ## The design
 

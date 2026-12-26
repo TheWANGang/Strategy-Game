@@ -35,6 +35,7 @@ pub mod loyalty;
 pub mod market;
 pub mod merchants;
 pub mod orders;
+pub mod others;
 pub mod palace;
 pub mod refugees;
 pub mod region;

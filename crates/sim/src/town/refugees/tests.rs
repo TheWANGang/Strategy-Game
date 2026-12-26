@@ -324,3 +324,26 @@ fn those_who_can_do_most_find_a_bed_first() {
         (1_400, 2)
     );
 }
+
+#[test]
+fn nobody_goes_to_another_players_village() {
+    let mut c = two();
+    c.neighbours.push(1);
+    let walking = Leg::Walking {
+        from: 0,
+        to: 1,
+        days: 3,
+        left: 2,
+    };
+    c.start(Some(0), walking, folk(2));
+    let mut other = c.clone();
+    assert!(
+        sees(&mut other, 5).contains(&Trek::Settled { at: 1, people: 2 }),
+        "a neighbour takes them in"
+    );
+    assert!(c.hand_over(1));
+    let there = c.towns[1].population();
+    assert_eq!(sees(&mut c, 5), [Trek::Gone { from: 1, people: 2 }]);
+    assert_eq!(c.haven(Some(0), &[0]), None);
+    assert_eq!(c.towns[1].population(), there);
+}

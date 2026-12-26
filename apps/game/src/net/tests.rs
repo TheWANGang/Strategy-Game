@@ -44,6 +44,7 @@ impl Player {
             world: &mut self.world,
             spec: &mut self.spec,
             game: &mut self.game,
+            fixed: false,
             world_changed: false,
             game_changed: false,
         };
@@ -79,6 +80,7 @@ impl Player {
             world: &mut self.world,
             spec: &mut self.spec,
             game: &mut self.game,
+            fixed: false,
             world_changed: false,
             game_changed: false,
         };
@@ -174,6 +176,7 @@ fn two_clients_share_a_world_and_stay_in_sync() {
             world: &mut a.world,
             spec: &mut a.spec,
             game: &mut a.game,
+            fixed: false,
             world_changed: false,
             game_changed: false,
         };

@@ -34,6 +34,10 @@ impl Kept {
     }
 }
 
+fn says(read: Result<Save, String>) -> String {
+    read.map_or_else(|_| "one from another version".into(), |s| s.says())
+}
+
 pub struct Saves {
     /// Builds of other branches are served from other folders, but share the browser's storage.
     folder: String,
@@ -43,8 +47,8 @@ pub struct Saves {
     /// As last written or read.
     written: String,
     pub kept: Kept,
-    /// There is a game to go on with.
-    pub has_game: bool,
+    /// The game to go on with, in a line.
+    pub game: Option<String>,
     /// The game before this one, in a line.
     pub before: Option<String>,
     /// That one can be read. If not it is only kept.
@@ -53,9 +57,8 @@ pub struct Saves {
 
 impl Saves {
     pub fn new(folder: String, me: String, storage: Option<&dyn Storage>) -> Self {
-        let mut s = Self { folder, me, new: true, written: String::new(), kept: Kept::Yes, has_game: false, before: None, before_opens: false };
-        s.has_game = s.get(storage, GAME).is_some();
-        s.look_back(storage);
+        let mut s = Self { folder, me, new: true, written: String::new(), kept: Kept::Yes, game: None, before: None, before_opens: false };
+        s.look(storage);
         s
     }
 
@@ -67,10 +70,12 @@ impl Saves {
         storage?.get_string(&self.key(name)).filter(|s| !s.is_empty())
     }
 
-    fn look_back(&mut self, storage: Option<&dyn Storage>) {
+    /// Reads what games there are.
+    pub fn look(&mut self, storage: Option<&dyn Storage>) {
+        self.game = self.stored(storage).map(says);
         let before = self.get(storage, BEFORE).map(|t| Save::read(&t));
         self.before_opens = matches!(before, Some(Ok(_)));
-        self.before = before.map(|b| b.map_or_else(|_| "one from another version".into(), |s| s.says()));
+        self.before = before.map(says);
     }
 
     /// The game that is stored, or why it cannot be read.
@@ -113,7 +118,7 @@ impl Saves {
         // It does not say so when there is no room.
         self.kept = if storage.get_string(&key).as_deref() == Some(&text) { Kept::Yes } else { Kept::No };
         self.written = text;
-        self.has_game = true;
+        self.game = Some(game.says());
     }
 
     /// The stored game becomes the one before, unless it had hardly begun.
@@ -126,7 +131,7 @@ impl Saves {
             storage.set_string(&old_game, String::new());
             storage.set_string(&key, old);
         }
-        self.look_back(Some(storage));
+        self.look(Some(storage));
     }
 
     /// Changes the stored game and the one before it for each other.
@@ -136,7 +141,7 @@ impl Saves {
         storage.set_string(&self.key(GAME), String::new());
         storage.set_string(&self.key(BEFORE), now.unwrap_or_default());
         storage.set_string(&self.key(GAME), before.unwrap_or_default());
-        self.look_back(Some(storage));
+        self.look(Some(storage));
     }
 }
 
@@ -184,10 +189,10 @@ mod tests {
     fn a_new_game_puts_the_last_one_by() {
         let mut b = browser();
         let mut s = open(&b, "a");
-        assert!(!s.has_game && s.stored(Some(&b)).is_none());
+        assert!(s.game.is_none() && s.stored(Some(&b)).is_none());
         s.begin();
         s.keep(&mut b, &a_save(90));
-        assert!(s.kept == Kept::Yes && s.has_game && s.before.is_none());
+        assert!(s.kept == Kept::Yes && s.game.is_some() && s.before.is_none());
 
         let mut s = open(&b, "b");
         assert_eq!(day(&s, &b), Some(90));

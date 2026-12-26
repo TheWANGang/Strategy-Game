@@ -15,6 +15,8 @@ mod lead;
 #[cfg(feature = "ui")]
 mod map;
 #[cfg(feature = "ui")]
+mod menu;
+#[cfg(feature = "ui")]
 mod net;
 #[cfg(all(feature = "ui", target_arch = "wasm32"))]
 mod page;
@@ -29,6 +31,8 @@ mod resources;
 mod saves;
 #[cfg(feature = "ui")]
 mod style;
+#[cfg(feature = "ui")]
+mod starts;
 #[cfg(feature = "ui")]
 mod rail;
 #[cfg(feature = "ui")]
