@@ -721,7 +721,7 @@ mod tests {
         let world = serde_json::from_str(r#"{"preset":"continents","seed":1,"size":1,"players":4}"#).unwrap();
         let text = p.save(world, false, |_| None).text();
         let laid = vec![(villages().0, Vec::new(), Climate::default())];
-        let mut q = TownPlay::go_on_with(Save::read(&text).unwrap(), laid, |_| 1.0);
+        let mut q = TownPlay::go_on_with(Save::read(&text).unwrap(), laid, |_| 1.0).unwrap();
         assert_eq!(q.known(), p.known());
         assert!(q.wants_wilds());
         q.set_wilds(wilds());

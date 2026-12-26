@@ -9,7 +9,7 @@ use sim::town::county::METRES_A_DAY;
 use super::reasons::Reason;
 use super::*;
 use super::desk::{is_phone, under_clock};
-use crate::saves::{Kept, SHORT};
+use crate::saves::SHORT;
 use crate::style::{self, Dress, Face, Icon, LEFT, Look, NARROW, Part, Pen, RIGHT, Row, Stuff, Style, Tone};
 
 /// The size the ledger is drawn for (`Pen::k`).
@@ -354,7 +354,7 @@ impl TownPlay {
             self.leaving = !asks.anew && !stay;
             return pen.space(ui, 10.0);
         }
-        let _ = match self.saving_fails() {
+        let _ = match self.kept.why_not() {
             Some(why) => pen.words(ui, why, Face::Text, 17.0, p.tone(Tone::Poor)),
             None => pen.words(ui, "The game saves itself. Open this page again to go on.", Face::Italic, 17.0, p.dim),
         };
@@ -369,18 +369,10 @@ impl TownPlay {
         }
     }
 
-    fn saving_fails(&self) -> Option<&'static str> {
-        match self.kept {
-            Kept::Yes => None,
-            Kept::Elsewhere => Some("This game is open in another window, which saves it. What you do here is not saved. Reload this page to go on here."),
-            Kept::No => Some("This browser does not let the game be saved: it may be a private window, or out of room."),
-        }
-    }
-
     /// What is amiss, and with it whether the game is not being saved.
     pub(super) fn notes_and_saving(&self) -> Vec<Note> {
         let mut out = self.notes();
-        if let Some(why) = self.saving_fails() {
+        if let Some(why) = self.kept.why_not() {
             out.insert(0, Note { tone: Tone::Poor, icon: Icon::Read, text: "This game is not being saved".into(), hint: why.into() });
         }
         out

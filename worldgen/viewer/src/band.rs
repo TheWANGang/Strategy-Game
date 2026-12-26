@@ -6,12 +6,14 @@ use std::collections::BTreeMap;
 
 use eframe::egui;
 use glam::DVec2;
+use serde::{Deserialize, Serialize};
 use sim::town::band::{Band, BandEvent, FOOD, PARTS};
 use sim::town::{Good, Resources};
 
 use crate::cdlod::{Act, Citizen, Dress, Footing, Lies, Load, NoRoom};
-use crate::journey::{Change, point};
+use crate::journey::{Change, Journey, point};
 use crate::lead::{Away, Lead, Led, Found, days, in_the_way, no_further, what_it_takes};
+use crate::saves;
 use crate::style::{Face, Pen, Tone};
 use crate::town::{DAY_S, PACES, RUSHES, SPEEDS, Spot, TURN_PACES, TURN_SPEEDS, Tempo, no_room, plan, rated_ground, resource_names};
 use crate::town::scouts::{metres, sight_m};
@@ -27,6 +29,7 @@ const MOST_PARTS: u32 = 5 * PARTS;
 const APART_M: f64 = 2.6;
 const CAMP_M: f64 = 3.0;
 /// The turn that is under way.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct Playing {
     /// The part of a day it ends with.
     to: u64,
@@ -40,6 +43,29 @@ struct Asking {
     /// What came of it (`BandPlay::tried`), once it is known.
     answer: Option<(Option<Spot>, Option<NoRoom>)>,
     ratings: Vec<(DVec2, Lies)>,
+}
+
+/// The band as it is saved. (Something new in it needs `#[serde(default)]`: see town/save.rs.)
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Kept {
+    band: Band,
+    journey: Journey,
+    how: How,
+    tempo: String,
+    playing: Option<Playing>,
+    /// What the parcels have that they have been to.
+    known: BTreeMap<u32, Resources>,
+    seen: Option<Known>,
+}
+
+impl Kept {
+    pub fn at(&self) -> DVec2 {
+        point(self.band.at())
+    }
+
+    pub fn day(&self) -> u64 {
+        self.band.day()
+    }
 }
 
 /// What the player asks of the app.
@@ -75,6 +101,8 @@ pub struct BandPlay {
     asking: Option<Asking>,
     /// What happened last, or why an order was refused.
     said: Option<(String, Tone)>,
+    /// How saving went last.
+    pub kept: saves::Kept,
 }
 
 impl BandPlay {
@@ -97,7 +125,34 @@ impl BandPlay {
             seen: None,
             asking: None,
             said: None,
+            kept: saves::Kept::Yes,
         }
+    }
+
+    pub fn keep(&self) -> Kept {
+        Kept {
+            band: self.band.clone(),
+            journey: self.lead.journey.clone(),
+            how: self.lead.how,
+            tempo: self.tempo.name().into(),
+            playing: self.playing,
+            known: self.known.clone(),
+            seen: self.seen.clone(),
+        }
+    }
+
+    /// Goes on with a saved band, paused.
+    pub fn go_on_with(kept: Kept, land: Land) -> Self {
+        let mut play = Self::new(kept.at(), land);
+        play.lead.journey = kept.journey.along(&kept.band.left());
+        play.lead.how = kept.how;
+        play.tempo = Tempo::named(&kept.tempo).unwrap_or_default();
+        play.playing = kept.playing.filter(|_| play.turn_days().is_some());
+        (play.band, play.known, play.seen) = (kept.band, kept.known, kept.seen);
+        if let Some(known) = &play.seen {
+            play.land.see(known.cells());
+        }
+        play
     }
 
     /// Has them know nothing of the land but what they see.
@@ -531,6 +586,9 @@ impl BandPlay {
         if let Some((text, tone)) = &self.said {
             say(ui, text.clone(), *tone);
         }
+        if let Some(why) = self.kept.why_not() {
+            say(ui, "This game is not being saved".into(), Tone::Poor).on_hover_text(why);
+        }
         ui.separator();
         if let Some(a) = &self.asking {
             match &a.answer {
@@ -894,5 +952,34 @@ mod tests {
         (0..10 * PARTS).for_each(|_| p.step());
         assert!(p.knows(far) && p.band().is_walking());
         assert_eq!(p.lead.journey.legs().count(), p.band().way().count());
+    }
+
+    #[test]
+    fn a_band_on_its_way_comes_back_as_it_was() {
+        use crate::net::client::WorldSpec;
+        use crate::town::save::Save;
+        let river = [(2_000.0, 0.0, 12.0), (2_000.0, 4_000.0, 12.0)];
+        let mut p = on_flat(&river);
+        p.hide_land(Known::nothing(40, 40, 100));
+        p.learn(7, Resources::default());
+        clicks(&mut p, DVec2::new(3_500.0, 2_020.0), false);
+        p.next();
+        // Some of the way through a day, and through a turn.
+        (0..PARTS + 7).for_each(|_| p.step());
+        let world = WorldSpec { preset: "continents".into(), seed: 42, size: 1, players: 4, shape: world::Shape::default() };
+        let save = Save::read(&Save::of_band(world, p.keep()).text()).unwrap();
+        assert!(save.wild && save.villages().is_empty() && save.day() == 1);
+        assert!(save.says().starts_with("a band, "));
+        let mut q = BandPlay::go_on_with(save.band().unwrap().clone(), crate::walk::tests::land(|_| 0.0, &river));
+        assert!(!q.is_running(), "it waits for the player");
+        assert_eq!((q.at(), q.people().len()), (point(p.band.at()), p.people().len()));
+        q.next();
+        for _ in 0..12 * PARTS {
+            p.step();
+            q.step();
+            assert_eq!((p.band.at(), p.band.way().count()), (q.band.at(), q.lead.journey.legs().count()));
+        }
+        assert_eq!(p.keep().band, q.keep().band);
+        assert_eq!(p.keep().seen, q.keep().seen);
     }
 }

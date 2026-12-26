@@ -359,6 +359,7 @@ impl ViewerApp {
         town.set_climate(climate);
         self.people_before = std::mem::replace(&mut self.citizens, true);
         self.wild = false;
+        self.saves.begin();
         self.play_town(ctx, town, self.unseen());
         self.go_home();
     }
@@ -404,7 +405,6 @@ impl ViewerApp {
         }
         // Another hand each time, also in the same world.
         town.deal_ambitions(random_seed());
-        self.saves.begin();
         self.open_town(ctx, town);
     }
 
@@ -412,6 +412,16 @@ impl ViewerApp {
     fn resume_town(&mut self, ctx: &egui::Context, storage: &mut dyn eframe::Storage) {
         let Some(save) = self.resume.take() else { return };
         self.wild = save.wild;
+        if let Some(kept) = save.band() {
+            match self.land_for(kept.at()) {
+                Some(land) => {
+                    self.saves.take_up(storage);
+                    self.lead_band(BandPlay::go_on_with(kept.clone(), land));
+                }
+                None => self.unread = Some("The band would stand in water in the world as this version makes it".into()),
+            }
+            return;
+        }
         let Some(town) = self.lay_out(*save) else {
             self.unread = Some("There is no room for its villages in the world as this version makes it".into());
             // As it was before.
@@ -441,18 +451,25 @@ impl ViewerApp {
             laid.push((village, road, climate));
         }
         let cell_m = ScaleConfig::default().cell_m;
-        Some(TownPlay::go_on_with(save, laid, |at| crate::town::trees_round(&world.terrain, cell_m, at)))
+        TownPlay::go_on_with(save, laid, |at| crate::town::trees_round(&world.terrain, cell_m, at))
     }
 
     /// Writes the game being played to where it is kept.
     fn keep(&mut self, storage: &mut dyn eframe::Storage) {
-        let (Some(town), Some(spec)) = (&mut self.town, &self.spec) else { return };
-        let save = town.save(spec.clone(), self.wild, |settlement| self.cdlod.road_plan(settlement));
+        let Some(spec) = &self.spec else { return };
+        let save = match (&self.town, &self.band) {
+            (Some(town), _) => town.save(spec.clone(), self.wild, |settlement| self.cdlod.road_plan(settlement)),
+            (None, Some(band)) => Save::of_band(spec.clone(), band.keep()),
+            (None, None) => return,
+        };
         self.saves.keep(storage, &save);
         self.tell_of_saves();
     }
 
     fn tell_of_saves(&mut self) {
+        if let Some(band) = &mut self.band {
+            band.kept = self.saves.kept;
+        }
         let Some(town) = &mut self.town else { return };
         town.kept = self.saves.kept;
         town.before.clone_from(&self.saves.before);
@@ -542,12 +559,27 @@ impl ViewerApp {
             self.status = "This world has no place to start".into();
             return;
         };
-        self.cdlod.clear_land();
         let mut band = BandPlay::new(at, land);
         if let Some(known) = self.unseen() {
             band.hide_land(known);
         }
+        self.wild = true;
+        self.saves.begin();
+        self.lead_band(band);
+    }
+
+    /// The land for people who stand there, if anybody can.
+    fn land_for(&self, at: glam::DVec2) -> Option<walk::Land> {
+        let land = walk::Land::new(&self.world.as_ref()?.terrain, ScaleConfig::default().cell_m, self.cdlod.drawn_rivers());
+        (land.roam_km2(at) > 0.0 && land.way(at, at, walk::How::Quickest).is_ok()).then_some(land)
+    }
+
+    /// Goes on with a band, on land without any villages.
+    fn lead_band(&mut self, band: BandPlay) {
+        self.cdlod.clear_land();
+        let at = band.at();
         self.band = Some(band);
+        self.tell_of_saves();
         self.people_before = std::mem::replace(&mut self.citizens, true);
         self.show_panel = false;
         self.cam = Some(looking_at(at, BAND_HALF_W_M));
@@ -1969,6 +2001,9 @@ impl eframe::App for ViewerApp {
             self.settle_band(&ctx);
         }
         if end {
+            if let Some(storage) = frame.storage_mut() {
+                self.keep(storage);
+            }
             self.end_town();
         }
         if self.look != look && let Some(storage) = frame.storage_mut() {

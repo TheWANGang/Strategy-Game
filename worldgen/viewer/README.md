@@ -151,7 +151,7 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   back to it. A save holds the state and not the orders (`src/town/save.rs`, `src/saves.rs`), so later rules go on with
   it: what is new starts as in a new game, and buildings move if their village is laid out differently. Something new in
   the state needs `#[serde(default)]`, and something renamed `#[serde(alias = "...")]`; the tests open saves of older
-  builds. The band before it settles is not saved, and a game stays in the browser it was played in.
+  builds. A band is saved too, before it settles. A game stays in the browser it was played in.
 
 ## Run locally
 
