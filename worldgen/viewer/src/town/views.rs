@@ -256,7 +256,10 @@ impl TownPlay {
                 *c = self.holds(n).map_or(*c, |own| over(own, 190));
             }
         }
-        for (k, t) in self.county.towns.iter().enumerate() {
+        for (_, c) in survey.lands.iter().zip(&mut all).filter(|(l, _)| !self.knows(l.middle)) {
+            *c = Color32::TRANSPARENT;
+        }
+        for (k, t) in self.county.towns.iter().enumerate().filter(|(k, _)| self.knows(self.villages[*k].hearth)) {
             let Some(p) = survey.parcel_at(self.villages[k].hearth) else { continue };
             match view {
                 MapView::People => all[p] = over(RAMP[crowd(t.population())], 190),
@@ -312,13 +315,13 @@ impl TownPlay {
         match view {
             MapView::Resources => self.resource_marks(painter, pen, survey, to_screen),
             MapView::People | MapView::Wants => {
-                for k in 0..self.villages.len() {
+                for k in (0..self.villages.len()).filter(|k| self.knows(self.villages[*k].hearth)) {
                     self.town_marks(painter, pen, view, k, to_screen(self.villages[k].hearth) + vec2(0.0, 31.0 * pen.k));
                 }
             }
             MapView::Borders => {}
             MapView::Waterways => {
-                for r in &survey.rivers {
+                for r in survey.rivers.iter().filter(|r| r.line.iter().all(|p| self.knows(*p))) {
                     let line: Vec<Pos2> = r.line.iter().map(|p| to_screen(*p)).collect();
                     if !Rect::from_points(&line).expand(9.0).intersects(screen) {
                         continue;
@@ -336,7 +339,7 @@ impl TownPlay {
     /// the player's towns has stand out.
     fn resource_marks(&self, painter: &egui::Painter, pen: Pen, survey: &Survey, to_screen: impl Fn(DVec2) -> Pos2) {
         let side = 26.0 * pen.k;
-        for l in survey.lands.iter().filter(|l| !l.is_water) {
+        for l in survey.lands.iter().filter(|l| !l.is_water && self.knows(l.middle)) {
             let at = to_screen(l.middle);
             if !painter.clip_rect().expand(2.0 * side).contains(at) {
                 continue;
@@ -402,7 +405,7 @@ impl TownPlay {
         let (Some(view), Some(survey), Some((_, tint))) = (self.views.shows, &self.views.survey, &self.views.tint) else { return };
         painter.image(tint.id(), inside, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
         if view == MapView::Waterways {
-            for r in &survey.rivers {
+            for r in survey.rivers.iter().filter(|r| r.line.iter().all(|p| self.knows(*p))) {
                 painter.add(egui::Shape::line(r.line.iter().map(|p| at(*p)).collect(), Stroke::new(1.5, water(r.reach))));
             }
         }

@@ -125,6 +125,12 @@ impl Lead {
         self.other = other.filter(|o| o.journey.fords().count() != self.journey.fords().count());
     }
 
+    /// A day has gone by: what is ahead may be otherwise than it was.
+    pub fn look_ahead(&mut self, l: Led) {
+        self.journey.walked(l.party.way().count());
+        self.foreseen = foresee(l.party, &self.journey, l.turn_days);
+    }
+
     /// The party has gone on along its way.
     pub fn walked(&mut self, l: Led) {
         self.fresh = false;

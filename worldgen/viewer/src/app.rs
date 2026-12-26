@@ -20,10 +20,12 @@ use crate::resources;
 use crate::saves::Saves;
 use crate::style::{Dress, Look, Style};
 use crate::town::save::Save;
+use crate::town::scouts::Wilds;
 use crate::town::{Chosen, FAR_M, Land, Map, Spot, Survey, TownPlay};
 use crate::view::{self, Camera};
 use crate::walk;
 use crate::world::{self, World};
+use sim::town::scouts::Known;
 
 #[derive(Debug, Clone, PartialEq)]
 struct GenRequest {
@@ -83,6 +85,8 @@ pub struct ViewerApp {
     band: Option<BandPlay>,
     /// Start as a band once the world is drawn.
     start_band: bool,
+    /// A new game starts with its land unseen but for what is near.
+    unknown: bool,
     /// Where games are kept from one visit to the next.
     saves: Saves,
     /// The player has asked to go on with the stored game.
@@ -282,6 +286,7 @@ impl ViewerApp {
             start_town,
             band: None,
             start_band,
+            unknown: asked("unknown"),
             saves,
             go_on: false,
             resume,
@@ -385,6 +390,11 @@ impl ViewerApp {
             let climate = climate_of(village.parcel);
             town.add_overseas(self.request.seed, village, has, trees);
             town.set_climate(climate);
+        }
+        if self.unknown {
+            let size = |n: usize| u32::try_from(n).unwrap_or(0);
+            let (w, h) = (size(world.terrain.width), size(world.terrain.height));
+            town.hide_land(Known::nothing(w, h, cell_m as u32));
         }
         // Another hand each time, also in the same world.
         town.deal_ambitions(random_seed());
@@ -562,6 +572,21 @@ impl ViewerApp {
             band.tried(spot, why, ratings);
         }
         self.cdlod.walkers = band.people();
+    }
+
+    /// Has the renderer cover the land that the player has not seen, and shows the scouts.
+    fn uncover(&mut self) {
+        let Some(world) = &self.world else { return };
+        if let Some(town) = &mut self.town {
+            if town.wants_wilds() {
+                let cell_m = ScaleConfig::default().cell_m;
+                let land = walk::Land::new(&world.terrain, cell_m, self.cdlod.drawn_rivers());
+                town.set_wilds(Wilds::of(world, cell_m, land));
+            }
+            self.cdlod.walkers = town.scouts_seen();
+        }
+        let known = self.town.as_ref().and_then(TownPlay::known);
+        self.cdlod.set_seen(known.map(|k| (k.cells(), k.size())));
     }
 
     fn settle_band(&mut self, ctx: &egui::Context) {
@@ -959,6 +984,8 @@ impl ViewerApp {
         {
             self.start_band = true;
         }
+        ui.add_enabled(can_play, egui::Checkbox::new(&mut self.unknown, "Unknown land"))
+            .on_hover_text("A new game shows only the land near the first village. Scouts find the rest");
         let can_build = !playing && !building && self.net.is_none() && self.pending.is_none();
         let build = ui.add_enabled(can_build, egui::Button::new("Build railways"));
         if build
@@ -1273,13 +1300,19 @@ impl ViewerApp {
             self.found_town(ui.ctx());
         }
         self.move_band(ui.input(|i| i.unstable_dt));
+        self.uncover();
         if self.start_rail && self.cdlod_loaded && self.net.is_none() && self.town.is_none() && self.band.is_none() {
             self.found_rail();
         }
         // Before the day goes on: what was there when the player chose is then still there.
         self.found_more();
         if let Some(town) = &mut self.town {
+            let before = town.follows();
             town.advance(ui.input(|i| i.unstable_dt));
+            // The camera keeps up with the scouts picked.
+            if let (Some(cam), Some(a), Some(b)) = (&mut self.cam, before, town.follows()) {
+                cam.target += glam::DVec3::new(b.x - a.x, 0.0, b.y - a.y);
+            }
             for (settlement, parcel, state) in town.changes() {
                 self.cdlod.set_parcel(settlement, parcel, state);
             }
@@ -1343,6 +1376,7 @@ impl ViewerApp {
         if response.dragged_by(egui::PointerButton::Primary)
             && !self.rail.as_ref().is_some_and(RailPlay::dragging)
             && !self.band.as_ref().is_some_and(|b| b.holds() || b.can_hold())
+            && !self.town.as_ref().is_some_and(|t| t.holds_scouts() || t.can_hold_scouts())
         {
             let d = response.drag_delta() * ppp;
             cam.pan_pixels(d.x, d.y, m_px);
@@ -1507,7 +1541,8 @@ impl ViewerApp {
             let at = (p - avail.min) * ppp;
             cam.pick(screen, [at.x, at.y], |x, z| {
                 // A band is seen from close by, where people stand on the ground as drawn.
-                let drawn = self.band.as_ref().and_then(|_| self.cdlod.drawn_ground_m(glam::DVec2::new(x, z)));
+                let on_foot = self.band.is_some() || self.town.as_ref().is_some_and(|t| t.known().is_some());
+                let drawn = on_foot.then_some(()).and_then(|()| self.cdlod.drawn_ground_m(glam::DVec2::new(x, z)));
                 drawn.unwrap_or_else(|| view::ground_m(world, cell_m, x, z))
             })
         });
@@ -1524,10 +1559,27 @@ impl ViewerApp {
             // The village is played on its own plots; regions wait.
             self.hover_parcel = None;
             self.grow_key = false;
-            town.point_at(hit.map(|h| glam::DVec2::new(h.x, h.z)));
+            let ground = hit.map(|h| glam::DVec2::new(h.x, h.z));
+            let to_screen = |p: glam::DVec2| {
+                let y = self.cdlod.drawn_ground_m(p).unwrap_or_else(|| view::ground_m(world, cell_m, p.x, p.y));
+                let [x, y] = cam.project(screen, glam::DVec3::new(p.x, y, p.y));
+                avail.min + egui::vec2(x, y) / ppp
+            };
+            let (then, down) = ui.input(|i| (i.modifiers.shift, i.pointer.primary_down()));
+            let pressed = down && !ui.input(|i| i.pointer.primary_pressed());
+            let theirs = town.point_scouts(tapped.or(response.hover_pos()).zip(ground), then, pressed, to_screen);
+            town.point_at(ground.filter(|_| !theirs));
+            if response.drag_started_by(egui::PointerButton::Primary) {
+                town.hold_scouts();
+            }
+            if response.drag_stopped_by(egui::PointerButton::Primary) {
+                town.let_scouts_go();
+            }
             if response.clicked() {
-                town.click();
-            } else if response.secondary_clicked() {
+                if !ground.is_some_and(|at| town.click_scouts(at, then)) {
+                    town.click();
+                }
+            } else if response.secondary_clicked() && !town.click_scouts_away() {
                 town.put_tool_away();
             }
         } else if let Some(band) = &mut self.band {
@@ -1733,6 +1785,12 @@ impl ViewerApp {
             town.view_overlay(&ui.painter_at(avail), pen, far, to_screen, to_ground);
             town.far_overlay(&ui.painter_at(avail), pen, far, to_screen);
             town.overlay(&ui.painter_at(avail), pen, far, to_screen);
+            let on_ground = |p: glam::DVec2| {
+                let y = self.cdlod.drawn_ground_m(p).unwrap_or_else(|| view::ground_m(w, cell_m, p.x, p.y));
+                let [x, y] = cam.project(screen, glam::DVec3::new(p.x, y, p.y));
+                avail.min + egui::vec2(x, y) / ppp
+            };
+            town.scouts_overlay(&ui.painter_at(avail), pen, on_ground);
         }
         if let (Some(band), Some(w)) = (&self.band, &self.world) {
             let to_screen = |p: glam::DVec2| {

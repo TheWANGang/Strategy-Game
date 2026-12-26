@@ -46,6 +46,9 @@ struct Game {
     tempo: String,
     playing: Option<Playing>,
     turns: u32,
+    /// Where scouts are going, by their numbers.
+    #[serde(default)]
+    journeys: Vec<(u32, crate::journey::Journey)>,
     table: Option<Cards>,
     seen: Seen,
 }
@@ -165,6 +168,7 @@ impl TownPlay {
             tempo: self.turns.tempo.name().into(),
             playing: self.turns.playing.clone(),
             turns: self.turns.ended,
+            journeys: self.journeys(),
             table: self.table.as_ref().map(cards),
             seen: Seen {
                 rank: self.rank,
@@ -183,7 +187,7 @@ impl TownPlay {
 
     /// Goes on with a saved game, paused, on its villages as the renderer has laid them out again.
     pub fn go_on_with(save: Save, laid: Vec<(PlayedVillage, Vec<DVec2>, Climate)>, trees: impl Fn(DVec2) -> f64) -> Self {
-        let Game { mut county, villages, here, send_to, people_s, speed, labels, log, tempo, playing, turns, table, seen } = save.game;
+        let Game { mut county, villages, here, send_to, people_s, speed, labels, log, tempo, playing, turns, journeys, table, seen } = save.game;
         let mut moved = Vec::new();
         let mut out: Vec<Village> = Vec::new();
         for (k, ((mut laid, road, climate), was)) in laid.into_iter().zip(villages).enumerate() {
@@ -211,6 +215,7 @@ impl TownPlay {
         play.turns.playing = playing;
         play.turns.ended = turns;
         play.speed = speed.min(play.speeds().len() - 1);
+        play.go_on_scouting(journeys);
         play.table = table.map(|t| ambitions::Table::again(t.game, t.realms, t.picked, t.goes_on));
         play.rank = seen.rank;
         play.heard.away = seen.towns_away;

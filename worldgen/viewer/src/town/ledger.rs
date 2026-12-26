@@ -122,7 +122,9 @@ impl TownPlay {
         self.view_buttons(ctx, pen);
         let asks = if self.settings { self.settings_card(ctx, pen, look) } else { Asks::default() };
         self.order_card(ctx, pen);
-        self.building_card(ctx, pen);
+        if !self.scouts_card(ctx, pen) {
+            self.building_card(ctx, pen);
+        }
         self.court_card(ctx, pen);
         self.loyalty_card(ctx, pen);
         self.settlers_card(ctx, pen);
@@ -609,6 +611,9 @@ impl TownPlay {
         }
         if !self.is_ours() {
             return out;
+        }
+        if let Some(n) = self.scouts_note() {
+            note(n.tone, n.icon, n.text, &n.hint);
         }
         if t.is_broke() {
             let hint = "Everybody got a part of their pay, and one in ten quits a day until all are paid in full. Lower salaries, pay for fewer jobs, raise taxes, or have more for people to buy";

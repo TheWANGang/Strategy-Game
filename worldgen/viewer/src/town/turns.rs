@@ -56,7 +56,7 @@ impl Tempo {
         (0..GAME_SPEEDS.len()).map(Self::Turns).chain([Self::RealTime])
     }
 
-    fn speed(self) -> Option<&'static Speed> {
+    pub(super) fn speed(self) -> Option<&'static Speed> {
         match self {
             Self::Turns(n) => GAME_SPEEDS.get(n),
             Self::RealTime => None,

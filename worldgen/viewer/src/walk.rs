@@ -43,7 +43,7 @@ pub enum Barrier {
 }
 
 /// What people look for in a way.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum How {
     #[default]
     Quickest,
@@ -61,7 +61,7 @@ impl How {
 }
 
 /// A way to somewhere.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Route {
     pub legs: Vec<Leg>,
     /// Where each river that has to be waded is left again: each is the end of a leg.
@@ -187,6 +187,11 @@ impl Land {
 
     fn is_dry(&self, c: (i64, i64)) -> bool {
         self.index(c).is_some_and(|i| self.dry[i])
+    }
+
+    /// How high the ground is (m), or the water where there is some.
+    pub fn height_m(&self, p: DVec2) -> f64 {
+        self.ground(p).0
     }
 
     /// The height of the ground (m), and how it rises to the east and to the south.

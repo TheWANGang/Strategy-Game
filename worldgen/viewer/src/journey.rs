@@ -5,6 +5,7 @@
 use std::ops::Range;
 
 use glam::DVec2;
+use serde::{Deserialize, Serialize};
 use sim::town::band::{Band, BandEvent, Leg, PARTS};
 
 use crate::walk::{Barrier, How, Land, Route};
@@ -12,14 +13,28 @@ use crate::walk::{Barrier, How, Land, Route};
 /// Nobody looks further ahead than this many days.
 const FORESEEN_DAYS: u32 = 400;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Stretch {
+    #[serde(with = "place")]
     to: DVec2,
     /// What is left of the way there.
     route: Route,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+/// A place, as it is saved.
+mod place {
+    use super::{DVec2, Deserialize, Serialize};
+
+    pub fn serialize<S: serde::Serializer>(at: &DVec2, s: S) -> Result<S::Ok, S::Error> {
+        at.to_array().serialize(s)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<DVec2, D::Error> {
+        <[f64; 2]>::deserialize(d).map(DVec2::from_array)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Journey {
     how: How,
     stretches: Vec<Stretch>,
@@ -111,6 +126,23 @@ impl Journey {
                 self.stretches.remove(0);
             }
         }
+    }
+
+    /// The same journey for a party that has this way to go, which may be a little longer: what is
+    /// before the first leg of it is on the way to the first stop. If it is another way altogether,
+    /// all that is known of it is where it ends.
+    pub fn along(mut self, way: &[Leg]) -> Self {
+        let legs: Vec<Leg> = self.legs().collect();
+        let Some(end) = way.last().map(|l| point(l.to)) else { return Self::new(self.how) };
+        let same = !legs.is_empty() && way.len() >= legs.len() && way.iter().rev().zip(legs.iter().rev()).all(|(a, b)| a.to == b.to);
+        if same {
+            let more = way.len() - legs.len();
+            let first = &mut self.stretches[0].route.legs;
+            first.splice(0..0, way[..more].iter().copied());
+            return self;
+        }
+        let route = Route { legs: way.to_vec(), fords: Vec::new(), passes: 0 };
+        Self { how: self.how, stretches: vec![Stretch { to: end, route }] }
     }
 
     /// This journey with a change, for a party that is at `from`, and how many of its legs stay as

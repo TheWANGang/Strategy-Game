@@ -13,7 +13,7 @@ use crate::cdlod::{Act, Citizen, Dress, Footing, Lies, Load, NoRoom};
 use crate::journey::{Change, point};
 use crate::lead::{Away, Lead, Led, Found, days, in_the_way, what_it_takes};
 use crate::style::{Face, Pen, Tone};
-use crate::town::{DAY_S, PACES, RUSHES, SPEEDS, Spot, TURN_PACES, TURN_SPEEDS, Tempo, label, no_room, plan, rated_ground, resource_names};
+use crate::town::{DAY_S, PACES, RUSHES, SPEEDS, Spot, TURN_PACES, TURN_SPEEDS, Tempo, no_room, plan, rated_ground, resource_names};
 use crate::walk::{How, Land};
 
 /// How many days a turn has while the player leads a band. (ADR 0027 has one, but in a day they
@@ -392,44 +392,9 @@ impl BandPlay {
         }
     }
 
-    /// The people, for the renderer: in a loose line on the way, in a ring in camp.
+    /// The people, for the renderer.
     pub fn people(&self) -> Vec<Citizen> {
-        let (at, n) = (self.at(), self.band.people());
-        let walking = self.band.is_walking();
-        let side = self.ahead.perp();
-        let person = |k: u32| {
-            let (pos, ahead) = if walking {
-                let row = f64::from(k) - f64::from(n - 1) * 0.5;
-                let aside = if k % 2 == 0 { 0.9 } else { -0.7 };
-                (at - self.ahead * row * APART_M + side * aside, self.ahead)
-            } else {
-                let out = DVec2::from_angle(f64::from(k) * std::f64::consts::TAU / f64::from(n));
-                (at + out * CAMP_M, -out)
-            };
-            Citizen {
-                id: 7_300 + k,
-                pos,
-                ahead,
-                footing: Footing::Ground,
-                act: match k % 3 {
-                    _ if walking => Act::Walk,
-                    0 => Act::Talk,
-                    _ => Act::Stand,
-                },
-                load: match k % 4 {
-                    _ if !walking => Load::None,
-                    0 => Load::Staff,
-                    1 => Load::Pack,
-                    2 => Load::Sack,
-                    _ => Load::Basket,
-                },
-                dress: if k == 0 { Dress::Pedlar } else { Dress::Wayfarer },
-                child: false,
-                walked: 1.4 * self.people_s,
-                pace: 1.0,
-            }
-        };
-        (0..n).map(person).collect()
+        on_foot(self.at(), self.ahead, self.band.people(), self.band.is_walking(), self.people_s, 7_300)
     }
 
     pub fn overlay(&self, painter: &egui::Painter, pen: Pen, to_screen: impl Fn(DVec2) -> egui::Pos2) {
@@ -568,6 +533,45 @@ fn food_name(g: Good) -> &'static str {
         Good::Meat => "meat",
         _ => "grain",
     }
+}
+
+/// People on foot, for the renderer: in a loose line on the way, in a ring in camp. They are numbered
+/// from `first_id`, and go by the clock `people_s`.
+pub fn on_foot(at: DVec2, way: DVec2, n: u32, walking: bool, people_s: f64, first_id: u32) -> Vec<Citizen> {
+    let side = way.perp();
+    let person = |k: u32| {
+        let (pos, ahead) = if walking {
+            let row = f64::from(k) - f64::from(n - 1) * 0.5;
+            let aside = if k % 2 == 0 { 0.9 } else { -0.7 };
+            (at - way * row * APART_M + side * aside, way)
+        } else {
+            let out = DVec2::from_angle(f64::from(k) * std::f64::consts::TAU / f64::from(n));
+            (at + out * CAMP_M, -out)
+        };
+        Citizen {
+            id: first_id + k,
+            pos,
+            ahead,
+            footing: Footing::Ground,
+            act: match k % 3 {
+                _ if walking => Act::Walk,
+                0 => Act::Talk,
+                _ => Act::Stand,
+            },
+            load: match k % 4 {
+                _ if !walking => Load::None,
+                0 => Load::Staff,
+                1 => Load::Pack,
+                2 => Load::Sack,
+                _ => Load::Basket,
+            },
+            dress: if k == 0 { Dress::Pedlar } else { Dress::Wayfarer },
+            child: false,
+            walked: 1.4 * people_s,
+            pace: 1.0,
+        }
+    };
+    (0..n).map(person).collect()
 }
 
 #[cfg(test)]

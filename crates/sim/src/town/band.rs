@@ -277,6 +277,16 @@ impl Band {
         (then, way)
     }
 
+    /// The way still to go from where they are: of the leg they are on, only what is left.
+    #[must_use]
+    pub fn left(&self) -> Vec<Leg> {
+        let mut way: Vec<Leg> = self.way.iter().copied().collect();
+        if let Some(first) = way.first_mut() {
+            first.effort = first.effort.saturating_sub(self.done);
+        }
+        way
+    }
+
     /// Founds a village with all they have on `plots` (as for [`Town::found`]), in a parcel with
     /// `resources`.
     #[must_use]
