@@ -94,7 +94,10 @@ impl Town {
         let mut alike = self.clone();
         alike.price_all_alike();
         let shopping = alike.shop(&stock);
-        Good::ALL.map(|g| (shopping.wanted(g) + self.works_up(g)).saturating_mul(FAIR_DAYS))
+        Good::ALL.map(|g| {
+            let bought = self.burns_ahead(g, shopping.wanted(g), FAIR_DAYS);
+            (bought + self.works_up(g)).saturating_mul(FAIR_DAYS)
+        })
     }
 
     /// What a merchant can buy of each good: what is left over when enough is put by for people

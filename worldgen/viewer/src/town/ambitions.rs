@@ -2,7 +2,7 @@
 //! bell, and the end, when everybody's are turned over.
 
 use eframe::egui::{self, Align2, Button, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use sim::ambition::{Ambition, Ambitions, Ending, KEPT, LETTERED_PEOPLE, OLD_VILLAGE_TOWNS, Realm, Suit};
+use sim::ambition::{Ambition, Ambitions, Ending, FULL_LARDER, KEPT, LETTERED_PEOPLE, OLD_VILLAGE_TOWNS, Realm, Suit};
 use sim::ecs::Rng;
 use sim::town::hall::TAUGHT_DAYS;
 use sim::town::YEAR_DAYS;
@@ -446,7 +446,7 @@ pub(super) fn name(a: Ambition) -> &'static str {
 
 pub(super) fn goal(a: Ambition) -> String {
     match a {
-        Ambition::FullLarder => "Every town you hold eats well through three winters running.",
+        Ambition::FullLarder => return format!("Every town you hold eats well, and of more than one kind of food, through {FULL_LARDER} winters running."),
         Ambition::OldVillage => return format!("Your first houses still stand, as houses, on the day you hold {OLD_VILLAGE_TOWNS} towns."),
         Ambition::LetteredTown => return format!("Nine in ten can read in one town of yours, of {LETTERED_PEOPLE} people or more."),
         Ambition::OldWood => "A great forest still stands with three of your towns around it.",

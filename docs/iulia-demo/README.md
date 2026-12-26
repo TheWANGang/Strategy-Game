@@ -37,8 +37,8 @@ To build the browser version yourself, see the
 ## How to play
 
 You can play for secret ambitions: press the cards by the clock, and keep two of four. The first to fulfil both ends the game, and
-a bell rings whenever anybody fulfils one. Seven of the twelve cannot be fulfilled yet,
-and say so, so the game does not ask you to. The old village, The lettered town, The long line, The full market and The quiet hand can.
+a bell rings whenever anybody fulfils one. Six of the twelve cannot be fulfilled yet,
+and say so, so the game does not ask you to. The full larder, The old village, The lettered town, The long line, The full market and The quiet hand can.
 
 The game is played in slow real time: a day takes 10 seconds, a season two minutes, and nothing asks you to hurry. You can pause
 whenever you like, and give orders meanwhile, or let time go 3 or 10 times as fast.
@@ -90,6 +90,7 @@ on one page, once you have two.
   Tick "subsidy" to have a job always pay enough to fill its posts, which suits priests and teachers.
 - **Growing too much is no disaster:** farmers keep their jobs and get enough to live on. Food just gets cheap, so you
   earn less from it, and some goes bad.
+- **Get ready for winter.** Homes burn twice the wood then, and fields give half. Autumn gives the most grain and fruit: store it.
 - **Keep food cheap.** Prices rise when a good runs short and fall when it piles up. When food is dear, people have less
   left for what they want, and ask for more pay. More food, or food sent from another village, brings the price down.
 - **Watch the treasury.** If it runs dry, people are paid in part and start to quit: close posts, lower the salaries you
@@ -165,7 +166,8 @@ on one page, once you have two.
 | Part | State |
 |------|-------|
 | Peasant tier: all its buildings and their jobs, with a dock and an orchard | Done |
-| Needs, wants and the four stages of happiness | Done, except wine and mead, shenanigans, and warmth by season and temperature |
+| Needs, wants and the four stages of happiness | Done, except wine and mead, shenanigans, and warmth by temperature |
+| Seasons | Firewood, fields and orchards follow them. The world looks the same all year |
 | Basic education, priests and teachers teaching themselves, work speed from literacy | Done |
 | Population as groups | Done |
 | Farms, orchards and animal farms built automatically, with a toggle | Done |
@@ -247,7 +249,7 @@ In the demo so far, for peasants:
 
 - Each eats 1 food a day to live on and 1 more of another kind if there is any, 2 in all. Everybody
   is fed before anybody has a second kind.
-- Each home of 4 burns 1 wood a day, whatever the season and temperature.
+- Each home of 4 burns 1 wood a day, but for [the season](#seasons), whatever the temperature.
 - Each has 1 cider or beer a day, if there is any.
 - They do not ask for crafts, but enjoy 1 a day: that makes them up to 5% happier, and nobody is less happy without. They
   spend up to a tenth of the money they have left on them, so everybody buys when crafts are cheap and few when they are dear.
@@ -255,7 +257,7 @@ In the demo so far, for peasants:
 And for townsfolk:
 
 - Each eats 2 different foods a day and 1 more of the third kind, 3 in all. With one kind only, the need is half met.
-- Eight of them burn 1 wood a day. Whatever there is too little of, townsfolk get theirs first, then peasants.
+- Eight of them burn 1 wood a day, but for the season. Whatever there is too little of, townsfolk get theirs first, then peasants.
 - Each has 1 beer and 1 cider a day. With only one of the two, the want is half met. Everybody has a first drink before anybody has a second.
 - A church and an alehouse each give half of the community they want. Peasants are content with either.
 - Each takes 1 craft a day.
@@ -272,6 +274,25 @@ With all needs supplied a pop has **35%** happiness. Wants fill the rest.
 While there is a bed to spare somebody moves in every 6 days, every 3 where people are content and every 2 where they are happy.
 Nobody comes where people lack what they cannot live without. So a plain village grows slowly, and seeing to any one want makes it grow
 twice as fast.
+
+### Seasons
+
+A game begins in spring. A season has 12 days, and changes two things:
+
+| | Spring | Summer | Autumn | Winter |
+|---|---|---|---|---|
+| Wood a home burns a day | 1 | ½ | ½ | 2 |
+| What farms, orchards and gardens give | 1× | 1× | 1½× | ½× |
+
+- **A year comes to the same** as if there were no seasons. What changes is that there has to be enough in store by the end of
+  autumn. Hunting, fishing, animals, woodcutting and an orchard's wood are the same all year.
+- **Those without a job** gather what they need in winter too.
+- **Prices, keepers, merchants and routes** go by the weeks ahead, not by today. So firewood gets dearer before winter comes, and
+  keepers put more by.
+- **From autumn on** a note says if food or firewood will run out before the winter is over.
+- **Pay:** a fire costs more in winter. Automatic salaries see to that before it begins. One you set by hand may be too low then.
+
+The numbers are first guesses, in `season` in [`balance.rs`](../../crates/sim/src/town/balance.rs).
 
 ### How long a game takes
 
