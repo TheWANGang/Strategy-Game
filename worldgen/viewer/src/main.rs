@@ -11,6 +11,8 @@ mod climate;
 #[cfg(feature = "ui")]
 mod journey;
 #[cfg(feature = "ui")]
+mod lead;
+#[cfg(feature = "ui")]
 mod map;
 #[cfg(feature = "ui")]
 mod net;

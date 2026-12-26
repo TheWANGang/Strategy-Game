@@ -40,6 +40,7 @@ mod overseas;
 pub mod cargo_boats;
 mod ships;
 mod things;
+mod unknown;
 pub mod weather;
 mod gpu;
 mod forest;
@@ -382,6 +383,7 @@ pub struct CdlodRenderer {
     scene_bgl: wgpu::BindGroupLayout,
     light_bgl: wgpu::BindGroupLayout,
     borders: borders::Borders,
+    unknown: unknown::Unknown,
     /// The ground's stages (ground.rs).
     ground: ground::Ground,
     river_ground: river_level::RiverGround,
@@ -708,6 +710,7 @@ impl CdlodRenderer {
             scene_bgl,
             light_bgl,
             borders: borders::Borders::new(device),
+            unknown: unknown::Unknown::new(),
             ground,
             river_ground,
             river_pending: None,
@@ -1904,6 +1907,13 @@ impl CdlodRenderer {
         })
     }
 
+    /// Which cells of the world have been seen, row by row, or none if all land is known. Cheap to
+    /// call every frame (see unknown.rs).
+    #[cfg_attr(not(feature = "ui"), allow(dead_code))]
+    pub fn set_seen(&mut self, seen: Option<(&[bool], [u32; 2])>) {
+        self.unknown.set(seen, self.scale.cell_m as f32);
+    }
+
     /// Region and parcel borders from game state (see borders.rs). Cheap to call every
     /// frame: the GPU table is rewritten only where it changed.
     pub fn set_borders(
@@ -2768,6 +2778,21 @@ impl CdlodRenderer {
                 self.forest.draw_movers(&mut lpass, &forest_bg, &moving, half_width_m, Stage::Light);
             }
         }
+
+        let px_m = f64::from(half_width_m) * 2.0 / f64::from(out_w);
+        let frame = unknown::Frame {
+            uniform: &self.frame_buf,
+            depth: g_depth_view,
+            dab: g_dab_view,
+            palette: self.palette_view.as_ref().expect("load_world uploads the palette"),
+            time_s,
+            art: dab_px(half_width_m, out_w),
+            world_px: [
+                f64::from(out_w) * 0.5 - target_world.dot(cam_right.as_dvec3()) / px_m,
+                f64::from(out_h) * 0.5 + target_world.dot(cam_up.as_dvec3()) / px_m,
+            ],
+        };
+        self.unknown.draw(device, queue, &mut encoder, &frame, present_view);
 
         queue.submit([encoder.finish()]);
         view_dump::record_frame(

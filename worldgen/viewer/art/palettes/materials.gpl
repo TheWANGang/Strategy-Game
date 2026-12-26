@@ -400,3 +400,9 @@ Columns: 6
  98 182 196	shallows 3
 148 208 200	shallows 4
 232 244 246	shallows 5
+ 50  56  86	cloudbank 0
+ 78  88 122	cloudbank 1
+116 128 158	cloudbank 2
+158 169 190	cloudbank 3
+202 208 212	cloudbank 4
+240 236 222	cloudbank 5

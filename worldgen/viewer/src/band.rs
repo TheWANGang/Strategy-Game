@@ -2,7 +2,6 @@
 //! The rules are `sim::town::band`'s; this finds their way, shows them and takes the player's
 //! orders. Once they settle, the village demo (town.rs) goes on from there.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use eframe::egui;
@@ -11,60 +10,20 @@ use sim::town::band::{Band, BandEvent, FOOD, PARTS};
 use sim::town::{Good, Resources};
 
 use crate::cdlod::{Act, Citizen, Dress, Footing, Lies, Load, NoRoom};
-use crate::journey::{Change, Foreseen, Journey, foresee, point};
+use crate::journey::{Change, point};
+use crate::lead::{Away, Lead, Led, Found, days, in_the_way, what_it_takes};
 use crate::style::{Face, Pen, Tone};
 use crate::town::{DAY_S, PACES, RUSHES, SPEEDS, Spot, TURN_PACES, TURN_SPEEDS, Tempo, label, no_room, plan, rated_ground, resource_names};
-use crate::walk::{Barrier, How, Land};
+use crate::walk::{How, Land};
 
 /// How many days a turn has while the player leads a band. (ADR 0027 has one, but in a day they
 /// come only 200 m; this many are a turn of a village's at its slowest speed.)
 pub const TURN_DAYS: u32 = 4;
 /// No more parts of a day than this in one frame, however long it took.
 const MOST_PARTS: u32 = 5 * PARTS;
-/// A click this near (points on screen) to the band is on it.
-const NEAR: f32 = 28.0;
-/// This near (points on screen) to the way, the player can take hold of it.
-const GRIP: f32 = 8.0;
 /// From one to the next in a line (m), and how far they stand from each other's middle in camp.
 const APART_M: f64 = 2.6;
 const CAMP_M: f64 = 3.0;
-const LINE: egui::Color32 = egui::Color32::from_rgb(250, 235, 180);
-const OTHER: egui::Color32 = egui::Color32::from_rgb(190, 235, 190);
-const FORD: egui::Color32 = egui::Color32::from_rgb(120, 200, 255);
-/// The way to where the player points is found again once that, or the band, has moved so far (m).
-const MOVED_M: f64 = 15.0;
-
-/// What on the screen is under the pointer.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Over {
-    #[default]
-    Ground,
-    Band,
-    /// A place that they go by, or the last, where they are going.
-    Stop(usize),
-    /// The way to one of those.
-    Line(usize),
-    /// The other way that there is.
-    Other,
-}
-
-/// A change to the journey that the player has not made yet, and what comes of it.
-struct Look {
-    /// Where the band was.
-    from: DVec2,
-    /// The day it was then: which turn they are somewhere in goes by that.
-    day: u64,
-    at: DVec2,
-    change: Change,
-    found: Result<Found, Barrier>,
-}
-
-struct Found {
-    journey: Journey,
-    kept: usize,
-    foreseen: Foreseen,
-}
-
 /// The turn that is under way.
 struct Playing {
     /// The part of a day it ends with.
@@ -92,22 +51,8 @@ pub struct Asks {
 pub struct BandPlay {
     band: Band,
     land: Land,
-    /// Where they are going: as many legs as the band has yet to go.
-    journey: Journey,
-    foreseen: Foreseen,
-    /// The way they would take if the player looked for the other thing in it, if that spares
-    /// them a river or saves them the time of keeping out of one.
-    other: Option<Found>,
-    /// How far they get in the next turn, as lines.
-    reach: Vec<[DVec2; 2]>,
-    /// The two above are not of how things stand.
-    stale: bool,
-    /// How they go when they are sent somewhere.
-    how: How,
-    look: Option<Look>,
-    over: Over,
-    /// The player has hold of what is under the pointer.
-    held: bool,
+    /// Where they are going, and what the player points at.
+    lead: Lead,
     tempo: Tempo,
     playing: Option<Playing>,
     /// Turns follow each other till they are there, or something happens.
@@ -118,7 +63,6 @@ pub struct BandPlay {
     owed: f32,
     /// The clock that people on screen go by (s).
     people_s: f64,
-    selected: bool,
     /// The way they face, which turns with them.
     ahead: DVec2,
     /// What the parcels they have been to have.
@@ -135,15 +79,7 @@ impl BandPlay {
         Self {
             band: Band::new((at.x as i32, at.y as i32)),
             land,
-            journey: Journey::default(),
-            foreseen: Foreseen::default(),
-            other: None,
-            reach: Vec::new(),
-            stale: true,
-            how: How::default(),
-            look: None,
-            over: Over::default(),
-            held: false,
+            lead: Lead::picked(),
             tempo: Tempo::default(),
             playing: None,
             travelling: false,
@@ -151,7 +87,6 @@ impl BandPlay {
             speed: 0,
             owed: 0.0,
             people_s: 0.0,
-            selected: true,
             ahead: DVec2::Y,
             known: BTreeMap::new(),
             here: None,
@@ -178,8 +113,8 @@ impl BandPlay {
     fn set_tempo(&mut self, tempo: Tempo) {
         if std::mem::replace(&mut self.tempo, tempo) != tempo {
             self.end_turn();
-            (self.paused, self.speed, self.travelling, self.stale) = (true, 0, false, true);
-            self.foreseen = foresee(&self.band, &self.journey, self.turn_days());
+            (self.paused, self.speed, self.travelling) = (true, 0, false);
+            self.lead.stir();
         }
     }
 
@@ -235,19 +170,19 @@ impl BandPlay {
 
     fn end_turn(&mut self) {
         if self.playing.take().is_some() {
-            (self.owed, self.stale) = (0.0, true);
+            self.owed = 0.0;
+            self.lead.stir();
         }
     }
 
     /// Lets `dt` seconds pass.
     pub fn advance(&mut self, dt: f32) {
         if !self.is_running() {
-            if self.stale && !self.held {
-                self.think();
-            }
+            let (lead, led) = self.led();
+            lead.think(led);
             return;
         }
-        self.stale = true;
+        self.lead.stir();
         let by_turns = self.turn_days().is_some();
         let paces: &[f32] = if by_turns { &TURN_PACES } else { &PACES };
         let (days, pace) = if self.playing.as_ref().is_some_and(|t| t.ended) {
@@ -288,36 +223,18 @@ impl BandPlay {
                 BandEvent::Left => Some(("Somebody left, for want of food".into(), Tone::Poor)),
             };
         }
-        self.journey.walked(self.band.way().count());
-        let now = self.band.parts();
-        self.foreseen.turns.retain(|t| t.part > now);
-        if now % u64::from(PARTS) == 0 {
-            self.foreseen = foresee(&self.band, &self.journey, self.turn_days());
-        }
+        let (lead, led) = self.led();
+        lead.walked(led);
     }
 
-    /// Works out what the player may want to know before the days go on.
-    fn think(&mut self) {
-        self.stale = false;
-        let from = point(self.band.at());
-        self.foreseen = foresee(&self.band, &self.journey, self.turn_days());
-        self.reach = match self.turn_days() {
-            Some(n) => self.land.edge(from, f64::from(self.band.reach() * PARTS * n)),
-            None => Vec::new(),
-        };
-        let other = self.try_out(Change::How(self.journey.how().other())).ok();
-        self.other = other.filter(|o| o.journey.fords().count() != self.journey.fords().count());
+    fn led_now(&self) -> Led<'_> {
+        Led { party: &self.band, at: self.at(), land: &self.land, turn_days: self.turn_days(), runs: self.is_running(), free: self.asking.is_none() }
     }
 
-    /// What would come of a change to the journey.
-    fn try_out(&self, change: Change) -> Result<Found, Barrier> {
-        // Sent elsewhere, they go as they always do.
-        let journey = if matches!(change, Change::Go(_)) || self.journey.is_empty() { &Journey::new(self.how) } else { &self.journey };
-        let (journey, kept) = journey.with(&self.land, point(self.band.at()), change)?;
-        let mut band = self.band.clone();
-        journey.send(&mut band, kept);
-        let foreseen = foresee(&band, &journey, self.turn_days());
-        Ok(Found { journey, kept, foreseen })
+    /// The band as things stand, and what the player does with it.
+    fn led(&mut self) -> (&mut Lead, Led<'_>) {
+        let (at, turn_days, runs) = (self.at(), self.turn_days(), self.is_running());
+        (&mut self.lead, Led { party: &self.band, at, land: &self.land, turn_days, runs, free: self.asking.is_none() })
     }
 
     fn take(&mut self, found: Found) {
@@ -326,14 +243,15 @@ impl BandPlay {
         if found.kept == 0 {
             self.owed = 0.0;
         }
-        (self.journey, self.foreseen) = (found.journey, found.foreseen);
-        (self.look, self.other, self.said, self.stale) = (None, None, None, true);
+        self.lead.take(found);
+        self.said = None;
         self.travelling &= self.band.is_walking();
     }
 
     fn change(&mut self, change: Change) {
         self.asking = None;
-        match self.try_out(change) {
+        let (lead, led) = self.led();
+        match lead.try_out(led, change) {
             Ok(found) => self.take(found),
             Err(b) => self.said = Some((in_the_way(b).into(), Tone::Poor)),
         }
@@ -341,15 +259,14 @@ impl BandPlay {
 
     fn halt(&mut self) {
         self.band.halt();
-        (self.journey, self.foreseen) = (Journey::new(self.how), Foreseen::default());
-        (self.look, self.other, self.travelling, self.stale) = (None, None, false, true);
+        self.lead.halted();
+        self.travelling = false;
     }
 
     /// Goes round rivers from now on, or no longer.
     fn go_by(&mut self, how: How) {
-        self.how = how;
-        if !self.journey.is_empty() && self.journey.how() != how {
-            self.change(Change::How(how));
+        if let Some(change) = self.lead.go_by(how) {
+            self.change(change);
         }
     }
 
@@ -368,147 +285,59 @@ impl BandPlay {
         }
     }
 
-    /// The pointer is at a place on the screen, and on the ground there: shows what a click or
-    /// letting go would do, before anybody goes. `pressed` while the player holds it down.
+    /// See [`Lead::point_at`].
     pub fn point_at(&mut self, pointer: Option<(egui::Pos2, DVec2)>, then: bool, pressed: bool, to_screen: impl Fn(DVec2) -> egui::Pos2) {
-        let Some((pos, at)) = pointer.filter(|_| self.asking.is_none()) else {
-            if !self.held {
-                (self.look, self.over) = (None, Over::Ground);
-            }
-            return;
-        };
-        if !self.held && !pressed {
-            self.over = self.under(pos, to_screen);
-        }
-        let change = match self.over {
-            _ if !self.selected => None,
-            Over::Stop(k) if self.held => Some(Change::Move(k, at)),
-            Over::Line(k) if self.held => Some(Change::By(k, at)),
-            Over::Ground if then && !self.journey.is_empty() => Some(Change::Then(at)),
-            Over::Ground if !pressed => Some(Change::Go(at)),
-            _ => None,
-        };
-        let Some(change) = change else {
-            self.look = None;
-            return;
-        };
-        let from = point(self.band.at());
-        let day = self.band.day();
-        let near = |l: &Look| l.change.at(at) == change && l.at.distance(at) < MOVED_M && l.from.distance(from) < MOVED_M && l.day == day;
-        // (Letting go puts it just where the pointer is.)
-        if (self.held && !pressed) || !self.look.as_ref().is_some_and(near) {
-            self.look = Some(Look { from, day, at, change, found: self.try_out(change) });
-        }
+        let (lead, led) = self.led();
+        lead.point_at(led, pointer, then, pressed, to_screen);
     }
 
-    /// Whether a drag that starts now is the player's hold on the way, not on the map.
     pub fn can_hold(&self) -> bool {
-        self.selected && self.asking.is_none() && matches!(self.over, Over::Stop(_) | Over::Line(_))
+        self.lead.can_hold()
     }
 
     pub fn hold(&mut self) {
-        self.held = self.can_hold();
+        self.lead.hold();
     }
 
     pub fn holds(&self) -> bool {
-        self.held
+        self.lead.holds()
     }
 
-    /// The player lets go of the way where they pointed last.
     pub fn let_go(&mut self) {
-        if !std::mem::take(&mut self.held) {
-            return;
-        }
-        self.over = Over::Ground;
-        // The band may have come further since; a stretch they have finished has no more places.
-        let Some(l) = self.look.take() else { return };
-        let n = self.journey.stops().len();
-        if matches!(l.change, Change::By(k, _) | Change::Move(k, _) if k < n) {
-            self.change(l.change);
+        if let Some(change) = self.lead.let_go() {
+            self.change(change);
         }
     }
 
     /// A click where the pointer is, on the ground at `at`.
     pub fn click(&mut self, at: DVec2, then: bool) {
-        match self.over {
-            Over::Band => self.selected = !self.selected,
-            _ if !self.selected => {}
-            Over::Other => {
-                if let Some(o) = self.other.take() {
-                    self.change(Change::How(o.journey.how()));
-                }
-            }
-            Over::Ground if then && !self.journey.is_empty() => self.change(Change::Then(at)),
-            Over::Ground => self.change(Change::Go(at)),
-            Over::Stop(_) | Over::Line(_) => {}
+        if let Some(change) = self.lead.click(at, then) {
+            self.change(change);
         }
     }
 
-    /// The other click: leaves out a place on the way, or puts the band away.
     pub fn click_away(&mut self) {
-        match self.over {
-            Over::Stop(k) if self.can_hold() && k < self.journey.stops().len() => {
-                self.over = Over::Ground;
-                if self.journey.stops().len() == 1 { self.halt() } else { self.change(Change::Drop(k)) }
-            }
-            _ => self.put_away(),
+        match self.lead.click_away() {
+            Away::Change(change) => self.change(change),
+            Away::Halt => self.halt(),
+            Away::PutAway => self.put_away(),
         }
-    }
-
-    fn under(&self, pos: egui::Pos2, to_screen: impl Fn(DVec2) -> egui::Pos2) -> Over {
-        if self.is_on(pos, &to_screen) {
-            return Over::Band;
-        }
-        if !self.selected {
-            return Over::Ground;
-        }
-        let on = |line: &[DVec2]| line.windows(2).any(|ab| off(pos, to_screen(ab[0]), to_screen(ab[1])) < GRIP);
-        if let Some(k) = self.journey.stops().position(|s| to_screen(s).distance(pos) < GRIP + 4.0) {
-            return Over::Stop(k);
-        }
-        if let Some(k) = self.journey.lines(self.at()).iter().position(|l| on(l)) {
-            return Over::Line(k);
-        }
-        if self.offered().is_some_and(|o| o.journey.lines(self.at()).iter().any(|l| on(l))) {
-            return Over::Other;
-        }
-        Over::Ground
-    }
-
-    /// The other way, while the player can think about it.
-    fn offered(&self) -> Option<&Found> {
-        self.other.as_ref().filter(|_| self.selected && !self.is_running() && !self.stale && self.asking.is_none())
     }
 
     /// The camera keeps up with them while days go by.
     pub fn leads(&self) -> bool {
-        self.selected && self.is_running() && !self.held
+        self.lead.selected && self.is_running() && !self.lead.holds()
     }
 
     /// How many rivers they have yet to wade, and whether they are in one.
     fn rivers_to_go(&self) -> (usize, bool) {
         let first = self.band.way().next().map(|l| l.to);
-        (self.journey.fords().count(), first.is_some_and(|to| self.journey.fords().any(|f| f == to)))
-    }
-
-    /// Whether a place on screen is on the band or on the slip with their number.
-    pub fn is_on(&self, at: egui::Pos2, to_screen: impl Fn(DVec2) -> egui::Pos2) -> bool {
-        let (band, ring, up) = self.mark(to_screen);
-        at.distance(band) < ring.x.max(NEAR) || at.distance(band - egui::vec2(0.0, up)) < NEAR
-    }
-
-    /// Where the band is on screen, the size of the ring round it, and how far above it the slip
-    /// with their number is: clear of the people from close by.
-    fn mark(&self, to_screen: impl Fn(DVec2) -> egui::Pos2) -> (egui::Pos2, egui::Vec2, f32) {
-        let at = to_screen(self.at());
-        let px_m = at.distance(to_screen(self.at() + DVec2::X)).max(at.distance(to_screen(self.at() + DVec2::Y)));
-        let ring = egui::vec2(24.0, 14.0).max(egui::vec2(1.0, 0.6) * px_m * 5.0);
-        (at, ring, 34.0_f32.max(ring.y + 3.0 * px_m))
+        (self.lead.journey.fords().count(), first.is_some_and(|to| self.lead.journey.fords().any(|f| f == to)))
     }
 
     pub fn put_away(&mut self) {
         if self.asking.take().is_none() {
-            self.selected = false;
+            self.lead.selected = false;
         }
     }
 
@@ -526,8 +355,8 @@ impl BandPlay {
             }
         }
         if i.key_pressed(egui::Key::Escape) {
-            if self.held {
-                (self.held, self.look, self.over) = (false, None, Over::Ground);
+            if self.lead.holds() {
+                self.lead.look_away();
             } else {
                 self.put_away();
             }
@@ -536,7 +365,7 @@ impl BandPlay {
             self.halt();
         }
         if i.key_pressed(egui::Key::K) {
-            self.go_by(self.how.other());
+            self.go_by(self.lead.how.other());
         }
         if i.key_pressed(egui::Key::F) {
             self.ask();
@@ -604,116 +433,13 @@ impl BandPlay {
     }
 
     pub fn overlay(&self, painter: &egui::Painter, pen: Pen, to_screen: impl Fn(DVec2) -> egui::Pos2) {
-        let (at, ring, up) = self.mark(&to_screen);
         if let Some(a) = &self.asking {
             rated_ground(painter, &a.ratings, &to_screen);
             if let Some((Some(s), why)) = &a.answer {
                 plan(painter, s, why.is_none(), &to_screen);
             }
         }
-        let slips = Slips::default();
-        let tone = if self.band.is_hungry() { Tone::Poor } else { Tone::Plain };
-        slips.put(painter, pen, at - egui::vec2(0.0, up), format!("Band · {}", self.band.people()), tone);
-        let on_screen = |line: Vec<DVec2>| line.into_iter().map(&to_screen).collect::<Vec<_>>();
-        let mark_fords = |j: &Journey| {
-            for f in j.fords() {
-                painter.circle(to_screen(point(f)), 4.0, FORD, egui::Stroke::new(1.5, egui::Color32::from_black_alpha(160)));
-            }
-        };
-        let resting = !self.is_running() && self.asking.is_none();
-        if self.selected && resting && !self.stale {
-            for ab in &self.reach {
-                painter.line_segment(ab.map(&to_screen), egui::Stroke::new(5.0, egui::Color32::from_black_alpha(100)));
-                painter.line_segment(ab.map(&to_screen), egui::Stroke::new(2.5, egui::Color32::from_white_alpha(220)));
-            }
-        }
-        if let Some(o) = self.offered() {
-            let lines = o.journey.lines(self.at());
-            let hot = self.over == Over::Other;
-            for line in &lines {
-                let line = on_screen(line.clone());
-                painter.line(line.clone(), egui::Stroke::new(5.0, egui::Color32::from_black_alpha(80)));
-                painter.line(line, egui::Stroke::new(if hot { 4.5 } else { 3.0 }, OTHER));
-            }
-            // Where it is furthest from the other, so that the two are not taken for each other.
-            let theirs: Vec<DVec2> = self.journey.lines(self.at()).concat();
-            let away = |p: DVec2| theirs.windows(2).map(|ab| off_m(p, ab[0], ab[1])).fold(f64::INFINITY, f64::min);
-            let halfway = lines.iter().flat_map(|l| l.windows(2)).map(|ab| (ab[0] + ab[1]) * 0.5);
-            if let Some(p) = halfway.max_by(|a, b| away(*a).total_cmp(&away(*b))) {
-                let text = format!("Or: {}", self.what_it_takes(&o.journey, &o.foreseen));
-                slips.put(painter, pen, to_screen(p) - egui::vec2(0.0, 18.0), text, if hot { Tone::Good } else { Tone::Plain });
-            }
-        }
-        // While it is being pulled about, only what would come of that.
-        let pulled = self.look.as_ref().filter(|_| self.held).and_then(|l| l.found.as_ref().ok());
-        let now = pulled.map_or((&self.journey, &self.foreseen), |f| (&f.journey, &f.foreseen));
-        let end = now.0.end().map(&to_screen);
-        if let (Some(end), None) = (end, &self.asking) {
-            for line in now.0.lines(self.at()) {
-                route_line(painter, &on_screen(line), 10.0);
-            }
-            mark_fords(now.0);
-            for (k, s) in now.0.stops().enumerate() {
-                let hot = self.selected && self.over == Over::Stop(k);
-                let last = k + 1 == now.0.stops().len();
-                painter.circle(to_screen(s), if last { 6.0 } else { 4.5 } + if hot { 2.0 } else { 0.0 }, LINE.gamma_multiply(if last { 0.5 } else { 1.0 }), egui::Stroke::new(2.0, if last { LINE } else { egui::Color32::BLACK }));
-            }
-            self.mark_turns(painter, pen, &slips, now.1, &to_screen);
-            let tone = if now.1.hungry { Tone::Poor } else { Tone::Trade };
-            slips.put(painter, pen, end - egui::vec2(0.0, 24.0), self.what_it_takes(now.0, now.1), tone);
-        }
-        if let Some(l) = &self.look {
-            let at = to_screen(l.at);
-            match &l.found {
-                Err(b) => slips.put(painter, pen, at - egui::vec2(0.0, 24.0), in_the_way(*b).to_string(), Tone::Poor),
-                // Not over the place they are going to already.
-                Ok(f) if !self.held && end.is_none_or(|e| e.distance(at) > NEAR) => {
-                    for line in f.journey.lines(self.at()) {
-                        route_line(painter, &on_screen(line), 4.0);
-                    }
-                    mark_fords(&f.journey);
-                    self.mark_turns(painter, pen, &slips, &f.foreseen, &to_screen);
-                    let tone = if f.foreseen.hungry { Tone::Poor } else { Tone::Plain };
-                    slips.put(painter, pen, at - egui::vec2(0.0, 24.0), self.what_it_takes(&f.journey, &f.foreseen), tone);
-                }
-                Ok(_) => {}
-            }
-        }
-        if self.selected {
-            painter.add(egui::Shape::ellipse_stroke(at, ring, egui::Stroke::new(2.5, LINE)));
-        }
-    }
-
-    /// Where they are when each turn ends, by number: from now on it is the first.
-    fn mark_turns(&self, painter: &egui::Painter, pen: Pen, slips: &Slips, f: &Foreseen, to_screen: impl Fn(DVec2) -> egui::Pos2) {
-        for (k, t) in f.turns.iter().enumerate() {
-            let at = to_screen(t.at);
-            painter.circle(at, 9.0, if t.wading { FORD } else { LINE }, egui::Stroke::new(1.5, egui::Color32::BLACK));
-            pen.text(painter, at, egui::Align2::CENTER_CENTER, k + 1, Face::Bold, 13.0, egui::Color32::BLACK);
-            if t.wading {
-                slips.put(painter, pen, at - egui::vec2(0.0, 24.0), "The turn ends in the river".into(), Tone::Poor);
-            }
-        }
-    }
-
-    /// How long it takes, and what is on the way.
-    fn what_it_takes(&self, j: &Journey, f: &Foreseen) -> String {
-        let mut text = days(f.days);
-        if self.turn_days().is_some() && !f.turns.is_empty() {
-            text += &format!(", {} turns", f.turns.len() + 1);
-        }
-        match j.fords().count() {
-            0 if j.how() == How::Dry => text += " · dry",
-            0 => {}
-            n => text += &format!(" · {}", fords(n)),
-        }
-        if j.passes() > 0 {
-            text += " · over a pass";
-        }
-        if f.hungry {
-            text += " · the food runs out";
-        }
-        text
+        self.lead.overlay(self.led_now(), "Band", painter, pen, to_screen);
     }
 
     pub fn show(&mut self, ctx: &egui::Context, pen: Pen, tempo: Tempo) -> Asks {
@@ -724,13 +450,7 @@ impl BandPlay {
             .resizable(false)
             .anchor(egui::Align2::RIGHT_TOP, [-12.0, 12.0])
             .show(ctx, |ui| self.clock(ui, pen));
-        match self.over {
-            _ if self.held => ctx.set_cursor_icon(egui::CursorIcon::Grabbing),
-            _ if ctx.is_pointer_over_egui() => {}
-            Over::Stop(_) | Over::Line(_) if self.can_hold() => ctx.set_cursor_icon(egui::CursorIcon::Grab),
-            Over::Other | Over::Band => ctx.set_cursor_icon(egui::CursorIcon::PointingHand),
-            _ => {}
-        }
+        self.lead.show_pointer(ctx);
         egui::Window::new("The band")
             .title_bar(false)
             .resizable(false)
@@ -792,7 +512,7 @@ impl BandPlay {
             Some(_) => "Nothing special about this land".into(),
             None => "Nobody knows this land yet".into(),
         });
-        let to_go = self.what_it_takes(&self.journey, &self.foreseen);
+        let to_go = what_it_takes(self.turn_days(), &self.lead.journey, &self.lead.foreseen);
         ui.label(match (self.band.is_walking(), self.rivers_to_go().1) {
             (false, _) => "In camp, living off the land".into(),
             (_, true) => format!("Wading a river: {to_go}"),
@@ -830,7 +550,7 @@ impl BandPlay {
                     self.halt();
                 }
             });
-            let mut dry = self.how == How::Dry;
+            let mut dry = self.lead.how == How::Dry;
             if ui.checkbox(&mut dry, "Keep dry").on_hover_text("Go round rivers where there is a way round (K)").changed() {
                 self.go_by(if dry { How::Dry } else { How::Quickest });
             }
@@ -839,62 +559,6 @@ impl BandPlay {
         if ui.small_button("End").on_hover_text("Back to the world as it was").clicked() {
             asks.end = true;
         }
-    }
-}
-
-/// A way over the land, in dashes this long: dark behind, so that it shows on any ground.
-fn route_line(painter: &egui::Painter, line: &[egui::Pos2], dash: f32) {
-    painter.line(line.to_vec(), egui::Stroke::new(5.0, egui::Color32::from_black_alpha(110)));
-    painter.extend(egui::Shape::dashed_line(line, egui::Stroke::new(2.5, LINE), dash, 5.0));
-}
-
-/// The slips with words on the map, none of which lies over another.
-#[derive(Default)]
-struct Slips(RefCell<Vec<egui::Rect>>);
-
-impl Slips {
-    fn put(&self, painter: &egui::Painter, pen: Pen, at: egui::Pos2, text: String, tone: Tone) {
-        let size = painter.layout_no_wrap(text.clone(), pen.font(Face::Text, 16.0), egui::Color32::BLACK).size() + egui::vec2(16.0, 6.0);
-        let at = self.room(at, size);
-        label(painter, pen, at, text, tone);
-    }
-
-    /// The nearest place above or below where there is room, which is then taken.
-    fn room(&self, at: egui::Pos2, size: egui::Vec2) -> egui::Pos2 {
-        let mut taken = self.0.borrow_mut();
-        let places = (1..=12).flat_map(|k| [-1.0, 1.0].map(|way| at + egui::vec2(0.0, way * k as f32 * size.y * 0.25)));
-        let free = |p: &egui::Pos2| taken.iter().all(|t| !t.intersects(egui::Rect::from_center_size(*p, size)));
-        let at = std::iter::once(at).chain(places).find(free).unwrap_or(at);
-        taken.push(egui::Rect::from_center_size(at, size));
-        at
-    }
-}
-
-/// How far a place is from a line between two others.
-fn off_m(p: DVec2, a: DVec2, b: DVec2) -> f64 {
-    let ab = b - a;
-    let u = ((p - a).dot(ab) / ab.length_squared().max(1e-9)).clamp(0.0, 1.0);
-    p.distance(a + ab * u)
-}
-
-fn off(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
-    let of = |p: egui::Pos2| DVec2::new(f64::from(p.x), f64::from(p.y));
-    off_m(of(p), of(a), of(b)) as f32
-}
-
-fn days(n: u32) -> String {
-    if n == 1 { "1 day".into() } else { format!("{n} days") }
-}
-
-fn fords(n: usize) -> String {
-    if n == 1 { "1 river to wade".into() } else { format!("{n} rivers to wade") }
-}
-
-fn in_the_way(b: Barrier) -> &'static str {
-    match b {
-        Barrier::Water => "Nobody can walk there: open water",
-        Barrier::River => "A river too wide to wade is in the way",
-        Barrier::Cliff => "Cliffs are in the way",
     }
 }
 
@@ -909,7 +573,7 @@ fn food_name(g: Good) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::walk::tests::land_of;
+    use crate::walk::{Barrier, tests::land_of};
     use crate::world::{self, World};
 
     const CELL: f64 = 100.0;
@@ -963,20 +627,6 @@ mod tests {
     }
 
     #[test]
-    fn slips_never_lie_over_each_other() {
-        let slips = Slips::default();
-        let size = egui::vec2(180.0, 26.0);
-        for k in 0..5 {
-            let at = egui::pos2(100.0 + 20.0 * k as f32, 100.0 + 5.0 * k as f32);
-            assert!(slips.room(at, size).distance(at) < 80.0);
-        }
-        let all = slips.0.borrow();
-        for (k, a) in all.iter().enumerate() {
-            assert!(all[k + 1..].iter().all(|b| !a.intersects(*b)));
-        }
-    }
-
-    #[test]
     fn nobody_walks_into_the_sea_or_off_the_map() {
         let w = world_42();
         let (t, from) = (&w.terrain, start(&w));
@@ -984,7 +634,7 @@ mod tests {
         let at = DVec2::new((sea % t.width) as f64 + 0.5, (sea / t.width) as f64 + 0.5) * CELL;
         let mut p = BandPlay::new(from, land_of(&w));
         points(&mut p, at, false, false);
-        assert!(p.look.as_ref().is_some_and(|l| l.found.as_ref().is_err_and(|b| *b == Barrier::Water)));
+        assert!(p.lead.look.as_ref().is_some_and(|l| l.found.as_ref().is_err_and(|b| *b == Barrier::Water)));
         p.click(at, false);
         assert!(!p.band.is_walking() && p.said.is_some());
     }
@@ -1016,7 +666,7 @@ mod tests {
             assert!(now.distance(last) < 12.0, "{} m in a frame", now.distance(last));
             last = now;
         }
-        assert!(!p.band.is_walking() && p.journey.is_empty());
+        assert!(!p.band.is_walking() && p.lead.journey.is_empty());
         assert!(p.at().distance(to) < 1.0);
         assert_eq!(p.people().len(), 8);
     }
@@ -1032,14 +682,14 @@ mod tests {
             p.halt();
             points(&mut p, to, false, false);
             assert!(!p.band.is_walking());
-            let shown = p.look.as_ref().and_then(|l| l.found.as_ref().ok()).map(|f| (f.journey.clone(), f.foreseen.clone()));
+            let shown = p.lead.look.as_ref().and_then(|l| l.found.as_ref().ok()).map(|f| (f.journey.clone(), f.foreseen.clone()));
             p.click(to, false);
-            assert_eq!(Some((p.journey.clone(), p.foreseen.clone())), shown);
-            assert!(p.journey.legs().eq(p.band.way().copied()));
+            assert_eq!(Some((p.lead.journey.clone(), p.lead.foreseen.clone())), shown);
+            assert!(p.lead.journey.legs().eq(p.band.way().copied()));
         }
-        p.selected = false;
+        p.lead.selected = false;
         points(&mut p, from + 400.0, false, false);
-        assert!(p.look.is_none());
+        assert!(p.lead.look.is_none());
     }
 
     #[test]
@@ -1048,7 +698,7 @@ mod tests {
         clicks(&mut p, DVec2::new(3_130.0, 2_020.0), false);
         run(&mut p, 1.0);
         assert_eq!(p.band.parts(), 0, "nothing goes by before the first turn");
-        let ends: Vec<DVec2> = p.foreseen.turns.iter().map(|t| t.at).collect();
+        let ends: Vec<DVec2> = p.lead.foreseen.turns.iter().map(|t| t.at).collect();
         assert_eq!(ends, [DVec2::new(1_830.0, 2_020.0), DVec2::new(2_630.0, 2_020.0)]);
         p.next();
         run(&mut p, 60.0);
@@ -1070,7 +720,7 @@ mod tests {
         points(&mut p, there, false, false);
         run(&mut p, 60.0);
         points(&mut p, there, false, false);
-        let shown = p.look.as_ref().and_then(|l| l.found.as_ref().ok()).expect("a way");
+        let shown = p.lead.look.as_ref().and_then(|l| l.found.as_ref().ok()).expect("a way");
         assert_eq!(shown.foreseen.turns.iter().map(|t| t.part).collect::<Vec<_>>(), [u64::from(5 * TURN_DAYS * PARTS)]);
     }
 
@@ -1096,27 +746,27 @@ mod tests {
         let (end, by) = (DVec2::new(3_130.0, 2_020.0), DVec2::new(2_200.0, 2_900.0));
         clicks(&mut p, end, false);
         drags(&mut p, DVec2::new(2_000.0, 2_022.0), by);
-        assert_eq!(p.journey.stops().collect::<Vec<_>>(), [by, end]);
-        assert!(p.journey.legs().eq(p.band.way().copied()));
+        assert_eq!(p.lead.journey.stops().collect::<Vec<_>>(), [by, end]);
+        assert!(p.lead.journey.legs().eq(p.band.way().copied()));
         // The place can be moved, and left out again.
         let there = DVec2::new(2_300.0, 1_200.0);
         drags(&mut p, by, there);
-        assert_eq!(p.journey.stops().collect::<Vec<_>>(), [there, end]);
+        assert_eq!(p.lead.journey.stops().collect::<Vec<_>>(), [there, end]);
         points(&mut p, there, false, false);
         p.click_away();
-        assert_eq!(p.journey.stops().collect::<Vec<_>>(), [end]);
+        assert_eq!(p.lead.journey.stops().collect::<Vec<_>>(), [end]);
         // The same in the middle of a turn, for a place further on.
         clicks(&mut p, DVec2::new(3_130.0, 3_000.0), true);
         p.next();
         run(&mut p, 2.0);
         let at = p.at();
         drags(&mut p, DVec2::new(3_130.0, 2_600.0), DVec2::new(3_400.0, 2_600.0));
-        assert_eq!((p.at(), p.journey.stops().len()), (at, 3));
+        assert_eq!((p.at(), p.lead.journey.stops().len()), (at, 3));
         // Leaving out the last of all stops them.
         p.change(Change::Go(end));
         points(&mut p, end, false, false);
         p.click_away();
-        assert!(!p.band.is_walking() && p.journey.is_empty() && p.selected);
+        assert!(!p.band.is_walking() && p.lead.journey.is_empty() && p.lead.selected);
     }
 
     #[test]
@@ -1127,12 +777,12 @@ mod tests {
         p.hold();
         points(&mut p, DVec2::new(2_400.0, 2_000.0), false, true);
         p.let_go();
-        assert!(p.journey.is_empty());
+        assert!(p.lead.journey.is_empty());
         // Nor is one of the way that cannot be.
         clicks(&mut p, DVec2::new(3_130.0, 2_020.0), false);
-        let was = p.journey.clone();
+        let was = p.lead.journey.clone();
         drags(&mut p, DVec2::new(2_000.0, 2_020.0), DVec2::new(-300.0, 2_000.0));
-        assert_eq!(p.journey, was);
+        assert_eq!(p.lead.journey, was);
         assert!(p.said.is_some());
     }
 
@@ -1143,26 +793,26 @@ mod tests {
         let end = DVec2::new(3_010.0, 2_040.0);
         clicks(&mut p, end, false);
         run(&mut p, 0.1);
-        let o = p.offered().expect("a way round");
-        assert_eq!((p.journey.fords().count(), o.journey.fords().count()), (1, 0));
-        assert!(o.foreseen.days > p.foreseen.days);
+        let o = p.lead.offered(p.led_now()).expect("a way round");
+        assert_eq!((p.lead.journey.fords().count(), o.journey.fords().count()), (1, 0));
+        assert!(o.foreseen.days > p.lead.foreseen.days);
         let line = o.journey.lines(p.at())[0].clone();
         clicks(&mut p, line[0].lerp(line[1], 0.7), false);
-        assert_eq!((p.journey.fords().count(), p.journey.end(), p.how), (0, Some(end), How::Quickest));
+        assert_eq!((p.lead.journey.fords().count(), p.lead.journey.end(), p.lead.how), (0, Some(end), How::Quickest));
         // Now it is the quick way that is offered.
         run(&mut p, 0.1);
-        assert_eq!(p.offered().expect("the quick way").journey.fords().count(), 1);
+        assert_eq!(p.lead.offered(p.led_now()).expect("the quick way").journey.fords().count(), 1);
         p.halt();
         p.go_by(How::Dry);
         clicks(&mut p, end, false);
-        assert_eq!(p.journey.fords().count(), 0);
+        assert_eq!(p.lead.journey.fords().count(), 0);
         p.go_by(How::Quickest);
-        assert_eq!(p.journey.fords().count(), 1);
+        assert_eq!(p.lead.journey.fords().count(), 1);
         // There is nothing to choose without a river.
         let mut p = on_flat(&[]);
         clicks(&mut p, end, false);
         run(&mut p, 0.1);
-        assert!(p.offered().is_none() && !p.reach.is_empty());
+        assert!(p.lead.offered(p.led_now()).is_none() && !p.lead.reach.is_empty());
     }
 
     #[test]
@@ -1181,6 +831,6 @@ mod tests {
         p.advance(1.0);
         assert_eq!(p.people_s, day);
         p.put_away();
-        assert!(p.asking.is_none() && p.selected);
+        assert!(p.asking.is_none() && p.lead.selected);
     }
 }
