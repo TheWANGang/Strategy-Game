@@ -21,7 +21,7 @@ pub(super) struct Numbers {
     /// How many it takes to run it fully.
     pub staff: u32,
     /// What it makes in a day, fully staffed on the best ground. A person eats one of each kind
-    /// of food they have, and a home burns one wood. A blacksmith's tools do for ten farms, and the
+    /// of food they have, and a home burns one wood, but for the [`season`]. A blacksmith's tools do for ten farms, and the
     /// iron of a mine keeps two blacksmiths going.
     pub output: u32,
 }
@@ -119,6 +119,15 @@ pub mod town {
     pub const FIRST_BUILDERS: u32 = 2;
     /// What there is on the first day: food for the first weeks, and wood to build with.
     pub const FIRST_STOCK: Stock = Stock::new(320, 240, 160);
+}
+
+/// What the seasons change, from spring to winter. Each row comes to four seasons' worth, so that a
+/// year has as much of everything as if they were all alike.
+pub mod season {
+    /// The wood a home burns in a day, in halves.
+    pub(in crate::town) const FIRES: [u32; 4] = [2, 1, 1, 4];
+    /// What fields, orchards and gardens give, in thousandths.
+    pub(in crate::town) const GROWS: [u32; 4] = [1000, 1000, 1500, 500];
 }
 
 /// What goods give, and what makes people happy.

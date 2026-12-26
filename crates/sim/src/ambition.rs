@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::ecs::{Entity, Fnv, Permille, Rng};
 use crate::town::county::County;
-use crate::town::{BuildingKind, Good, Town, YEAR_DAYS};
+use crate::town::season::Season;
+use crate::town::{BuildingKind, Good, Need, SEASON_DAYS, Town, YEAR_DAYS};
 
 pub const DEALT: usize = 4;
 pub const KEPT: usize = 2;
@@ -20,6 +21,11 @@ pub const LETTERED: Permille = Permille::new(900);
 pub const LETTERED_PEOPLE: u32 = 50;
 /// Keepers in a row, for [`Ambition::LongLine`].
 pub const LONG_LINE: u32 = 3;
+/// Winters in a row, for [`Ambition::FullLarder`], and how many of a town must have enough to eat, and
+/// more than one kind of food, on each of their days.
+pub const FULL_LARDER: u32 = 3;
+pub const FED: Permille = Permille::new(900);
+pub const EATS_WELL: Permille = Permille::new(500);
 /// How many towns must grow in the year of [`Ambition::QuietHand`], and by how much.
 pub const QUIET_TOWNS: usize = 2;
 pub const QUIET_GROWTH: Permille = Permille::new(100);
@@ -39,7 +45,7 @@ impl Suit {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Ambition {
-    /// Every town eats well through three winters running.
+    /// Every town eats well through [`FULL_LARDER`] winters running.
     FullLarder,
     /// The first houses still stand when there are [`OLD_VILLAGE_TOWNS`] towns.
     OldVillage,
@@ -97,12 +103,12 @@ impl Ambition {
     #[must_use]
     pub const fn waits_for(self) -> Option<&'static str> {
         match self {
-            Self::OldVillage
+            Self::FullLarder
+            | Self::OldVillage
             | Self::LetteredTown
             | Self::LongLine
             | Self::FullMarket
             | Self::QuietHand => None,
-            Self::FullLarder => Some("winters that are harder than summers"),
             Self::OldWood => Some("forests that can be felled"),
             Self::GreatWork => Some("great buildings"),
             Self::OpenRoad => Some("towns that live on what others carry"),
@@ -117,6 +123,7 @@ impl Ambition {
     pub fn is_fulfilled(self, county: &County, realm: &Realm) -> bool {
         let towns = || realm.towns.iter().filter_map(|k| county.towns.get(*k));
         match self {
+            Self::FullLarder => realm.larder.winters >= FULL_LARDER,
             Self::OldVillage => towns().count() >= OLD_VILLAGE_TOWNS && realm.first_stand(county),
             Self::LetteredTown => towns().any(is_lettered),
             Self::LongLine => towns().any(|t| t.hall().is_some_and(|h| h.line() >= LONG_LINE)),
@@ -125,6 +132,10 @@ impl Ambition {
             _ => false,
         }
     }
+}
+
+fn eats_well(t: &Town) -> bool {
+    t.need(Need::Food) >= FED && t.need(Need::Variety) >= EATS_WELL
 }
 
 fn is_lettered(t: &Town) -> bool {
@@ -151,6 +162,18 @@ pub struct Realm {
     /// The houses it began with, and the town each is in.
     first_houses: Vec<(usize, Entity)>,
     quiet: Option<Quiet>,
+    larder: Larder,
+}
+
+/// How the winters went.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct Larder {
+    /// Those in a row, up to the last, in which every town ate well.
+    winters: u32,
+    /// The towns there were when this winter began, as long as all have eaten well. Those founded
+    /// since have yet to settle in.
+    this: Option<Vec<usize>>,
 }
 
 /// A stretch of days in which the player places nothing.
@@ -175,12 +198,43 @@ impl Realm {
             towns,
             first_houses,
             quiet: None,
+            larder: Larder::default(),
         }
     }
 
-    /// In the evening of each day. A year of quiet starts again when the player places something,
-    /// and when it is over.
+    /// In the evening of each day.
     fn note(&mut self, county: &County) {
+        self.note_quiet(county);
+        self.note_larder(county);
+    }
+
+    /// Whether everybody ate well on the day that is over, if it was one of winter.
+    fn note_larder(&mut self, county: &County) {
+        let Some(day) = today(county).checked_sub(1) else {
+            return;
+        };
+        if Season::of(day) != Season::Winter {
+            return;
+        }
+        let lived = |k: &usize| county.towns.get(*k).is_some_and(|t| t.population() > 0);
+        if day % SEASON_DAYS == 0 {
+            self.larder.this = Some(self.towns.iter().copied().filter(lived).collect());
+        }
+        let is_well = |k: &usize| {
+            let held = self.towns.contains(k);
+            !held || county.towns.get(*k).is_some_and(eats_well)
+        };
+        let all = self.larder.this.take();
+        let all = all.filter(|all| !all.is_empty() && all.iter().all(is_well));
+        if (day + 1) % SEASON_DAYS == 0 {
+            self.larder.winters = all.map_or(0, |_| self.larder.winters + 1);
+        } else {
+            self.larder.this = all;
+        }
+    }
+
+    /// A year of quiet starts again when the player places something, and when it is over.
+    fn note_quiet(&mut self, county: &County) {
         let held = || {
             self.towns
                 .iter()
@@ -701,6 +755,45 @@ mod tests {
         assert_eq!(run(None, 2), Some(YEAR_DAYS));
         assert_eq!(run(Some(20), 2), Some(20 + YEAR_DAYS));
         assert_eq!(run(None, 1), None, "one of them stays as it is");
+    }
+
+    #[test]
+    fn a_full_larder_takes_three_winters_running_in_which_every_town_eats_well() {
+        // Says when it was full, if a town goes hungry on one day.
+        let run = |hungry_on: Option<u64>, founded_on: Option<u64>| {
+            let mut c = County::new(town(plenty()));
+            let mut realm = Realm::new(&c, vec![0]);
+            for day in 0..6 * YEAR_DAYS {
+                if founded_on == Some(day) {
+                    c.towns.push(town(Stock::default()));
+                    c.towns[1].tick = day;
+                    realm.towns.push(1);
+                }
+                for (k, t) in c.towns.iter_mut().enumerate() {
+                    t.tick += 1;
+                    let starves = hungry_on == Some(day) || k == 1;
+                    for (_, g) in t.groups.iter_mut() {
+                        g.set_need(Need::Variety, Permille::new(600));
+                        let fed = if starves { 500 } else { 1000 };
+                        g.set_need(Need::Food, Permille::new(fed));
+                    }
+                }
+                realm.note(&c);
+                if Ambition::FullLarder.is_fulfilled(&c, &realm) {
+                    return Some(day + 1);
+                }
+            }
+            None
+        };
+        let winter = 3 * SEASON_DAYS;
+        assert_eq!(run(None, None), Some(3 * YEAR_DAYS));
+        assert_eq!(run(Some(winter - 1), None), Some(3 * YEAR_DAYS), "autumn");
+        for day in [winter, winter + 5, YEAR_DAYS - 1] {
+            assert_eq!(run(Some(day), None), Some(4 * YEAR_DAYS), "day {day}");
+        }
+        let third = 2 * YEAR_DAYS + winter;
+        assert_eq!(run(None, Some(third + 1)), Some(3 * YEAR_DAYS), "too new");
+        assert_eq!(run(None, Some(winter - 1)), None, "it is hungry for good");
     }
 
     #[test]
