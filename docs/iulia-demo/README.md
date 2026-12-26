@@ -22,7 +22,7 @@ You need [Rust](https://rustup.rs) and a graphics card with Vulkan, Metal or Dir
 root of the repository, on macOS or Linux:
 
 ```bash
-VIEWER_TOWN=1 cargo run --profile fast --manifest-path worldgen/viewer/Cargo.toml -- continents 42
+VIEWER_TOWN=1 cargo run --profile fast --manifest-path apps/game/Cargo.toml -- continents 42
 ```
 
 The first build takes a few minutes. On Windows, or to pick your own world, leave out
@@ -32,7 +32,7 @@ The first build takes a few minutes. On Windows, or to pick your own world, leav
 should work, as long as the world has a settlement.
 
 To build the browser version yourself, see the
-[viewer's README](../../worldgen/viewer/README.md#run-locally) and add `?town=1` to the address.
+[viewer's README](../../apps/game/README.md#run-locally) and add `?town=1` to the address.
 
 ## How to play
 
@@ -154,7 +154,7 @@ on one page, once you have two.
 - **To choose where to settle,** open the resources on the map. Every parcel shows what it has, and what none of your towns has
   yet is ringed in gold. Click a resource on the card to see only where there is some. The other views show how many people live
   where, what each town asks for or runs out of, and which rivers and lakes a small barge could use. Nothing sails on them yet:
-  the limits, in [`waterways.rs`](../../worldgen/viewer/src/waterways.rs), are first guesses. On a phone the buttons are under the clock, while the ledger is folded away.
+  the limits, in [`waterways.rs`](../../apps/game/src/waterways.rs), are first guesses. On a phone the buttons are under the clock, while the ledger is folded away.
 - Zoom out to see each village's name, with how many live there and how happy they are.
 - A town's banner has a red mark when life there is too hard.
 - Hover over things for their numbers.
@@ -851,29 +851,29 @@ one for each person, dressed for their job and mostly at it. They stand still wh
 
 ## For developers
 
-- **Balance:** the numbers of the rules are in [`balance.rs`](../../crates/sim/src/town/balance.rs), those of real time at the top of [`watch.rs`](../../worldgen/viewer/src/town/watch.rs), and those of turns at the top of [`turns.rs`](../../worldgen/viewer/src/town/turns.rs).
+- **Balance:** the numbers of the rules are in [`balance.rs`](../../crates/sim/src/town/balance.rs), those of real time at the top of [`watch.rs`](../../apps/game/src/town/watch.rs), and those of turns at the top of [`turns.rs`](../../apps/game/src/town/turns.rs).
 - **Rules:** [`crates/sim/src/town`](../../crates/sim/src/town/mod.rs), pure and deterministic, one
   step a day. The balance numbers are the constants at the top of `mod.rs` and the tables in
   `components.rs`. Wood costs, distances and days are first guesses.
 - **More villages:** [`county.rs`](../../crates/sim/src/town/county.rs) holds them, their roads and
-  what is on those, [`merchants.rs`](../../crates/sim/src/town/merchants.rs) what merchants do, [`hall.rs`](../../crates/sim/src/town/hall.rs) the guild hall, [`keeper.rs`](../../crates/sim/src/town/keeper.rs) what its keeper decides, [`loyalty.rs`](../../crates/sim/src/town/loyalty.rs) what towns think of the player, [`crown.rs`](../../crates/sim/src/town/crown.rs) and [`council.rs`](../../crates/sim/src/town/council.rs) what a kingdom has, [`works.rs`](../../crates/sim/src/town/works.rs) its great works, [`region.rs`](../../crates/sim/src/town/region.rs) its regions, [`palace.rs`](../../crates/sim/src/town/palace.rs) the hall of its capital, and [`settled.rs`](../../crates/sim/src/town/settled.rs) what the neighbour is. [`neighbour.rs`](../../worldgen/viewer/src/cdlod/neighbour.rs) finds places for
-  new ones and lays them out where the player points, and [`citizens_traders.rs`](../../worldgen/viewer/src/cdlod/citizens_traders.rs) draws
+  what is on those, [`merchants.rs`](../../crates/sim/src/town/merchants.rs) what merchants do, [`hall.rs`](../../crates/sim/src/town/hall.rs) the guild hall, [`keeper.rs`](../../crates/sim/src/town/keeper.rs) what its keeper decides, [`loyalty.rs`](../../crates/sim/src/town/loyalty.rs) what towns think of the player, [`crown.rs`](../../crates/sim/src/town/crown.rs) and [`council.rs`](../../crates/sim/src/town/council.rs) what a kingdom has, [`works.rs`](../../crates/sim/src/town/works.rs) its great works, [`region.rs`](../../crates/sim/src/town/region.rs) its regions, [`palace.rs`](../../crates/sim/src/town/palace.rs) the hall of its capital, and [`settled.rs`](../../crates/sim/src/town/settled.rs) what the neighbour is. [`neighbour.rs`](../../apps/game/src/cdlod/neighbour.rs) finds places for
+  new ones and lays them out where the player points, and [`citizens_traders.rs`](../../apps/game/src/cdlod/citizens_traders.rs) draws
   the traders.
-- **Streets and plots:** [`settlement.rs`](../../worldgen/viewer/src/cdlod/settlement.rs) lays them out. On slopes and
-  along shores it goes by [`lie.rs`](../../worldgen/viewer/src/cdlod/lie.rs): streets follow the contours and turn back on
+- **Streets and plots:** [`settlement.rs`](../../apps/game/src/cdlod/settlement.rs) lays them out. On slopes and
+  along shores it goes by [`lie.rs`](../../apps/game/src/cdlod/lie.rs): streets follow the contours and turn back on
   themselves where it is steep, no plot rises more than 7 m, and a street along the shore has a row of plots at the water.
-- **Resources:** [`resources.rs`](../../worldgen/viewer/src/resources.rs) has the rule for where each
+- **Resources:** [`resources.rs`](../../apps/game/src/resources.rs) has the rule for where each
   is found. The list is `Resource` in `components.rs`.
-- **Fishing boats:** [`boats.rs`](../../worldgen/viewer/src/cdlod/boats.rs). The places for docks and
-  their paths are found in [`settlement/docks.rs`](../../worldgen/viewer/src/cdlod/settlement/docks.rs), the waters to fish in
-  [`grounds.rs`](../../worldgen/viewer/src/cdlod/grounds.rs), both by the network of [`waters.rs`](../../worldgen/viewer/src/waters.rs). The rules are in
+- **Fishing boats:** [`boats.rs`](../../apps/game/src/cdlod/boats.rs). The places for docks and
+  their paths are found in [`settlement/docks.rs`](../../apps/game/src/cdlod/settlement/docks.rs), the waters to fish in
+  [`grounds.rs`](../../apps/game/src/cdlod/grounds.rs), both by the network of [`waters.rs`](../../apps/game/src/waters.rs). The rules are in
   [`fishing.rs`](../../crates/sim/src/town/fishing.rs).
-- **Interface:** [`worldgen/viewer/src/town.rs`](../../worldgen/viewer/src/town.rs): the clock, the
+- **Interface:** [`apps/game/src/town.rs`](../../apps/game/src/town.rs): the clock, the
   clicks, and which placeholder graphic each building uses.
-  [`town/desk.rs`](../../worldgen/viewer/src/town/desk.rs) is the layout on a computer,
-  [`town/ledger.rs`](../../worldgen/viewer/src/town/ledger.rs) the pages and the ledger on a phone, and
-  [`style.rs`](../../worldgen/viewer/src/style.rs) the towns' styles, typefaces and icons
-  ([where they come from](../../worldgen/viewer/art/ui/README.md)).
+  [`town/desk.rs`](../../apps/game/src/town/desk.rs) is the layout on a computer,
+  [`town/ledger.rs`](../../apps/game/src/town/ledger.rs) the pages and the ledger on a phone, and
+  [`style.rs`](../../apps/game/src/style.rs) the towns' styles, typefaces and icons
+  ([where they come from](../../apps/game/art/ui/README.md)).
 - **Tests:**
 
   ```bash

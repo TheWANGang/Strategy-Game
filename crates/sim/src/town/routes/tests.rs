@@ -165,3 +165,53 @@ fn days_are_counted_by_what_is_used_up() {
         "{says} said, {used} used"
     );
 }
+
+#[test]
+fn a_set_amount_leaves_every_day_whatever_there_is() {
+    let mut c = hungry();
+    c.towns[0].take_stock(Good::Grain, 4_000 - 25);
+    assert_eq!(c.send_daily(0, 1, Good::Grain, 10), Ok(()));
+    let sent = |c: &mut County| {
+        let had = grain(c, 0);
+        c.step();
+        had - grain(c, 0)
+    };
+    assert_eq!([sent(&mut c), sent(&mut c)], [10, 10]);
+    // The last of it, though a town would not part with that by itself.
+    assert_eq!(sent(&mut c), 5);
+    assert_eq!(c.routes()[0].going, Going::NoneToSpare);
+    // It goes before what only fills a town up, though that was set up first.
+    let mut c = hungry();
+    c.set_route(0, 1, Good::Wood, 60).expect("a route");
+    c.send_daily(0, 1, Good::Grain, 100).expect("another");
+    c.step();
+    let goods: Vec<Good> = c.shipments().iter().map(|s| s.good).collect();
+    assert_eq!(goods, [Good::Grain], "the track carries 30");
+}
+
+#[test]
+fn a_set_amount_says_at_once_how_it_goes() {
+    let mut c = hungry();
+    // To fill the town up would be more than the track carries, but so few are not.
+    c.set_route(0, 1, Good::Grain, 60).expect("a route");
+    assert_eq!(c.routes()[0].going, Going::RoadFull);
+    for (a_day, going) in [
+        (4, Going::Filling),
+        (100, Going::RoadFull),
+        (0, Going::Stocked),
+    ] {
+        c.send_daily(0, 1, Good::Grain, a_day).expect("the same");
+        assert_eq!(c.routes()[0].going, going, "{a_day} a day");
+    }
+}
+
+#[test]
+fn a_route_can_be_told_to_send_nothing() {
+    let mut c = hungry();
+    c.send_daily(0, 1, Good::Grain, 0).expect("a route");
+    (0..5).for_each(|_| _ = c.step());
+    assert_eq!((grain(&c, 1), c.shipments().len()), (0, 0));
+    // Asking for a full store again puts an end to that.
+    c.set_route(0, 1, Good::Grain, 30).expect("the same one");
+    assert_eq!((c.routes().len(), c.routes()[0].a_day), (1, None));
+}
