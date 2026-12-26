@@ -1,6 +1,6 @@
 # Strategy-Game
 
-A turn-based strategy game with hidden information, written in Rust, playable
+A relaxed strategy game in slow real time, or by turns, with hidden information, written in Rust, playable
 natively. Mesh transport is specified in [docs/net](docs/net/README.md).
 
 ## Play the town-building demo

@@ -158,13 +158,16 @@ impl Look {
 
     fn text(self) -> String {
         let size = self.size.map_or_else(String::new, |n| format!("size {n}\n"));
-        format!("{size}time {}", self.tempo.name())
+        format!("{size}pace {}", self.tempo.name())
     }
 
     fn parse(s: &str) -> Self {
         let of = |key: &str| s.lines().find_map(|l| l.strip_prefix(key));
         let size = of("size ").and_then(|n| n.parse().ok()).filter(|n| Self::SIZES.contains(n));
-        Self { size, dress: None, tempo: of("time ").and_then(Tempo::named).unwrap_or_default() }
+        // This used to be written as "time" also when nobody had chosen it, and turns of a season
+        // were the rule then.
+        let tempo = of("pace ").or_else(|| of("time ").filter(|t| *t != "Standard"));
+        Self { size, dress: None, tempo: tempo.and_then(Tempo::named).unwrap_or_default() }
     }
 }
 
@@ -1261,6 +1264,11 @@ mod tests {
             assert_eq!(Look::parse(old), Look::default());
         }
         assert_eq!(Look::parse(&Look::default().text()), Look::default());
+        // Turns were the rule once, and were written down also when nobody had chosen them.
+        assert_eq!(Look::parse("time Standard").tempo, Tempo::RealTime);
+        assert_eq!(Look::parse("time Marathon").tempo, Tempo::Turns(0));
+        let by_turns = Look { tempo: Tempo::STANDARD, ..Look::default() };
+        assert_eq!(Look::parse(&by_turns.text()), by_turns);
     }
 
     #[test]
