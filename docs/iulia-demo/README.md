@@ -167,7 +167,7 @@ on one page, once you have two.
 |------|-------|
 | Peasant tier: all its buildings and their jobs, with a dock and an orchard | Done |
 | Needs, wants and the four stages of happiness | Done, except wine and mead, shenanigans, and warmth by temperature |
-| Seasons | Firewood, fields and orchards follow them. The world looks the same all year |
+| Seasons | Firewood, fields and orchards follow them. So does the world: leaves, crops, grass, and snow where it is cold enough |
 | Basic education, priests and teachers teaching themselves, work speed from literacy | Done |
 | Population as groups | Done |
 | Farms, orchards and animal farms built automatically, with a toggle | Done |
