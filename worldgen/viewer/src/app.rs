@@ -1546,6 +1546,11 @@ impl ViewerApp {
         }
         // The cell under the pointer.
         let cell_m = ScaleConfig::default().cell_m;
+        let aspect = screen[0] as f32 / screen[1].max(1) as f32;
+        let seen_half_m = self.cdlod.seen_half_m();
+        if let Some(m) = seen_half_m {
+            cam.stay_near(m, aspect);
+        }
         cam.settle(dt, self.cdlod.world_size_m(), |x, z| {
             view::ground_m(world, cell_m, x, z)
         });
@@ -1560,6 +1565,9 @@ impl ViewerApp {
             }
             if town.take_view_opened() {
                 cam.half_m = cam.half_m.max(LOOK_HALF_W_M);
+            }
+            if let Some(m) = seen_half_m {
+                cam.stay_near(m, aspect);
             }
             let ground = |x, y| {
                 let hit = cam.pick(screen, [x, y], |x, z| view::ground_m(world, cell_m, x, z));

@@ -2019,6 +2019,11 @@ impl CdlodRenderer {
         self.unknown.set(seen, self.scale.cell_m as f32);
     }
 
+    /// Half the way from corner to corner of the land that has been seen (m), if not all is known.
+    pub fn seen_half_m(&self) -> Option<f32> {
+        self.unknown.seen_half_m()
+    }
+
     /// Region and parcel borders from game state (see borders.rs). Cheap to call every
     /// frame: the GPU table is rewritten only where it changed.
     pub fn set_borders(

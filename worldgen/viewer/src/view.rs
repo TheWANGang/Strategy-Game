@@ -9,6 +9,8 @@ use crate::world::World;
 /// Zoom range: half the picture's width, metres.
 pub const MIN_HALF_W_M: f32 = 22.0;
 pub const MAX_HALF_W_M: f32 = 20_000.0;
+/// While some land is unseen, the view goes this much further out than what has been seen.
+const ROUND_SEEN: f32 = 1.15;
 /// The camera's tilt above the horizon, degrees: the same at every zoom.
 pub const PITCH_DEG: f32 = 36.0;
 /// Where a new world opens: the settlement, this close.
@@ -40,6 +42,15 @@ impl Camera {
             yaw_goal: 45.0,
             half_m: HOME_HALF_W_M,
         }
+    }
+
+    /// Keeps the view from going further out than shows the land that has been seen, of which `seen_m`
+    /// is half the way across, on a screen `aspect` times as wide as it is high.
+    pub fn stay_near(&mut self, seen_m: f32, aspect: f32) {
+        // The ground is seen at a slant, so that more of it fits from top to bottom.
+        let tall = aspect * PITCH_DEG.to_radians().sin();
+        let most = (seen_m * ROUND_SEEN * tall.max(1.0)).max(HOME_HALF_W_M);
+        self.half_m = self.half_m.min(most);
     }
 
     /// Turn the goal to the nearest step from where the camera points now.
@@ -207,6 +218,29 @@ mod tests {
                 (hit - p).length() < 1.0,
                 "yaw {yaw}: picked {hit:?}, drawn at {p:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_view_goes_out_as_far_as_the_land_that_has_been_seen() {
+        for (w, h) in [(1400.0, 860.0), (3440.0, 1080.0), (400.0, 860.0)] {
+            let mut last = 0.0;
+            for seen_m in [2_500.0, 6_000.0] {
+                let mut cam = Camera { half_m: MAX_HALF_W_M, ..Camera::looking_at(DVec3::ZERO) };
+                cam.stay_near(seen_m, w / h);
+                assert!(cam.half_m > last && cam.half_m < MAX_HALF_W_M);
+                last = cam.half_m;
+                // All of it is in the picture, whichever way it lies.
+                for k in 0..16 {
+                    let at = glam::DVec2::from_angle(f64::from(k) * 0.4) * f64::from(seen_m);
+                    let p = screen_of(&cam, DVec3::new(at.x, 0.0, at.y), w, h);
+                    assert!(p.x > 0.0 && p.x < w && p.y > 0.0 && p.y < h, "{p} of {w} x {h}");
+                }
+                let close = Camera { half_m: 200.0, ..cam };
+                let mut same = close;
+                same.stay_near(seen_m, w / h);
+                assert_eq!(same.half_m, close.half_m);
+            }
         }
     }
 }

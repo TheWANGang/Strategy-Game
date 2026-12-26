@@ -27,6 +27,8 @@ pub struct Unknown {
     moves: bool,
     last_s: f32,
     /// Made when first wanted.
+    /// Half the way from corner to corner of what has been seen.
+    half_m: f32,
     gpu: Option<Gpu>,
 }
 
@@ -52,7 +54,7 @@ pub struct Frame<'a> {
 
 impl Unknown {
     pub fn new() -> Self {
-        Self { seen: Vec::new(), size: [1, 1], cell_m: 1.0, into: Vec::new(), drawn: Vec::new(), moves: false, last_s: 0.0, gpu: None }
+        Self { seen: Vec::new(), size: [1, 1], cell_m: 1.0, into: Vec::new(), drawn: Vec::new(), moves: false, last_s: 0.0, half_m: 0.0, gpu: None }
     }
 
     /// Takes which cells have been seen, row by row, or that all land is known. Cheap when nothing
@@ -72,7 +74,13 @@ impl Unknown {
         if !same_land {
             self.drawn.clone_from(&self.into);
         }
+        self.half_m = half_across(seen, size[0] as usize) * cell_m;
         (self.seen, self.size, self.cell_m, self.moves) = (seen.to_vec(), size, cell_m, true);
+    }
+
+    /// Half the way from corner to corner of what has been seen (m).
+    pub fn seen_half_m(&self) -> Option<f32> {
+        (!self.seen.is_empty()).then_some(self.half_m)
     }
 
     /// Goes on to `time_s`. True if what is drawn has changed.
@@ -271,6 +279,16 @@ fn distance_sq(set: &[bool], w: usize, h: usize) -> Vec<f32> {
     d
 }
 
+/// Half the diagonal of the box round all that has been seen, in cells.
+fn half_across(seen: &[bool], width: usize) -> f32 {
+    let rows = || seen.chunks(width.max(1)).enumerate().filter(|(_, r)| r.contains(&true));
+    let span = |least: Option<usize>, most: Option<usize>| least.zip(most).map_or(0, |(a, b)| b + 1 - a) as f32;
+    let down = span(rows().next().map(|r| r.0), rows().last().map(|r| r.0));
+    let west = rows().filter_map(|(_, r)| r.iter().position(|c| *c)).min();
+    let east = rows().filter_map(|(_, r)| r.iter().rposition(|c| *c)).max();
+    0.5 * span(west, east).hypot(down)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,5 +327,16 @@ mod tests {
         assert_eq!(u.drawn, u.into);
         u.set(None, 100.0);
         assert!(u.seen.is_empty() && !u.draw_back(20.0));
+    }
+
+    #[test]
+    fn what_has_been_seen_is_as_large_as_the_box_round_it() {
+        let mut seen = vec![false; 10 * 8];
+        assert_eq!(half_across(&seen, 10), 0.0);
+        seen[2 * 10 + 3] = true;
+        assert!((half_across(&seen, 10) - 0.5 * 2f32.sqrt()).abs() < 1e-5);
+        // Three cells across and four down.
+        seen[5 * 10 + 5] = true;
+        assert!((half_across(&seen, 10) - 2.5).abs() < 1e-5);
     }
 }

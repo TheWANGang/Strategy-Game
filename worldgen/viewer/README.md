@@ -150,7 +150,7 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
   without a job: click the ground to send them, Shift-click to go on from there, drag the way to go by somewhere else. They
   find their way by what has been seen, and each evening go round what turned out to be in it. The rules are
   `sim::town::scouts`, the rest `src/town/scouts.rs`. A band sees the land in the same way before it settles, and parties on
-  foot share their controls (`src/lead.rs`). Off unless asked for.
+  foot share their controls (`src/lead.rs`). The more land has been seen, the further out the view goes (`Camera::stay_near`). Off unless asked for.
 - Not shared in multiplayer.
 - It saves itself every few seconds and when the page is left or covered, in the browser's storage for this page (natively
   in the app's folder), and opens again paused where it was. Settings has a new game, which keeps the last one, and the way
