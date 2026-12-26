@@ -160,7 +160,7 @@ impl Town {
         }
         for (good, n) in FOUNDING_GOODS {
             let kept = match good {
-                Good::Wood => self.hearths() * KEPT_DAYS + FOR_THE_HALL,
+                Good::Wood => self.wood_ahead(self.hearths(), KEPT_DAYS) + FOR_THE_HALL,
                 _ => self.draws() * KEPT_DAYS,
             };
             let needs = n + kept;

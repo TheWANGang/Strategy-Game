@@ -122,7 +122,7 @@ impl Town {
         let has: u32 = goods.iter().map(|g| self.stock().get(*g)).sum();
         let (made, used) = goods
             .iter()
-            .map(|g| self.flow(*g))
+            .map(|g| self.flow_ahead(*g, days))
             .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
         let wanted = (used * days).max(at_least);
         wanted > has && made < used + (wanted - has).div_ceil(FILLS_IN_DAYS)
@@ -317,14 +317,14 @@ impl Town {
         // Nobody works where there is no firewood, so some is always put by, and more until there
         // is somebody to cut it.
         let days = KEPT_DAYS * if who.is(Trait::Thrifty) { 3 } else { 2 };
-        let mut put_by = self.population().div_ceil(BEDS) * days;
+        let mut put_by = self.wood_ahead(self.population().div_ceil(BEDS), days);
         if self.makes(Job::Woodcutter) == 0 {
             put_by += WOOD_TO_BUILD;
         }
         // What is decreed to be in store is not all kept from the builders, or nothing would go up
         // for a long time.
         if let Some(days) = self.decreed_days(&[Good::Wood], who) {
-            put_by = put_by.max(self.flow(Good::Wood).1 * days / 3);
+            put_by = put_by.max(self.flow_ahead(Good::Wood, days).1 * days / 3);
         }
         put_by += self.kept_for_settlers(Good::Wood);
         let has = self.stock().get(Good::Wood);

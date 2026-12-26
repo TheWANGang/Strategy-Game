@@ -223,7 +223,7 @@ impl Town {
             Decree::Food | Decree::Firewood => {
                 let goods = d.stores();
                 let has: u32 = goods.iter().map(|g| self.stock().get(*g)).sum();
-                let used: u32 = goods.iter().map(|g| self.flow(*g).1).sum();
+                let used: u32 = goods.iter().map(|g| self.flow_ahead(*g, d.days()).1).sum();
                 Some(has >= used * d.days())
             }
             Decree::Each(kind) => Some(self.has_building(kind)),
