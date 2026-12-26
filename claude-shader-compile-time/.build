@@ -1,0 +1,3 @@
+claude/shader-compile-time
+244fc4a Viewer: evaluate the ground once per pipeline, so the browser stops killing the GPU
+2026-12-22T01:56Z

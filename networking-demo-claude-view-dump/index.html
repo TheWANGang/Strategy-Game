@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0b1118">
+    <title>Netclient | Strategy Game</title>
+    <link rel="stylesheet" href="style.css">
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <a class="brand" href="./" aria-label="Strategy Game networking demo">
+          <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span>STRATEGY<span class="brand-divider">/</span>NETWORK</span>
+        </a>
+        <div class="topbar-meta">
+          <span class="build-label">NETCLIENT DEMO</span>
+          <span id="connection-state" class="connection-status is-disconnected" aria-live="polite">Not connected</span>
+        </div>
+      </header>
+
+      <main>
+        <header class="hero">
+          <div class="hero-copy">
+            <p class="eyebrow"><span class="live-dot"></span> Peer-to-peer playtest</p>
+            <h1>A network that<br><span>plays together.</span></h1>
+            <p class="lede">Explore the peer mesh, elect a referee, and move a game forward with the <code>netclient</code> library.</p>
+          </div>
+          <div class="hero-art" aria-hidden="true">
+            <span class="orbit orbit-one"></span>
+            <span class="orbit orbit-two"></span>
+            <span class="orbit-node node-a"></span>
+            <span class="orbit-node node-b"></span>
+            <span class="orbit-node node-c"></span>
+            <span class="orbit-core"></span>
+          </div>
+        </header>
+
+        <section class="panel connection-panel" aria-labelledby="connection-heading">
+          <div class="panel-heading">
+            <div class="heading-lockup">
+              <span class="step-index">01</span>
+              <div>
+                <p class="section-kicker">GET STARTED</p>
+                <h2 id="connection-heading">Join your network</h2>
+              </div>
+            </div>
+            <p class="panel-note">Connect multiple browser tabs to the same room.</p>
+          </div>
+
+          <div class="connection-fields">
+            <label>Signaling URL
+              <input id="signaling-url" value="ws://127.0.0.1:9000" autocomplete="url" spellcheck="false">
+            </label>
+            <label>Room
+              <input id="room-id" value="networking-demo" autocomplete="off">
+            </label>
+            <div class="connection-actions">
+              <button id="connect" class="button button-primary">Connect</button>
+              <button id="disconnect" class="button button-subtle" disabled>Disconnect</button>
+            </div>
+          </div>
+
+          <div class="identity-row">
+            <label class="alias-field">Player alias
+              <input id="player-alias" autocomplete="nickname" aria-describedby="alias-hint" placeholder="Choose a display name">
+            </label>
+            <button id="save-alias" class="button button-secondary">Save alias</button>
+            <p id="alias-hint" class="field-hint">Randomly assigned by default; 1–31 characters.</p>
+          </div>
+          <p class="identity-line"><span class="identity-label">THIS BROWSER</span><code id="local-peer">not connected</code></p>
+        </section>
+
+        <div class="network-grid">
+          <section class="panel topology-panel" aria-labelledby="topology-heading">
+            <div class="panel-heading">
+              <div class="heading-lockup">
+                <span class="step-index">02</span>
+                <div>
+                  <p class="section-kicker">LIVE CONNECTIONS</p>
+                  <h2 id="topology-heading">Peer mesh</h2>
+                </div>
+              </div>
+              <span id="peer-count" class="metric-badge">0 peers</span>
+            </div>
+            <p class="panel-description">Your local view of the network. Mesh membership is separate from the game roster.</p>
+            <div class="graph-wrap">
+              <svg id="topology" viewBox="0 0 760 320" role="img" aria-label="Peer mesh topology"></svg>
+              <div class="graph-caption"><span class="live-dot"></span> LOCAL TOPOLOGY</div>
+            </div>
+            <div class="topology-legend" aria-label="Topology legend">
+              <span><i class="legend-line line-direct"></i>Direct</span>
+              <span><i class="legend-line line-reported"></i>Reported</span>
+              <span><i class="legend-line line-relay"></i>Relay</span>
+              <span><i class="legend-line line-stale"></i>Stale</span>
+            </div>
+            <div id="peer-list" class="peer-list"></div>
+          </section>
+
+          <section class="panel leadership-panel" aria-labelledby="leadership-heading">
+            <div class="panel-heading">
+              <div class="heading-lockup">
+                <span class="step-index">03</span>
+                <div>
+                  <p class="section-kicker">QUORUM CONSENSUS</p>
+                  <h2 id="leadership-heading">Leadership</h2>
+                </div>
+              </div>
+              <span class="panel-symbol" aria-hidden="true">⌁</span>
+            </div>
+            <p id="leadership-state" class="state-value">No game started</p>
+            <p id="roster-state" class="muted">The game roster is fixed when a game starts.</p>
+            <div class="roster-callout">
+              <span class="callout-indicator"></span>
+              <p id="candidate-state" class="muted">Candidate: —</p>
+            </div>
+            <div class="form-field">
+              <label for="election-candidate">Nominated candidate</label>
+              <select id="election-candidate" disabled></select>
+            </div>
+            <p id="election-grace" class="inline-status muted"></p>
+            <div class="button-stack">
+              <button id="start-game" class="button button-primary" disabled>Lock roster &amp; start election</button>
+              <div class="button-pair">
+                <button id="start-election" class="button button-secondary" disabled>Nominate myself</button>
+                <button id="vote" class="button button-secondary" disabled>Vote</button>
+              </div>
+            </div>
+            <div class="admission-box">
+              <div>
+                <p class="section-kicker">ROSTER UPDATE</p>
+                <p id="admission-state" class="muted">No pending roster changes.</p>
+              </div>
+              <button id="approve-admission" class="button button-subtle" disabled>Approve</button>
+            </div>
+          </section>
+        </div>
+
+        <section class="panel turn-panel" aria-labelledby="turn-heading">
+          <div class="panel-heading">
+            <div class="heading-lockup">
+              <span class="step-index">04</span>
+              <div>
+                <p class="section-kicker">SIGNED TURN FLOW</p>
+                <h2 id="turn-heading">Plan your move</h2>
+              </div>
+            </div>
+            <span class="turn-mark" aria-hidden="true">TURN</span>
+          </div>
+          <p id="turn-state" class="state-value">Waiting for an elected leader</p>
+          <div class="turn-workspace">
+            <div class="action-composer">
+              <div class="form-row">
+                <label>Action
+                  <select id="action-kind">
+                    <option value="move">Move unit</option>
+                    <option value="create">Create unit</option>
+                    <option value="construct">Construct</option>
+                  </select>
+                </label>
+                <label>Unit / type
+                  <input id="action-id" type="number" min="0" value="1">
+                </label>
+                <label>Location
+                  <input id="action-location" type="number" min="0" value="2">
+                </label>
+              </div>
+              <p class="field-hint">Your ordered actions stay local until the turn closes.</p>
+              <ol id="action-list" class="action-list"></ol>
+            </div>
+            <div class="turn-actions">
+              <div class="turn-note">
+                <span class="note-icon" aria-hidden="true">↗</span>
+                <p>The referee signs your complete bundle before it is shared with the roster.</p>
+              </div>
+              <button id="add-action" class="button button-secondary" disabled>Add action to plan</button>
+              <button id="ready" class="button button-primary" disabled>Ready for next turn</button>
+            </div>
+          </div>
+        </section>
+
+        <div class="activity-grid">
+          <section class="panel activity-panel" aria-labelledby="network-log-heading">
+            <div class="panel-heading">
+              <div class="heading-lockup">
+                <div>
+                  <p class="section-kicker">SYSTEM ACTIVITY</p>
+                  <h2 id="network-log-heading">Network events</h2>
+                </div>
+              </div>
+              <span id="log-count" class="metric-badge">0 events</span>
+            </div>
+            <ol id="network-log" class="network-log"></ol>
+          </section>
+          <section class="panel activity-panel" aria-labelledby="game-log-heading">
+            <div class="panel-heading">
+              <div class="heading-lockup">
+                <div>
+                  <p class="section-kicker">SIGNED HISTORY</p>
+                  <h2 id="game-log-heading">Game action log</h2>
+                </div>
+              </div>
+            </div>
+            <div id="game-action-log" class="game-action-log"></div>
+          </section>
+        </div>
+
+        <p id="error" class="error" role="alert"></p>
+      </main>
+
+      <footer class="footer">
+        <span>STRATEGY GAME <span class="brand-divider">/</span> NETWORKING</span>
+        <span>Prototype demo · late players join at a signed turn boundary</span>
+      </footer>
+    </div>
+    <script type="module">
+      import init from "./pkg/networking_demo.js";
+      init();
+    </script>
+  </body>
+</html>

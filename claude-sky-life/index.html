@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>World viewer</title>
+  <link rel="icon" href="data:,">
+  
+<script type="module">
+import init, * as bindings from './worldgen-viewer-d052cf8e25a71cf2.js';
+
+const wasm = await init({ module_or_path: './worldgen-viewer-47ba8fa9a2414bb5_bg.wasm' });
+
+
+window.wasmBindings = bindings;
+
+
+dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
+
+</script>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #090a12; color: #ccd; font-family: system-ui, sans-serif; }
+    #viewer { position: absolute; inset: 0; width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
+    #loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 2em; }
+  </style>
+<link rel="modulepreload" href="./worldgen-viewer-d052cf8e25a71cf2.js" crossorigin="anonymous" integrity="sha384-mlMNpyauSSMMsGZsPlOihgbgt+BWdT/tVKA4pqdpz//K4bF+Ia+ON/UDTsXGeG3u"><link rel="preload" href="./worldgen-viewer-47ba8fa9a2414bb5_bg.wasm" crossorigin="anonymous" integrity="sha384-jwO/8yYFpXYPxd+TmKxjf2dL4Sykylqs+/BDs5ObuBnw1wGdyEs5HXtPwb4Y17Lk" as="fetch" type="application/wasm"></head>
+<body>
+  <canvas id="viewer"></canvas>
+  <div id="loading"><p>Loading the world viewer…</p></div>
+  <script>
+    if (!navigator.gpu) {
+      document.getElementById('loading').innerHTML =
+        '<p>This viewer needs a browser with <b>WebGPU</b>: recent Chrome or Edge, Firefox 141+ on Windows, or Safari 26.</p>';
+    }
+  </script>
+</body>
+</html>
