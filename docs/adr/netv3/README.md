@@ -14,7 +14,6 @@ stand until a record here replaces them.
 
 ## Open questions
 
-- What are the size limits of a WebSocket message and its send buffer?
 - What do signaling messages look like, and does the server keep its version 2 design?
 - Who offers when two peers want to connect at the same time?
 - What happens when a connection fails: restart ICE, or connect anew?

@@ -21,13 +21,15 @@ with no offer, candidates or channels.
   the backend.
 - **The two crates do not depend on each other.** Neither knows what its bytes mean.
 
-The crate is a skeleton: the interface is there, and the backends are not.
+The exact rules are in the [crate's README](../../../crates/networking/transport-ws/README.md).
 
 ## Consequences
 
 - Signaling can be built and tested without WebRTC.
 - `MaybeSend`, `MaybeSync` and a few error cases exist in both crates. If more turns out
   to be the same, it can move to a shared crate.
+- Encryption uses `ring`, as `webrtc` does, so there is one cryptography library to build.
+  `rustls` marks it deprecated, only because it has no post-quantum algorithms.
 
 ## Alternatives considered
 
