@@ -146,7 +146,7 @@ pub(super) fn span(from: u64, to: u64) -> String {
 
 impl TownPlay {
     pub(super) fn set_tempo(&mut self, tempo: Tempo) {
-        self.county.set_turn_days(tempo.speed().map_or(SEASON_DAYS, |s| s.days) as u32);
+        _ = self.bid(Order::SetTurnDays(tempo.speed().map_or(SEASON_DAYS, |s| s.days) as u32));
         if tempo == self.turns.tempo {
             return;
         }

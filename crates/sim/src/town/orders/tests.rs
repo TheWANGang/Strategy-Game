@@ -69,6 +69,7 @@ fn anything(r: &mut Rng, c: &County) -> Order {
             from: town,
             to,
             good,
+            for_works: on,
         },
         8 => Order::Ask { town, good, amount },
         9 => Order::SetRoute {
@@ -76,6 +77,12 @@ fn anything(r: &mut Rng, c: &County) -> Order {
             to,
             good,
             days: amount,
+        },
+        10 if on => Order::SendDaily {
+            from: town,
+            to,
+            good,
+            a_day: amount,
         },
         10 => Order::EndRoute {
             from: town,
@@ -196,7 +203,7 @@ fn any_command(r: &mut Rng, c: &County, town: usize) -> Command {
     let job = pick(r, &Job::ALL);
     let on = r.below(2) == 0;
     let hall = c.towns.get(town).and_then(Town::hall);
-    match r.below(16) {
+    match r.below(17) {
         0..=2 => Command::Build {
             plot,
             kind: pick(r, &BuildingKind::ALL),
@@ -233,6 +240,11 @@ fn any_command(r: &mut Rng, c: &County, town: usize) -> Command {
         },
         14 => Command::Guide {
             aim: on.then(|| pick(r, &Aim::ALL)),
+        },
+        15 => Command::SetShare {
+            kind: pick(r, &BuildingKind::ALL),
+            good: pick(r, &Good::ALL),
+            a_day: on.then(|| pick(r, &[0, 5, u32::MAX])),
         },
         _ if on => Command::Strike {
             duty: pick(r, &Duty::ALL),

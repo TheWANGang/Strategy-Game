@@ -204,7 +204,7 @@ impl TownPlay {
 
     fn decide(&mut self, m: Matter, a: Answer) {
         let said = format!("The council: {}. You chose: {}", self.matter_says(m).0, super::hall::lower_first(&self.answer_says(m, a).0));
-        if self.county.answer(m, a).is_err() {
+        if self.bid(Order::Answer { matter: m, answer: a }).is_err() {
             return;
         }
         self.tell(self.today(), said, Tone::Good);
@@ -368,7 +368,7 @@ impl TownPlay {
     pub(super) fn wear_crown(&mut self) {
         let Some(capital) = self.capital() else { return };
         let (name, colours) = (self.crown_name(), self.crown_colours());
-        if self.county.raise_crown(&name, colours as u8, capital).is_ok() {
+        if self.bid(Order::RaiseCrown { name, colours: colours as u8, capital }).is_ok() {
             self.note_rank();
         }
     }

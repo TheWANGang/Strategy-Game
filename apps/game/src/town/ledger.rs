@@ -1148,10 +1148,10 @@ impl TownPlay {
         }
         pen.space(ui, 12.0);
         if let Some((r, days)) = change {
-            self.refusal = self.county.set_route(r.from, r.to, r.good, days).err().map(not_routed);
+            self.want(Order::SetRoute { from: r.from, to: r.to, good: r.good, days });
         }
-        if let Some(k) = end_it {
-            self.county.end_route(k);
+        if let Some(r) = end_it.and_then(|k| self.county.routes().get(k).copied()) {
+            _ = self.bid(Order::EndRoute { from: r.from, to: r.to, good: r.good });
         }
     }
 
@@ -1178,8 +1178,8 @@ impl TownPlay {
             }
         }
         pen.space(ui, 12.0);
-        if let Some(k) = keep {
-            self.county.call_off(k);
+        if let Some(l) = keep.map(|k: usize| &loads[k]) {
+            _ = self.bid(Order::CallOff { from: l.from, to: l.to, good: l.good, for_works: l.for_works });
         }
     }
 
@@ -1229,10 +1229,10 @@ impl TownPlay {
         }
         pen.space(ui, 12.0);
         if let Some(to) = build {
-            self.refusal = self.county.build_boat(here, to).err().map(no_boat);
+            self.want(Order::BuildBoat { from: here, to });
         }
         if let Some(to) = improve {
-            self.refusal = self.county.improve(here, to).err().map(not_improved);
+            self.want(Order::ImproveRoad { from: here, to });
         }
     }
 
@@ -1318,11 +1318,10 @@ impl TownPlay {
         pen.space(ui, 12.0);
         self.send_to = chosen;
         if let Some((good, amount)) = send {
-            let sent = self.county.send(self.here, to, good, amount);
-            self.refusal = sent.err().map(not_sent);
+            self.want(Order::Send { from: self.here, to, good, amount });
         }
         if let Some(good) = keep {
-            self.refusal = self.county.set_route(self.here, to, good, USUAL_DAYS).err().map(not_routed);
+            self.want(Order::SetRoute { from: self.here, to, good, days: USUAL_DAYS });
         }
     }
 
@@ -1371,7 +1370,7 @@ impl TownPlay {
         }
         pen.space(ui, 12.0);
         if let Some((to, good, n)) = send {
-            self.refusal = self.county.send(self.here, to, good, n).err().map(not_sent);
+            self.want(Order::Send { from: self.here, to, good, amount: n });
         }
     }
 
@@ -1417,7 +1416,7 @@ impl TownPlay {
         }
         pen.space(ui, 12.0);
         if let Some((good, amount)) = ask {
-            self.county.ask(self.here, good, amount);
+            _ = self.bid(Order::Ask { town: self.here, good, amount });
         }
     }
 
@@ -1666,7 +1665,7 @@ pub(super) fn price(k: BuildingKind) -> String {
     goods.chain([format!("{} days’ work", k.labour())]).collect::<Vec<_>>().join(", ")
 }
 
-fn not_sent(why: SendError) -> String {
+pub(super) fn not_sent(why: SendError) -> String {
     match why {
         SendError::NoTradingPost => "That needs a finished trading post".into(),
         SendError::NotEnough { has } => format!("There is only {has}"),

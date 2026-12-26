@@ -114,7 +114,7 @@ impl TownPlay {
                 let first = self.county.towns[town].party().is_some_and(|p| p.goes().is_none());
                 let place = s.places[best].name();
                 self.scout = self.scout.take().map(|s| Scout { best: Some(best), ..s });
-                self.county.place_found(town);
+                _ = self.bid(Order::PlaceSettlers { town, found: true });
                 if first {
                     let text = format!("{} would found a village, as there are no plots left. {place}", self.keepers_name(town));
                     self.write(town, text, Tone::Good);
@@ -122,7 +122,7 @@ impl TownPlay {
             }
             (None, Some(past)) => self.scout = Some(Scout { past: Some(past), ..Scout::new(town) }),
             (None, None) => {
-                self.county.no_place(town);
+                _ = self.bid(Order::PlaceSettlers { town, found: false });
                 self.scout = None;
             }
         }

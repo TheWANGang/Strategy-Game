@@ -354,29 +354,29 @@ impl TownPlay {
         let charter = self.county.charter().clone();
         let mut name = self.court.name.clone().unwrap_or(charter.name);
         if name_field(ui, pen, &mut name) {
-            self.county.name_realm(&name);
+            _ = self.bid(Order::NameRealm(name.clone()));
             self.court.name = Some(name);
         }
         if let Some(n) = swatches(ui, pen, charter.colours.map(usize::from)) {
-            self.county.set_colours(n as u8);
+            _ = self.bid(Order::SetColours(n as u8));
         }
         pen.space(ui, 4.0);
         let icons = [Icon::Community, Icon::Coin, Icon::Hall];
         let dues: Vec<_> = Dues::ALL.into_iter().zip(icons).map(|(d, icon)| (d, icon, dues_look(d).0, dues_look(d).1)).collect();
         if let Some(to) = choose(ui, pen, "Dues", charter.dues, &dues) {
-            self.county.set_dues(to);
+            _ = self.bid(Order::SetDues(to));
         }
         let stores: Vec<_> = Stores::ALL.into_iter().zip([Icon::Shelter, Icon::Food]).map(|(s, icon)| (s, icon, stores_look(s).0, stores_look(s).1.to_string())).collect();
         if let Some(to) = choose(ui, pen, "Food in store", charter.stores, &stores) {
-            self.county.set_stores(to);
+            _ = self.bid(Order::SetStores(to));
         }
         let Some(border) = self.county.crown().map(|c| c.border) else { return };
         if let Some(to) = choose(ui, pen, "The border", border, &crown::border_choices()) {
-            self.county.set_border(to);
+            _ = self.bid(Order::SetBorder(to));
         }
         let council = COUNCIL.map(|(on, name, hint)| (on, if on { Icon::Hall } else { Icon::Loyalty }, name, hint.to_string()));
         if let Some(on) = choose(ui, pen, "Small matters", charter.council_settles, &council) {
-            self.county.let_council_settle(on);
+            _ = self.bid(Order::LetCouncilSettle(on));
         }
         pen.space(ui, 4.0);
         self.works_button(ui, pen);

@@ -17,6 +17,7 @@ use sim::town::loyalty::Rank;
 use sim::town::market::{Books, COIN, FAIR_DAYS, MOST_PAY, POCKET, expects};
 use sim::town::merchants::{CARRIES, MERCHANTS_PURSE, Merchant};
 use sim::town::palace::Grade;
+use sim::town::orders::Order;
 use sim::town::requests::{MOST_ASKED, Request};
 use sim::town::roads::{CART_ROAD_CARRIES, CARTS_GO_FURTHER, GREAT_ROAD_CARRIES, GREAT_ROADS_GO_FURTHER, BOAT_CARRIES, BOAT_DAYS, BOAT_LOADS_DAYS, BOAT_WOOD, ImproveError, MOST_BOATS, RoadKind, TRACK_CARRIES};
 use sim::town::lanes::BoatError;
@@ -36,6 +37,7 @@ mod hand;
 mod laws;
 mod ledger;
 mod loyalty;
+mod orders;
 mod realm;
 mod reasons;
 mod regions;
@@ -618,10 +620,9 @@ impl TownPlay {
         let number = self.villages.len();
         let metres = length_m(&road);
         let seed = seed.wrapping_add(number as u64);
-        let (plots, waters) = (plots_of(&v, trees), waters_of(&v));
+        let land = self.lay(seed, &v, has, trees);
         if let Some((from, past)) = self.left.take() {
-            if self.county.settle(from, past, seed, plots, has, metres).is_ok() {
-                self.county.towns[number].set_waters(waters);
+            if self.bid(Order::Settle { from, past, road_m: metres, land }).is_ok() {
                 self.add_village(v, Some((past.unwrap_or(from), road)));
                 self.set_climate(climate);
                 let text = format!("Founded by settlers from {}. {} leads them", self.villages[from].name, self.keepers_name(number));
@@ -630,11 +631,10 @@ impl TownPlay {
             return false;
         }
         let (from, past) = (self.here, self.search.past);
-        if let Err(why) = self.county.found(from, past, seed, plots, has, metres) {
-            self.refusal = Some(cannot_found(why));
+        self.want(Order::Found { from, past, road_m: metres, land });
+        if self.county.towns.len() == number {
             return false;
         }
-        self.county.towns[number].set_waters(waters);
         self.add_village(v, Some((past.unwrap_or(from), road)));
         self.set_climate(climate);
         self.write(number, format!("Founded from {}", self.villages[from].name), Tone::Good);
@@ -642,7 +642,8 @@ impl TownPlay {
         true
     }
 
-    /// The county has a village more: this is it, with the ways that boats could take from it.
+    /// The county has a village more: this is it, with the ways that boats could take from it. The
+    /// rules know those already if it was founded by an order.
     fn add_village(&mut self, mut v: PlayedVillage, from: Option<(usize, Vec<DVec2>)>) {
         let number = self.villages.len();
         let lanes = std::mem::take(&mut v.lanes);
@@ -1061,15 +1062,6 @@ impl TownPlay {
 
     fn order(&mut self, c: Command) {
         self.order_in(self.here, c);
-    }
-
-    /// An order for one village, whichever is turned to.
-    fn order_in(&mut self, village: usize, c: Command) {
-        // What jobs pay and what is taxed is the same in all villages.
-        let everywhere = matches!(c, Command::SetSalary { .. } | Command::SetAutoSalary { .. } | Command::SetSubsidy { .. } | Command::SetTax { .. });
-        let ours = (0..self.villages.len()).filter(|k| self.county.is_players(*k) && (everywhere || *k == village));
-        let refused = ours.collect::<Vec<_>>().into_iter().find_map(|k| self.county.towns[k].apply(&c).err().map(|why| (k, why)));
-        self.refusal = refused.map(|(k, why)| refusal(why, &self.county.towns[k]));
     }
 
     /// The pointer is over this place on the ground, or not over the world at all.
