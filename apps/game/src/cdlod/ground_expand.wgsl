@@ -26,6 +26,8 @@ struct Lattice {
     h: vec4<f32>, // the strip of ground wanted, which the window's box leans round: a point on its axis (m), its direction
     i: vec4<f32>, // the strip's first and last metre along it, half its width; side of a `moved` cell (m; 0: shadows moved nowhere)
     moved: array<vec4<u32>, 32>, // a bit for each of 64x64 cells of ground, over and over: a small shadow moved there
+    j: vec4<f32>, // side of a `changed` cell (m); how often settlements have changed the ground, and how often by the last frame
+    changed: array<vec4<u32>, 32>, // as `moved`: they changed its look there
 }
 @group(1) @binding(0) var<uniform> lat: Lattice;
 
@@ -94,20 +96,21 @@ fn in_strip(c: vec2<f32>, pad: f32) -> bool {
     return along > lat.i.x - m && along < lat.i.y + m && across < lat.i.z + m;
 }
 
-// Whether a small shadow moved over block `b` since the last frame.
-fn shadow_moved(b: vec2<i32>) -> bool {
-    if lat.i.w <= 0.0 {
+// Whether block `b` touches a cell (`side` m) marked in `lat.moved`, or (`looks`) in `lat.changed`.
+fn is_marked(b: vec2<i32>, side: f32, looks: bool) -> bool {
+    if side <= 0.0 {
         return false;
     }
-    let lo = vec2<i32>(floor(vec2<f32>(b * 8) * lat.b.x / lat.i.w));
-    let hi = vec2<i32>(floor(vec2<f32>(b * 8 + 7) * lat.b.x / lat.i.w));
-    var any_moved = false;
+    let lo = vec2<i32>(floor(vec2<f32>(b * 8) * lat.b.x / side));
+    let hi = vec2<i32>(floor(vec2<f32>(b * 8 + 7) * lat.b.x / side));
+    var any_marked = false;
     for (var k = 0u; k < 4u; k++) {
         let c = vec2<u32>(select(lo, hi, vec2<bool>((k & 1u) != 0u, (k & 2u) != 0u))) & vec2<u32>(63u);
         let bit = c.y * 64u + c.x;
-        any_moved = any_moved || ((lat.moved[bit >> 7u][(bit >> 5u) & 3u] >> (bit & 31u)) & 1u) == 1u;
+        let row = select(lat.moved[bit >> 7u], lat.changed[bit >> 7u], looks);
+        any_marked = any_marked || ((row[(bit >> 5u) & 3u] >> (bit & 31u)) & 1u) == 1u;
     }
-    return any_moved;
+    return any_marked;
 }
 
 // Blocks: 8x8 lattice points, fixed to the lattice (block b holds points 8b to 8b + 7), kept
@@ -122,6 +125,7 @@ struct Block {
     water: u32,     // 1: holds water, whose look and light move
     seen: u32,      // the last frame it could show in (`this_frame`)
     whole: u32,     // 1: all the ground its look and light read is there (`block_whole`)
+    changes: u32,   // `lat.j.y` as it last knew it: a block that has been out of the window may have missed some
 }
 @group(1) @binding(6) var<storage, read_write> blocks: array<Block>;
 
@@ -266,8 +270,18 @@ fn cs_blocks_see(@builtin(global_invocation_id) gid: vec3<u32>) {
         mx = max(mx, c);
     }
     blocks[slot].whole = select(0u, 1u, block_whole(b.xy));
+    let changes = u32(lat.j.y);
+    if blocks[slot].changes != changes {
+        if blocks[slot].changes != u32(lat.j.z) {
+            blocks[slot].rev.x = 0;
+        } else if is_marked(b.xy, lat.j.x, true) && blocks[slot].rev.x != 0 {
+            // (Out of date, and renewed at its turn.)
+            blocks[slot].rev.x = lat.d.z - 1;
+        }
+        blocks[slot].changes = changes;
+    }
     // (Out of view nobody keeps track of the shadows that moved over it.)
-    if lat.i.w > 0.0 && (blocks[slot].seen + 1u != this_frame() || shadow_moved(b.xy)) {
+    if lat.i.w > 0.0 && (blocks[slot].seen + 1u != this_frame() || is_marked(b.xy, lat.i.w, false)) {
         blocks[slot].rev.y = 0;
     }
     if all(mx >= vec2<f32>(-1.01)) && all(mn <= vec2<f32>(1.01)) {
@@ -352,7 +366,7 @@ fn cs_expand(
     }
     workgroupBarrier();
     if on && li == 0u {
-        blocks[block_slot(b)] = Block(block_key(b), wg_y_range(), vec2<i32>(0), 0u, 0u, 0u);
+        blocks[block_slot(b)] = Block(block_key(b), wg_y_range(), vec2<i32>(0), 0u, 0u, 0u, u32(lat.j.y));
     }
 }
 
@@ -415,7 +429,7 @@ fn cs_octave_keep(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocati
     if all(p.key.xyz == vec3<i32>(old, bitcast<i32>(spacing))) {
         // (What was cut short at the window's edge, or out of view, is not worth keeping.)
         let blk = blocks[block_slot(old >> vec2<u32>(3u))];
-        let looked = blk.rev.x > 0;
+        let looked = blk.rev.x > 0 && blk.changes == u32(lat.j.z);
         let lit = looked && blk.rev.y == lat.d.w && blk.seen + 1u == this_frame();
         kept[kept_slot(c)] = Kept(p.f0.xy, p.f0.zw, p.f1.xy, p.f1.zw,
             select(vec2<u32>(0u), p.pk.xy, looked), select(0u, p.pk.z, lit), kept_by(c, p.key.w), p.pk.w);
@@ -483,7 +497,7 @@ fn cs_octave_carry(
         let look = select(0, lat.d.z - 1, atomicLoad(&wg_unlooked) == 0u);
         let lit = look != 0 && atomicLoad(&wg_unlit) == 0u;
         blocks[block_slot(b.xy)] = Block(key, wg_y_range(), vec2<i32>(look, select(0, lat.d.w, lit)),
-            atomicLoad(&wg_water), select(0u, this_frame() - 1u, lit), 0u);
+            atomicLoad(&wg_water), select(0u, this_frame() - 1u, lit), 0u, u32(lat.j.z));
     }
 }
 

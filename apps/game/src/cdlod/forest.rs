@@ -123,6 +123,8 @@ pub(super) struct Ready {
     pub bg: wgpu::BindGroup,
     /// Trees stand elsewhere, or look different, than in the last frame.
     pub trees_changed: bool,
+    /// They did, but only by what settlements have cleared.
+    pub only_cleared: bool,
     /// The trees' parts were made anew.
     pub parts_changed: bool,
     /// Goes up whenever trees may stand elsewhere in the world.
@@ -624,6 +626,12 @@ impl Forest {
         ];
         let sites_changed = self.cached_parts_key[8..] != parts_key[8..]
             || self.cached_cell0 != cell0;
+        // (`v.marks` alone.)
+        let only_cleared = sites_changed
+            && self.cached_cell0 == cell0
+            && self.cached_parts_key[..8] == parts_key[..8]
+            && self.cached_parts_key[8..12] == parts_key[8..12]
+            && self.cached_parts_key[15..] == parts_key[15..];
         self.cached_cell0 = cell0;
         let parts_dirty = sites_changed || self.cached_parts_key[..8] != parts_key[..8];
         if parts_dirty {
@@ -716,7 +724,7 @@ impl Forest {
             cpass.dispatch_workgroups(slots.div_ceil(64), 1, 1);
         }
 
-        Ready { bg, trees_changed: sites_changed, parts_changed: parts_dirty, places_rev: self.tree_places_rev, trees_cut }
+        Ready { bg, trees_changed: sites_changed, only_cleared, parts_changed: parts_dirty, places_rev: self.tree_places_rev, trees_cut }
     }
 
     fn bind(&self, device: &wgpu::Device, uniform: wgpu::BindingResource<'_>) -> wgpu::BindGroup {

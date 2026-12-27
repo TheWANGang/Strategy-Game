@@ -36,7 +36,7 @@ hard to notice missing. Do not add quality settings, fallbacks or effects "for l
 | `lattice expand`: synthesise ground points | point | when ground enters, or the zoom steps |
 | `ground look`: material and normal | dab | when its look goes stale; water every other frame |
 | `tree parts`, `prop sites` | object | when the view changes |
-| `shadow` | triangle | when the shadow window moves |
+| `shadow` | triangle | when the shadow window moves, or what stands in it changes |
 | `ground light`, and which grass tufts show | dab | when light or shadow changed there |
 | `things`, `things blocks`: trees, houses, props, into an atlas | dab | after a zoom, a turn or a change to what stands there; in a pan, only for the strip that comes into view |
 | `things light` | dab | every frame |
@@ -61,8 +61,10 @@ show, and the draw is indirect.
 
 **Keep what has not changed.** Give every result a key made of all it depends on, and redo only
 what is stale. One walking villager used to light the whole ground again, every frame; now only
-the ground that their shadow touches. If a result depends on the exact zoom or on the clock, it
-is never kept: ask whether it has to.
+the ground that their shadow touches. A house going up used to do that and make every tree again
+too, wherever it was; now a settlement says where it has changed (`Settlement::take_changes`), and
+only that ground is renewed. Anything new that settlements draw has to be told there. If a result
+depends on the exact zoom or on the clock, it is never kept: ask whether it has to.
 
 A pan is not a change. The picture moves by whole pixels (`snap_to_pixels`), so what was drawn for
 the last frame is still right, a few pixels along. The things atlas is a ring that scrolls with the
@@ -121,6 +123,7 @@ python3 tools/perf.py run out/mine <old viewer> <new viewer> --rounds 2 --region
 - **Measure at the size people play.** The missing ground above never showed at 960x600. Check
   the closest zoom (22 m), 70 m, a middle one and the furthest, at 2816x1762.
 - **Look at zooming and turning, and at the worst frame**, not only at the mean of a still view.
+- **Measure a village at work too** (`--moves build`: a house goes up). In play something is nearly always being built.
 - **Only a real GPU counts.** Software renderers are good for comparing pictures and poor for
   timing: one change that saved 60% there saved 3% on the Neo.
 - **Look at the pictures too**, and make sure that they show what you changed. A check of light

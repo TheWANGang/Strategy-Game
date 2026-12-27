@@ -82,7 +82,7 @@ pub use world_eval::run_world_eval;
 
 use bytemuck::{Pod, Zeroable};
 use wgpu::{self, util::DeviceExt};
-use glam::{DVec3, Mat4, Vec3, Vec3Swizzles, Vec4};
+use glam::{DVec3, Mat4, Vec2, Vec3, Vec3Swizzles, Vec4};
 
 use crate::waterways::{self, Waterways};
 use crate::world::{World, flags};
@@ -194,7 +194,7 @@ struct HouseInst {
 #[derive(Clone, Copy, PartialEq)]
 struct ThingsKey {
     view: [f32; 4],
-    settlements_rev: u32,
+    drawn_rev: u32,
     places_rev: i32,
     roads: (bool, usize),
 }
@@ -505,8 +505,18 @@ pub struct CdlodRenderer {
     /// Where the shadows of people and boats lay in the last frame, and whether anything bigger moved.
     small_shadows: Vec<[f32; 3]>,
     others_moved: bool,
-    /// Goes up whenever a settlement changes: the ground drawn under it is kept till then.
+    /// Trees have come into view since the shadow map was drawn.
+    shadow_lacks_trees: bool,
+    /// Goes up whenever a settlement changes, drawn or not.
     settlements_rev: u32,
+    /// For what is kept from frame to frame: they go up when something in view changes, when marks on the
+    /// ground (which trees make way for) are among it, and when all may have.
+    drawn_rev: u32,
+    cleared_rev: u32,
+    anew_rev: u32,
+    /// Where roads have changed since the last frame, and how many roads and settlements it had.
+    road_changes: Vec<settlement::Change>,
+    roads_shown: (bool, usize, usize),
     /// Which settlements are still being eased.
     at_work: Vec<bool>,
     /// The second up to which the settlements have been eased.
@@ -785,6 +795,7 @@ impl CdlodRenderer {
             movers_shadowed: false,
             small_shadows: Vec::new(),
             others_moved: false,
+            shadow_lacks_trees: false,
             village_density: std::env::var("VILLAGE_DENSITY")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -809,6 +820,11 @@ impl CdlodRenderer {
             last_look: None,
             last_things: None,
             settlements_rev: 0,
+            drawn_rev: 0,
+            cleared_rev: 0,
+            anew_rev: 0,
+            road_changes: Vec::new(),
+            roads_shown: (false, 0, 0),
             at_work: Vec::new(),
             eased_to_s: 0.0,
             macro_view: None,
@@ -886,7 +902,7 @@ impl CdlodRenderer {
     /// Sets every settlement's parcels as if it had grown by itself to `density`, 0 to 1.
     pub fn grow_villages(&mut self, density: f32) {
         self.village_density = density;
-        self.settlements_rev += 1;
+        self.villages_anew();
         for s in &mut self.settlements {
             s.grow(density);
         }
@@ -894,7 +910,7 @@ impl CdlodRenderer {
 
     /// Shows every settlement as its parcels are now, instead of easing to it.
     pub fn settle_villages(&mut self) {
-        self.settlements_rev += 1;
+        self.villages_anew();
         for s in &mut self.settlements {
             s.settle();
         }
@@ -969,7 +985,15 @@ impl CdlodRenderer {
         self.offers.clear();
         self.look = None;
         self.trial = None;
+        self.villages_anew();
+    }
+
+    /// Any of the settlements may be another: nothing that shows them is kept.
+    fn villages_anew(&mut self) {
         self.settlements_rev += 1;
+        self.drawn_rev += 1;
+        self.cleared_rev += 1;
+        self.anew_rev += 1;
     }
 
     /// As `try_village`, for the first village of all: it can be in any parcel, and needs no road.
@@ -1018,7 +1042,7 @@ impl CdlodRenderer {
 
     /// Clears a settlement for the game.
     fn play(&mut self, world: &World, settlement: usize) -> Option<PlayedVillage> {
-        self.settlements_rev += 1;
+        self.villages_anew();
         let ways = self.waters(world);
         let st = self.settlements.get_mut(settlement)?;
         let mut sites = st.clear_for_game();
@@ -1576,10 +1600,12 @@ impl CdlodRenderer {
         }
         self.packs = if self.wolves_on { citizens_wolves::packs(world, self.scale.cell_m, &segs, &self.settlements) } else { Vec::new() };
         if self.carts_on {
-            self.roads.iter_mut().for_each(|r| r.make_cart_road(1.0));
             // How much of each is a great road, from 0 to 1.
-            let great = std::env::var("GREAT_ROADS").ok().and_then(|v| v.parse().ok());
-            self.roads.iter_mut().for_each(|r| r.make_great_road(great.unwrap_or(0.0)));
+            let great = std::env::var("GREAT_ROADS").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+            for r in &mut self.roads {
+                r.make_cart_road(1.0);
+                r.make_great_road(great);
+            }
             let both = self.roads.iter().flat_map(|r| [r.towns, [r.towns[1], r.towns[0]]]);
             self.goods = both.flat_map(|t| Freight::ALL.map(|freight| Consignment { towns: t.to_vec(), share: 1.0, freight })).collect();
         }
@@ -1627,7 +1653,7 @@ impl CdlodRenderer {
         for (towns, share) in made {
             let joins = |r: &&mut roads::Road| r.towns == *towns || r.towns == [towns[1], towns[0]];
             if let Some(r) = self.roads.iter_mut().find(joins) {
-                r.make_cart_road(*share);
+                self.road_changes.extend(r.make_cart_road(*share));
             }
         }
     }
@@ -1638,7 +1664,7 @@ impl CdlodRenderer {
         for k in &self.played_roads {
             let Some(r) = self.roads.get_mut(*k) else { continue };
             let share = made.iter().find(|(towns, _)| r.towns == *towns || r.towns == [towns[1], towns[0]]);
-            r.make_great_road(share.map_or(0.0, |s| s.1));
+            self.road_changes.extend(r.make_great_road(share.map_or(0.0, |s| s.1)));
         }
     }
 
@@ -2182,7 +2208,7 @@ impl CdlodRenderer {
         let kept = self.kept_shadow.filter(|k| {
             zooming
                 && !self.cached_shadow_key[0].is_nan()
-                && k.serves(target_world, half_width_m, shadow_wants_m, yaw_deg, self.settlements_rev)
+                && k.serves(target_world, half_width_m, shadow_wants_m, yaw_deg, self.drawn_rev)
         });
         let shadow_core_half_m = kept.map_or(shadow_wants_m * if zooming { ZOOM_SHADOW_ROOM } else { 1.0 }, |k| k.core_half_m);
         let shadow_half_m = shadow_core_half_m * SHADOW_RES as f32 / SHADOW_CORE_RES as f32;
@@ -2252,22 +2278,37 @@ impl CdlodRenderer {
         self.eased_to_s = time_s;
         self.at_work.clear();
         let roads_on = self.roads_on();
+        let view_r = span as f64 * 0.75;
+        let here = glam::DVec2::new(target_world.x, target_world.z);
+        let mut changes = std::mem::take(&mut self.road_changes);
+        let roads_shown = (roads_on, self.played_roads.len(), self.settlements.len());
+        let mut anew = std::mem::replace(&mut self.roads_shown, roads_shown) != roads_shown;
         for st in &mut self.settlements {
             st.show_ways_out(roads_on || (st.played));
             let moved = st.ease(dt);
             self.at_work.push(moved);
             self.settlements_rev += u32::from(moved);
+            let changed = st.take_changes();
+            if st.missed || !changed.is_empty() {
+                let near = st.hearth.distance(here) <= view_r + st.radius();
+                anew |= near && st.missed;
+                st.missed = !near;
+                changes.extend(changed.into_iter().filter(|_| near));
+            }
         }
+        if anew {
+            self.villages_anew();
+        }
+        self.drawn_rev += u32::from(!changes.is_empty());
+        self.cleared_rev += u32::from(changes.iter().any(|c| c.marks));
 
         // Settlements in view: ground decoration and house instances, in local metres.
         let mut deco = Deco::default();
         let mut houses: Vec<HouseInst> = Vec::new();
-        let view_r = span as f64 * 0.75;
         // Margin round a group's box: widest path half width, worn-edge fray and contact shade.
         let deco_px_m = (half_width_m * 2.0) / out_w.max(1) as f32 * dab_px(half_width_m, out_w) as f32;
         // No less than plants keep away (`clearing` in deco.wgsl).
         let deco_margin = 10.0 + 3.0 * deco_px_m;
-        let here = glam::DVec2::new(target_world.x, target_world.z);
         // The roads are there for the people on them.
         let shown = |k: usize| roads_on || self.played_roads.contains(&k);
         for (_, road) in self.roads.iter().enumerate().filter(|(k, _)| shown(*k)) {
@@ -2550,6 +2591,7 @@ impl CdlodRenderer {
                     && *d == deco
                     && bytemuck::cast_slice::<_, u8>(h) == bytemuck::cast_slice::<_, u8>(&houses)
             });
+        let same_view = !tile_rebuilt && self.last_inputs.as_ref().is_some_and(|(f, ..)| bytemuck::bytes_of(f) == bytemuck::bytes_of(&timeless));
         let still = still_things && self.last_inputs.as_ref().is_some_and(|(f, ..)| f.weather == timeless.weather);
         let deco_counts = deco.counts();
         if !still {
@@ -2580,7 +2622,7 @@ impl CdlodRenderer {
             half_width_m,
             out_w as f32,
             out_h as f32,
-            self.settlements_rev as f32,
+            self.anew_rev as f32,
             self.season.key(),
             hearth[0] + frame.origin[0],
             hearth[2] + frame.origin[2],
@@ -2599,6 +2641,7 @@ impl CdlodRenderer {
 
         // The ground's lattice window over the view (ground.rs).
         let reach = self.ground_reach(target_world, eye_dir, cam_right, cam_up, half_width_m, out_w, out_h);
+        let (changed_looks, mut relit) = changed_ground(&changes, sun, deco_margin, roof_lean, deco_px_m);
         let gf = self.ground.prepare(
             device,
             queue,
@@ -2606,8 +2649,9 @@ impl CdlodRenderer {
                 art_px_m,
                 out: [out_w, out_h],
                 reach,
-                still,
+                still: same_view,
                 same_look: was,
+                changed: &changed_looks,
             },
             &self.shadow_view,
             &self.shadow_samp,
@@ -2619,7 +2663,7 @@ impl CdlodRenderer {
 
         // Trees, houses and props: tree parts round the view and prop sites (forest.rs).
         let forest_top_m = self.max_ground_in(tile_rect) + FOREST_TOP_M + 40.0;
-        let forest::Ready { bg: forest_bg, trees_changed, parts_changed, places_rev, trees_cut } = self.forest.update(
+        let forest::Ready { bg: forest_bg, trees_changed, only_cleared, parts_changed, places_rev, trees_cut } = self.forest.update(
             device,
             queue,
             &mut encoder,
@@ -2644,7 +2688,7 @@ impl CdlodRenderer {
                 reach,
                 hearth,
                 season: self.season,
-                marks: [deco_counts[0], deco_counts[1], self.settlements_rev],
+                marks: [deco_counts[0], deco_counts[1], self.cleared_rev],
                 has_cover: self.cover_view.is_some(),
                 focus_local,
                 top_m: forest_top_m,
@@ -2671,11 +2715,15 @@ impl CdlodRenderer {
             shadow_cell[2],
             shadow_core_half_m,
         ];
-        let shadow_redrawn = kept.is_none()
-            && (trees_changed || self.cached_shadow_key != shadow_key || self.ground.settles());
-        debug_assert!(!(still && shadow_redrawn && !self.ground.settles()), "the kept light was made with another shadow map");
-        // The ground is lit anew where the shadows of people and boats lie or lay in the last frame, and all of
-        // it where anything bigger moves. A zoom's blocks are lit as their looks are renewed.
+        let same_window = self.cached_shadow_key == shadow_key && !self.ground.settles();
+        let shadow_redrawn = kept.is_none() && (trees_changed || !same_window || !changes.is_empty());
+        // The map is another only where settlements have changed, unless a pan has brought trees into it.
+        self.shadow_lacks_trees |= parts_changed && !only_cleared;
+        let redrawn_in_places = same_window && !self.shadow_lacks_trees && !changes.is_empty() && !anew;
+        self.shadow_lacks_trees &= !shadow_redrawn;
+        debug_assert!(!(still && shadow_redrawn && changes.is_empty() && !self.ground.settles()), "the kept light was made with another shadow map");
+        // The ground is lit anew where the shadows of people and boats lie or lay in the last frame, where
+        // settlements change, and all of it where anything bigger moves. A zoom's blocks are lit as their looks are renewed.
         let texel_m = 2.0 * shadow_core_half_m / SHADOW_CORE_RES as f32;
         let mut small_shadows = boats::shadow_circles(&ships[warships..], &origin, sun, texel_m, art_px_m);
         if shadowed_people > 0 {
@@ -2683,8 +2731,9 @@ impl CdlodRenderer {
         }
         let shadows_now = small_shadows.len();
         small_shadows.append(&mut self.small_shadows);
-        if !shadow_redrawn && (was || kept.is_some()) && !others_move && !self.others_moved {
-            self.ground.keep_light(queue, &small_shadows);
+        if (!shadow_redrawn || redrawn_in_places) && (was || kept.is_some()) && !others_move && !self.others_moved {
+            relit.extend(small_shadows.iter().map(|&[x, z, r]| [[x - r, z - r], [x + r, z + r]]));
+            self.ground.keep_light(queue, &relit);
         }
         small_shadows.truncate(shadows_now);
         self.small_shadows = small_shadows;
@@ -2715,7 +2764,7 @@ impl CdlodRenderer {
                 half_width_m,
                 core_half_m: shadow_core_half_m,
                 yaw_deg,
-                settlements_rev: self.settlements_rev,
+                drawn_rev: self.drawn_rev,
             });
         }
         // What moves is drawn over a copy of the kept map.
@@ -2756,7 +2805,7 @@ impl CdlodRenderer {
         }
         let things_key = ThingsKey {
             view: [yaw_deg, pitch_deg, half_width_m, self.season.key()],
-            settlements_rev: self.settlements_rev,
+            drawn_rev: self.drawn_rev,
             places_rev,
             roads: (roads_on, self.played_roads.len()),
         };
@@ -3395,17 +3444,17 @@ struct KeptShadow {
     half_width_m: f32,
     core_half_m: f32,
     yaw_deg: f32,
-    settlements_rev: u32,
+    drawn_rev: u32,
 }
 
 impl KeptShadow {
     /// Whether the map still does for a view zoomed a little since: it is covered, and the
     /// map's texels are not much coarser than its own would be.
-    fn serves(&self, target: DVec3, half_width_m: f32, wants_m: f32, yaw_deg: f32, settlements_rev: u32) -> bool {
+    fn serves(&self, target: DVec3, half_width_m: f32, wants_m: f32, yaw_deg: f32, drawn_rev: u32) -> bool {
         half_width_m >= 0.78 * self.half_width_m
             && f64::from(wants_m) + self.target.distance(target) <= f64::from(self.core_half_m)
             && self.yaw_deg == yaw_deg
-            && self.settlements_rev == settlements_rev
+            && self.drawn_rev == drawn_rev
     }
 }
 
@@ -3423,6 +3472,34 @@ fn snap_to_shadow_texels(target: DVec3, sun_dir: Vec3, core_half_m: f32) -> (DVe
     let snap = |v: f64| (v / step).round() * step;
     let cell = [(r / step).round() as f32, (u / step).round() as f32, (d / step).round() as f32];
     (target + right * (snap(r) - r) + up * (snap(u) - u) + fd * (snap(d) - d), cell)
+}
+
+/// How far off a dab its light looks (art pixels; ground_light.wgsl).
+const LIGHT_READS_PX: f32 = 16.0;
+
+/// The ground whose look changes with the settlements, and whose light does: the light of a dab reads
+/// the looks round it, and what stands throws a shadow. `margin`, `lean` and `px_m` as for `Deco`.
+fn changed_ground(changes: &[settlement::Change], sun: Vec3, margin: f32, lean: f32, px_m: f32) -> (Vec<ground::GroundBox>, Vec<ground::GroundBox>) {
+    let mut looks = Vec::new();
+    let mut light = Vec::new();
+    // (Half as long again, for ground that falls away.)
+    let away = -Vec2::new(sun.x, sun.z) / sun.y.max(0.1) * 1.5;
+    for c in changes {
+        let grown = |r: f32| [c.lo.as_vec2() - r, c.hi.as_vec2() + r];
+        let far = c.far_px * SIZE_EXAGGERATION / settlement::HOUSE_SCALE as f32 <= px_m;
+        if c.marks || far {
+            let [lo, hi] = grown(margin + if far { c.height_m * lean } else { 0.0 });
+            looks.push([lo.to_array(), hi.to_array()]);
+            let r = LIGHT_READS_PX * px_m;
+            light.push([(lo - r).to_array(), (hi + r).to_array()]);
+        }
+        // Trees make way for marks.
+        let high = if c.marks { FOREST_TOP_M } else { c.height_m };
+        let [lo, hi] = grown(margin);
+        let steps = (away.length() * high / 12.0).ceil().max(1.0);
+        light.extend((0..=steps as u32).map(|k| away * high * (k as f32 / steps)).map(|by| [(lo + by).to_array(), (hi + by).to_array()]));
+    }
+    (looks, light)
 }
 
 fn build_sun_vp(focus_local: Vec3, sun_dir: Vec3, half_m: f32) -> Mat4 {

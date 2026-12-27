@@ -299,6 +299,12 @@ impl House {
         out
     }
 
+    /// Whether the two are drawn alike.
+    fn looks_like(&self, other: &House) -> bool {
+        let bare = |h: &House| House { built: 0.0, ruin: 0.0, ..*h };
+        self.style() == other.style() && bare(self) == bare(other)
+    }
+
     /// Finished.
     pub(super) fn is_up(&self) -> bool {
         self.built >= 1.0
@@ -590,6 +596,95 @@ struct Standing<'a> {
     under: Option<(Rect, f32)>,
 }
 
+impl Standing<'_> {
+    fn houses(&self) -> Vec<House> {
+        let held = self.pieces.houses.iter().filter(|h| h.span.holds(self.level));
+        held.map(|h| h.at(self)).collect()
+    }
+
+    fn plots(&self) -> Vec<Plot> {
+        let held = self.pieces.plots.iter().filter(|p| p.span.holds(self.level));
+        held.flat_map(|p| p.at(self)).collect()
+    }
+}
+
+/// A place where what is drawn has changed (`Settlement::take_changes`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Change {
+    /// The box round all of it, as it was and as it is (m).
+    pub lo: DVec2,
+    pub hi: DVec2,
+    /// How high it stands (m).
+    pub height_m: f32,
+    /// Marks on the ground are among it.
+    pub marks: bool,
+    /// The art pixel (m) from which some of its houses are drawn on the ground (`House::far_px`).
+    pub far_px: f32,
+}
+
+impl Change {
+    fn none() -> Self {
+        Self { lo: DVec2::MAX, hi: DVec2::MIN, height_m: 0.0, marks: false, far_px: f32::MAX }
+    }
+
+    fn is_none(&self) -> bool {
+        self.lo.x > self.hi.x
+    }
+
+    fn take_in(&mut self, at: DVec2, r: f64) {
+        self.lo = self.lo.min(at - r);
+        self.hi = self.hi.max(at + r);
+    }
+
+    /// Of the ground along some points.
+    pub fn along(points: &[DVec2]) -> Option<Self> {
+        let mut out = Self { marks: true, ..Self::none() };
+        points.iter().for_each(|p| out.take_in(*p, 0.0));
+        (!out.is_none()).then_some(out)
+    }
+
+    /// What differs between two states of one thing.
+    fn between(was: &Drawn, is: &Drawn) -> Option<Self> {
+        let mut out = Self::none();
+        for h in apart(&was.houses, &is.houses, House::looks_like) {
+            out.take_in(h.pos, f64::from(h.length.hypot(h.width)) * 0.5);
+            out.height_m = out.height_m.max(h.wall_m + h.roof_m);
+            out.far_px = out.far_px.min(h.far_px());
+        }
+        for p in apart(&was.plots, &is.plots, Plot::eq) {
+            out.take_in(p.pos, f64::from(p.half[0].hypot(p.half[1])));
+            out.marks = true;
+        }
+        (!out.is_none()).then_some(out)
+    }
+}
+
+/// What is drawn of a parcel, or of something that a town shares.
+#[derive(Default)]
+struct Drawn {
+    houses: Vec<House>,
+    plots: Vec<Plot>,
+}
+
+impl Drawn {
+    fn of<'a>(all: impl Iterator<Item = Standing<'a>>) -> Self {
+        let mut out = Self::default();
+        for on in all {
+            out.houses.extend(on.houses());
+            out.plots.extend(on.plots());
+        }
+        out
+    }
+}
+
+/// Those of two lists that are not alike: all of both once they are not of one length.
+fn apart<'a, T>(a: &'a [T], b: &'a [T], alike: impl Fn(&T, &T) -> bool) -> Vec<&'a T> {
+    if a.len() != b.len() {
+        return a.iter().chain(b).collect();
+    }
+    a.iter().zip(b).filter(|(a, b)| !alike(a, b)).flat_map(|(a, b)| [a, b]).collect()
+}
+
 /// A parcel as it is drawn: on its way to its `ParcelState`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Shown {
@@ -767,6 +862,19 @@ impl Parcel {
     /// In use, as drawn.
     pub(super) fn is_shown(&self) -> bool {
         self.shown.level > 0.0
+    }
+
+    /// Whether it is drawn as its state has it, and `ease` has nothing to do.
+    fn is_at_rest(&self) -> bool {
+        let same = self.shown.purpose == self.state.purpose && self.shown.level == self.state.drawn_level();
+        let kept = self.shown.level <= 0.0 || self.shown.condition == f32::from(self.state.condition) / 100.0;
+        same && kept && self.yard.as_ref().is_none_or(|y| y.is_at_rest() && (y.in_use() || y.is_shown()))
+    }
+
+    /// What is on it, its yard's things last.
+    fn standing(&self) -> impl Iterator<Item = Standing<'_>> {
+        let used = std::iter::once(self).chain(self.yard.as_deref()).filter(|p| p.is_shown());
+        used.map(|p| Standing { pieces: &p.pieces, level: p.shown.level, condition: p.shown.condition, built: 1.0, under: p.yard().map(|y| (y.rect, y.shown.level)) })
     }
 
     /// Moves what is drawn on towards its state, `dt` seconds' worth. True if it changed. For
@@ -1012,6 +1120,9 @@ pub struct Settlement {
     pub(super) played: bool,
     /// Who lives here, if the game says. If not, a few to every home.
     pub(super) folk: Option<Vec<Folk>>,
+    changes: Vec<Change>,
+    /// Something changed while it was too far off to be drawn.
+    pub(super) missed: bool,
 }
 
 impl Settlement {
@@ -1150,8 +1261,43 @@ impl Settlement {
     }
 
     /// Moves what is drawn on towards the state of the parcels, `dt` seconds' worth, so that a
-    /// change shows as work being done and never at once. True if anything changed.
+    /// change shows as work being done and never at once. True if anything went on, whether or not
+    /// it shows yet (`take_changes`).
     pub fn ease(&mut self, dt: f32) -> bool {
+        let mut changes = std::mem::take(&mut self.changes);
+        let was: Vec<(usize, Drawn)> =
+            self.parcels.iter().enumerate().filter(|(_, p)| !p.is_at_rest()).map(|(k, p)| (k, Drawn::of(p.standing()))).collect();
+        let (size, built) = (self.shown_size, self.crossings.iter().map(|c| c.built).collect::<Vec<_>>());
+        let worn: Vec<f32> = self.streets.iter().map(|s| s.drawn).collect();
+        let moved = self.step(dt);
+        changes.extend(was.iter().filter_map(|(k, was)| Change::between(was, &Drawn::of(self.parcels[*k].standing()))));
+        let shared = |pieces, level, built| Drawn::of(std::iter::once(Standing { pieces, level, condition: 1.0, built, under: None }));
+        let crossings = self.crossings.iter().zip(built).map(|(c, was)| (&c.pieces, was, c.built));
+        for (pieces, was, is) in crossings.chain(self.promenades.iter().map(|p| (p, 1.0, 1.0))) {
+            if size != self.shown_size || was != is {
+                changes.extend(Change::between(&shared(pieces, size, was), &shared(pieces, self.shown_size, is)));
+            }
+        }
+        for (s, was) in self.streets.iter().zip(worn).filter(|(s, was)| s.drawn != *was) {
+            let (from, to) = (was.min(s.drawn) as usize, was.max(s.drawn).ceil() as usize);
+            let mut change = Change::along(&s.points[from..=to]);
+            for (_, bank) in s.banks.iter().filter(|b| (from..=to + 1).contains(&b.0)) {
+                if let Some(c) = &mut change {
+                    c.take_in(bank.pos, f64::from(bank.half[0].hypot(bank.half[1])));
+                }
+            }
+            changes.extend(change);
+        }
+        self.changes = changes;
+        moved
+    }
+
+    /// Where what is drawn has changed since this was last asked.
+    pub(super) fn take_changes(&mut self) -> Vec<Change> {
+        std::mem::take(&mut self.changes)
+    }
+
+    fn step(&mut self, dt: f32) -> bool {
         let mut moved = glide(&mut self.shown_size, self.size, 0.06, dt);
         for p in &mut self.parcels {
             moved |= p.ease(dt);
@@ -1176,7 +1322,8 @@ impl Settlement {
 
     /// Shows the parcels as they are now, with nothing left to do.
     pub fn settle(&mut self) {
-        while self.ease(1e9) {}
+        while self.step(1e9) {}
+        self.changes.clear();
     }
 
     /// Sets every parcel's level as if the settlement had grown by itself to `density`, 0 to
@@ -1233,13 +1380,8 @@ impl Settlement {
 
     /// Everything there is now, in clusters for culling.
     fn standing(&self) -> impl Iterator<Item = Vec<Standing<'_>>> + '_ {
-        let parcel = |p: &'_ Parcel| p.shown.level > 0.0;
         let clusters = self.parcels.chunk_by(|a, b| a.cluster == b.cluster);
-        let parcels = clusters.map(move |c| {
-            let used = c.iter().flat_map(|p| std::iter::once(p).chain(p.yard.as_deref())).filter(|p| parcel(p));
-            used.map(|p| Standing { pieces: &p.pieces, level: p.shown.level, condition: p.shown.condition, built: 1.0, under: p.yard().map(|y| (y.rect, y.shown.level)) })
-                .collect()
-        });
+        let parcels = clusters.map(|c| c.iter().flat_map(Parcel::standing).collect());
         let shared = |pieces, built| vec![Standing { pieces, level: self.shown_size, condition: 1.0, built, under: None }];
         let crossings = self.crossings.iter().filter(|c| c.built > 0.0).map(move |c| shared(&c.pieces, c.built));
         let promenades = self.promenades.iter().map(move |p| shared(p, 1.0));
@@ -1252,13 +1394,7 @@ impl Settlement {
             let come = |b: &(usize, Plot)| (s.drawn - (b.0 - 1) as f32).clamp(0.0, 1.0);
             s.banks.iter().map(|b| Plot { amount: come(b), ..b.1.clone() }).filter(|p| p.amount > 0.0).collect()
         });
-        banks.chain(self.standing().map(|c| {
-            let marks = |on: &Standing| {
-                let held = on.pieces.plots.iter().filter(|p| p.span.holds(on.level));
-                held.flat_map(|p| p.at(on)).collect::<Vec<_>>()
-            };
-            c.iter().flat_map(marks).collect()
-        }))
+        banks.chain(self.standing().map(|c| c.iter().flat_map(Standing::plots).collect()))
     }
 
     /// Where a farm of the kind numbered `kind` lies, the first by age.
@@ -1517,11 +1653,7 @@ impl Settlement {
     }
 
     pub fn houses(&self) -> impl Iterator<Item = House> + '_ {
-        let standing = self.standing().flatten();
-        standing.flat_map(|on| {
-            let held = on.pieces.houses.iter().filter(|h| h.span.holds(on.level));
-            held.map(|h| h.at(&on)).collect::<Vec<_>>()
-        })
+        self.standing().flatten().flat_map(|on| on.houses())
     }
 
     /// Radius around the hearth that holds everything in the layout.
@@ -2515,6 +2647,8 @@ pub fn layout(
         streams: Vec::new(),
         played: false,
         folk: None,
+        changes: Vec::new(),
+        missed: false,
     };
     let r = out.radius();
     out.streams = land.streams.iter().filter(|c| c.p.distance(hearth) < r).map(|c| (c.p, c.hw)).collect();
@@ -4918,6 +5052,60 @@ pub(super) mod tests {
         }
     }
 
+    /// What the renderer draws anew is only what `take_changes` says: nothing else may differ.
+    #[test]
+    fn all_that_changes_is_told() {
+        let mut a = sample();
+        let sites = a.clear_for_game();
+        a.take_changes();
+        let plots: Vec<usize> = sites.iter().filter(|s| !s.is_field()).map(|s| s.parcel).collect();
+        let field = sites.iter().find(|s| s.is_field()).unwrap().parcel;
+        let home = |level| ParcelState { yard: Some((Behind::Pen, 60)), ..ParcelState::sound(Purpose::Residential, level) };
+        let orders = [
+            (plots[0], home(45)),
+            (plots[1], ParcelState::sound(Purpose::Church, 100)),
+            (plots[plots.len() - 1], ParcelState::sound(Purpose::Residential, 45)),
+            (field, ParcelState::sound(Purpose::Farmland, 100)),
+            (plots[0], ParcelState::sound(Purpose::Townhouse, 100)),
+            (plots[1], ParcelState { condition: 20, ..ParcelState::sound(Purpose::Church, 100) }),
+            (plots[1], ParcelState::sound(Purpose::Alehouse, 50)),
+            (plots[0], ParcelState::sound(Purpose::Residential, 0)),
+        ];
+        let (mut told, mut quiet) = (0, 0);
+        for (parcel, state) in orders {
+            a.set_parcel(parcel, state);
+            loop {
+                let (houses, marks) = (a.houses().collect::<Vec<_>>(), a.plots().flatten().collect::<Vec<_>>());
+                let worn: Vec<_> = a.worn().flatten().collect();
+                let went_on = a.ease(1.0 / 20.0);
+                let changes = a.take_changes();
+                let holds = |p: DVec2, marks: bool| {
+                    changes.iter().any(|c| p.cmpge(c.lo - 1e-6).all() && p.cmple(c.hi + 1e-6).all() && (c.marks || !marks))
+                };
+                let now: Vec<House> = a.houses().collect();
+                for h in houses.iter().filter(|h| !now.iter().any(|n| n.looks_like(h))).chain(now.iter().filter(|n| !houses.iter().any(|h| n.looks_like(h)))) {
+                    assert!(holds(h.pos, false), "{:?} at {}", h.kind, h.pos);
+                }
+                let now: Vec<Plot> = a.plots().flatten().collect();
+                for p in marks.iter().filter(|p| !now.contains(p)).chain(now.iter().filter(|p| !marks.contains(p))) {
+                    assert!(holds(p.pos, true), "{:?} at {}", p.kind, p.pos);
+                }
+                let now: Vec<_> = a.worn().flatten().collect();
+                for s in worn.iter().filter(|s| !now.contains(s)).chain(now.iter().filter(|s| !worn.contains(s))) {
+                    assert!(holds(s.0, true) && holds(s.1, true), "a street at {}", s.0);
+                }
+                told += usize::from(!changes.is_empty());
+                quiet += usize::from(went_on && changes.is_empty());
+                assert!(went_on || changes.is_empty());
+                if !went_on {
+                    break;
+                }
+            }
+            assert!(a.parcels.iter().all(Parcel::is_at_rest));
+        }
+        assert!(told > 0 && quiet > 0, "{told} {quiet}");
+    }
+
     #[test]
     fn a_townhouse_takes_the_place_of_a_cottage() {
         let mut a = sample();
@@ -5133,6 +5321,7 @@ pub(super) mod tests {
                 frames += 1;
                 assert!(frames < 60 * 30, "never settles");
             }
+            a.take_changes();
             let mut done = a.clone();
             done.settle();
             assert_eq!(*a, done);
