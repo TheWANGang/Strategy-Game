@@ -7,6 +7,8 @@ members = [
     "crates/lobby",
     "crates/sim",
     "crates/networking/crypto",
+    "crates/networking/signaling",
+    "crates/networking/signaling/protocol",
     "crates/networking/transport-rtc",
     "crates/networking/transport-ws",
 ]
@@ -29,10 +31,16 @@ publish = false
 [workspace.dependencies]
 sim = { path = "crates/sim" }
 crypto = { path = "crates/networking/crypto" }
+signaling = { path = "crates/networking/signaling" }
+signaling-protocol = { path = "crates/networking/signaling/protocol" }
 transport-rtc = { path = "crates/networking/transport-rtc" }
 transport-ws = { path = "crates/networking/transport-ws" }
 lobby = { path = "crates/lobby" }
 host = { path = "crates/host" }
+
+prost = "0.14.6"
+prost-build = "0.14.6"
+protox = "0.10.0"
 
 # Allowed dependency graph between workspace crates. Enforced in CI by
 # scripts/check-architecture.sh; see ARCHITECTURE.md. Changing it is a
@@ -44,6 +52,8 @@ host = { path = "crates/host" }
 [workspace.metadata.architecture]
 sim = { deps = [], external = ["serde"] }
 crypto = { deps = [] }
+signaling-protocol = { deps = [] }
+signaling = { deps = ["signaling-protocol", "transport-ws", "crypto"] }
 transport-rtc = { deps = [] }
 transport-ws = { deps = [] }
 lobby = { deps = [] }

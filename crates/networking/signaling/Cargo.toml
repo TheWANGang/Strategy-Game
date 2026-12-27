@@ -1,0 +1,34 @@
+[package]
+name = "signaling"
+description = "Client of the signaling server: find peers, and swap messages until connected."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes = "1.12.2"
+crypto.workspace = true
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+signaling-protocol.workspace = true
+tokio = { version = "1.54.2", features = ["macros", "sync"] }
+transport-ws.workspace = true
+web-time = "1.1.0"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { version = "1.54.2", features = ["rt", "time"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+gloo-timers = { version = "0.4.1", features = ["futures"] }
+wasm-bindgen-futures = "0.4.80"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+futures-util = { version = "0.3.34", features = ["sink"] }
+tokio = { version = "1.54.2", features = ["net", "test-util"] }
+tokio-tungstenite = "0.30.0"
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3"

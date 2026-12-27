@@ -12,10 +12,11 @@ stand until a record here replaces them.
 - [0047: Transport: one crate, handler traits, declared channels](0047-transport-crate.md)
 - [0048: WebSocket transport: a crate of its own](0048-websocket-transport-crate.md)
 - [0049: Peer identity: a signing key, and one challenge](0049-peer-identity.md)
+- [0050: Signaling: adverts, and short links between peers](0050-signaling.md)
 
 ## Open questions
 
-- What do signaling messages look like, and does the server keep its version 2 design?
+- What do peers send over a signaling link, and how is it encrypted?
 - How are messages signed that other peers pass on, such as votes?
 - Who offers when two peers want to connect at the same time?
 - What happens when a connection fails: restart ICE, or connect anew?

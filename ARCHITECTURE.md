@@ -5,9 +5,11 @@ work on different parts at the same time without breaking each other.
 
 Status: the crate boundaries are **proposed** in [ADR 0005](docs/adr/architecture/0005-crate-boundaries.md).
 Networking is being rebuilt as version 3 ([ADR 0047](docs/adr/netv3/0047-transport-crate.md)).
-Only its lowest layer exists: `transport-rtc`, `transport-ws`
-([ADR 0048](docs/adr/netv3/0048-websocket-transport-crate.md)) and `crypto`
-([ADR 0049](docs/adr/netv3/0049-peer-identity.md)). The version 2 crates are deleted.
+So far it has `transport-rtc`, `transport-ws`
+([ADR 0048](docs/adr/netv3/0048-websocket-transport-crate.md)), `crypto`
+([ADR 0049](docs/adr/netv3/0049-peer-identity.md)), and the client and messages of
+signaling ([ADR 0050](docs/adr/netv3/0050-signaling.md)), but not its server. The version 2
+crates are deleted.
 `client`, `signaling` and `networking-demo` were built on them: their source is still
 here, but they are outside the workspace and do not build. The old specification is in
 [docs/net-old](docs/net-old/README.md).
@@ -18,8 +20,8 @@ Most of what crosses those boundaries is not decided yet; see the
 
 ```
 layer 2   apps         web    native
-layer 1   roles        lobby  host
-layer 0   foundation   sim    transport-rtc    transport-ws    crypto
+layer 1   roles        lobby  host    signaling
+layer 0   foundation   sim    transport-rtc    transport-ws    crypto    signaling-protocol
 ```
 
 A crate may depend only on crates in lower layers, and only on the specific crates
@@ -35,6 +37,8 @@ The allowed edges are listed in `[workspace.metadata.architecture]` in the root
 | `transport-rtc` | nothing in the workspace | WebRTC peer connections and data channels, with one interface for native and web. Knows nothing about signaling or the game. |
 | `transport-ws` | nothing in the workspace | A WebSocket connection to a server, with one interface for native and web. A client only. |
 | `crypto` | nothing in the workspace | The networking stack's cryptography: each peer's signing key, and the challenge that proves who holds it. |
+| `signaling-protocol` | nothing in the workspace | The messages between a peer and the signaling server, and the rules for both. |
+| `signaling` | `signaling-protocol`, `transport-ws`, `crypto` | The client of the signaling server: advertise, list peers, and dial them. |
 | `lobby` | nothing yet | Finding peers and handing out the resulting connections. Empty until networking v3 reaches it. |
 | `host` | `sim` | Retired as a separate role. Empty. |
 | `web` | `sim`, `transport-rtc` | Browser presentation and input. |
@@ -59,7 +63,7 @@ the code, plus a few that sit outside it:
 | protocol | `protocol` |
 | net | superseded by netv2 |
 | netv2 | being replaced by netv3; its decisions above the transport still stand |
-| netv3 | `transport-rtc`, `transport-ws`, `crypto` |
+| netv3 | `transport-rtc`, `transport-ws`, `crypto`, `signaling`, `signaling-protocol` |
 | multiplayer | superseded by netv2 |
 | presentation | `native` |
 | architecture, process | everything |
