@@ -17,8 +17,8 @@ use super::channel::{Channel, rtc_config};
 use super::{backend, lock};
 use crate::negotiation::Negotiation;
 use crate::{
-    ChannelConfig, ChannelHandler, Error, IceCandidate, PeerConfig, PeerConnection, PeerHandler,
-    PeerState, Result, SdpKind, SessionDescription,
+    ChannelConfig, ChannelHandler, Error, Fingerprints, IceCandidate, PeerConfig, PeerConnection,
+    PeerHandler, PeerState, Result, SdpKind, SessionDescription,
 };
 
 /// How much the `webrtc` crate buffers per channel before our own queue fills up.
@@ -318,11 +318,11 @@ impl PeerConnection for Peer {
     }
 
     async fn create_offer(&self) -> Result<SessionDescription> {
-        lock(&self.inner.negotiation).begin()?;
+        lock(&self.inner.negotiation).begin_offer()?;
         let offer = Box::pin(self.inner.offer()).await;
         let mut negotiation = lock(&self.inner.negotiation);
-        match offer {
-            Ok(_) => negotiation.offer_created(),
+        match &offer {
+            Ok(offer) => negotiation.offer_created(&offer.sdp),
             Err(_) => negotiation.offer_failed(),
         }
         offer
@@ -332,11 +332,11 @@ impl PeerConnection for Peer {
         if offer.kind != SdpKind::Offer {
             return Err(Error::InvalidState("expected an offer, not an answer"));
         }
-        lock(&self.inner.negotiation).begin()?;
+        lock(&self.inner.negotiation).begin_accept(&offer.sdp)?;
         let answer = Box::pin(self.inner.answer(offer)).await;
         let mut negotiation = lock(&self.inner.negotiation);
-        match answer {
-            Ok(_) => negotiation.settled(),
+        match &answer {
+            Ok(answer) => negotiation.answer_created(&answer.sdp),
             Err(_) => negotiation.offer_failed(),
         }
         answer
@@ -346,11 +346,11 @@ impl PeerConnection for Peer {
         if answer.kind != SdpKind::Answer {
             return Err(Error::InvalidState("expected an answer, not an offer"));
         }
-        lock(&self.inner.negotiation).begin_answer()?;
+        lock(&self.inner.negotiation).begin_answer(&answer.sdp)?;
         let accepted = Box::pin(self.inner.set_remote(answer)).await;
         let mut negotiation = lock(&self.inner.negotiation);
         match accepted {
-            Ok(()) => negotiation.settled(),
+            Ok(()) => negotiation.answer_accepted(),
             Err(_) => negotiation.answer_failed(),
         }
         accepted
@@ -362,6 +362,10 @@ impl PeerConnection for Peer {
             Some(candidate) => self.inner.add_candidate(candidate).await,
             None => Ok(()),
         }
+    }
+
+    fn fingerprints(&self) -> Result<Fingerprints> {
+        lock(&self.inner.negotiation).fingerprints()
     }
 
     fn state(&self) -> PeerState {

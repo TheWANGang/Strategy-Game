@@ -10,8 +10,8 @@ mod common;
 use bytes::Bytes;
 use common::{ChannelEvent, Log, PeerEvent, Side, until};
 use transport_rtc::{
-    ChannelConfig, DataChannel, IceCandidate, MAX_MESSAGE_BYTES, PeerConnection, PeerState,
-    Reliability, SessionDescription,
+    Channel, ChannelConfig, DataChannel, IceCandidate, MAX_MESSAGE_BYTES, PeerConnection,
+    PeerState, Reliability, SessionDescription,
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
@@ -24,6 +24,36 @@ wasm_bindgen_test_configure!(run_in_browser);
 const TURNS: ChannelConfig = ChannelConfig::reliable(1, "turns");
 const CURSORS: ChannelConfig =
     ChannelConfig::unordered(2, "cursors", Reliability::MaxRetransmits(3));
+
+/// Send on both channels, whose messages the native peer returns.
+async fn exchange_messages(
+    turns: &Channel,
+    turns_log: &Log<ChannelEvent>,
+    cursors: &Channel,
+    cursors_log: &Log<ChannelEvent>,
+) {
+    // Everything comes back, in order, up to the largest message.
+    let mut expected = vec![ChannelEvent::Open];
+    for n in 0..200_u32 {
+        let message = Bytes::copy_from_slice(&n.to_be_bytes());
+        turns.send(message.clone()).unwrap();
+        expected.push(ChannelEvent::Message(message));
+    }
+    for size in [0, 1200, MAX_MESSAGE_BYTES] {
+        let message = Bytes::from(vec![9; size]);
+        turns.send(message.clone()).unwrap();
+        expected.push(ChannelEvent::Message(message));
+    }
+    until("every echo", || turns_log.len() == expected.len()).await;
+    assert_eq!(turns_log.all(), expected);
+
+    let message = Bytes::from_static(b"here");
+    cursors.send(message.clone()).unwrap();
+    until("the other channel's echo", || {
+        cursors_log.has(&ChannelEvent::Message(message.clone()))
+    })
+    .await;
+}
 
 async fn meet(path: &str, browser_offers: bool) {
     let socket = WebSocket::new(&format!("ws://127.0.0.1:9177{path}")).unwrap();
@@ -50,6 +80,7 @@ async fn meet(path: &str, browser_offers: bool) {
             .unwrap();
     }
 
+    let mut compared = false;
     let (mut read, mut sent) = (0, 0);
     for _ in 0..1000 {
         for text in inbox.all().into_iter().skip(read) {
@@ -66,6 +97,12 @@ async fn meet(path: &str, browser_offers: bool) {
                 "answer" => {
                     let answer = SessionDescription::answer(rest);
                     side.peer.accept_answer(answer).await.unwrap();
+                }
+                "fingerprints" => {
+                    let own = side.peer.fingerprints().unwrap();
+                    // The native peer's local one comes first.
+                    assert_eq!(rest, format!("{:?}\n{:?}", own.remote, own.local));
+                    compared = true;
                 }
                 _ => {
                     let fields: Vec<_> = rest.splitn(3, '\n').collect();
@@ -91,7 +128,7 @@ async fn meet(path: &str, browser_offers: bool) {
                     .unwrap();
             }
         }
-        if turns.is_open() && cursors.is_open() {
+        if compared && turns.is_open() && cursors.is_open() {
             break;
         }
         common::sleep_ms(10).await;
@@ -103,27 +140,9 @@ async fn meet(path: &str, browser_offers: bool) {
         side.events.all()
     );
 
-    // Everything comes back, in order, up to the largest message.
-    let mut expected = vec![ChannelEvent::Open];
-    for n in 0..200_u32 {
-        let message = Bytes::copy_from_slice(&n.to_be_bytes());
-        turns.send(message.clone()).unwrap();
-        expected.push(ChannelEvent::Message(message));
-    }
-    for size in [0, 1200, MAX_MESSAGE_BYTES] {
-        let message = Bytes::from(vec![9; size]);
-        turns.send(message.clone()).unwrap();
-        expected.push(ChannelEvent::Message(message));
-    }
-    until("every echo", || turns_log.len() == expected.len()).await;
-    assert_eq!(turns_log.all(), expected);
+    assert!(compared, "the native peer reported no fingerprints");
 
-    let message = Bytes::from_static(b"here");
-    cursors.send(message.clone()).unwrap();
-    until("the other channel's echo", || {
-        cursors_log.has(&ChannelEvent::Message(message.clone()))
-    })
-    .await;
+    exchange_messages(&turns, &turns_log, &cursors, &cursors_log).await;
 
     // The native peer hangs up when the socket closes, and this side notices.
     socket.close().unwrap();

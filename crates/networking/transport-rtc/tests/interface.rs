@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use transport_rtc::{
-    ChannelConfig, ChannelHandler, DataChannel, Error, IceCandidate, PeerConfig, PeerConnection,
-    PeerHandler, PeerState, Result, SessionDescription,
+    ChannelConfig, ChannelHandler, DataChannel, Error, Fingerprints, IceCandidate, PeerConfig,
+    PeerConnection, PeerHandler, PeerState, Result, SessionDescription,
 };
 
 /// A peer whose channels return every message at once.
@@ -52,6 +52,13 @@ impl PeerConnection for FakePeer {
 
     async fn add_ice_candidate(&self, _: IceCandidate) -> Result<()> {
         Err(Error::Closed)
+    }
+
+    fn fingerprints(&self) -> Result<Fingerprints> {
+        Ok(Fingerprints {
+            local: [1; 32],
+            remote: [2; 32],
+        })
     }
 
     fn state(&self) -> PeerState {

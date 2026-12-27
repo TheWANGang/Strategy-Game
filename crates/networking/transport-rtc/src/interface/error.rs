@@ -11,6 +11,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Error {
     /// A configuration was refused.
     InvalidConfig(String),
+    /// An offer or answer does not say clearly which certificate its peer uses.
+    InvalidDescription(&'static str),
     /// The peer or channel is not in a state that allows this call.
     InvalidState(&'static str),
     /// The peer or channel is closed.
@@ -32,6 +34,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidConfig(reason) => write!(f, "invalid transport config: {reason}"),
+            Self::InvalidDescription(reason) => write!(f, "invalid offer or answer: {reason}"),
             Self::InvalidState(reason) => write!(f, "invalid transport state: {reason}"),
             Self::Closed => write!(f, "transport is closed"),
             Self::MessageTooLarge { size } => write!(

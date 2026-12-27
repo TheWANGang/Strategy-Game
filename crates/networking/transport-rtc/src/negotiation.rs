@@ -1,6 +1,9 @@
 //! Which calls are allowed when, kept apart from the backends so they agree.
 
-use crate::{ChannelConfig, Error, IceCandidate, MAX_CHANNEL_ID, Result};
+use crate::{
+    ChannelConfig, Error, FINGERPRINT_BYTES, Fingerprints, IceCandidate, MAX_CHANNEL_ID, Result,
+    fingerprint,
+};
 
 /// How far a connection has got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +28,10 @@ pub(crate) struct Negotiation {
     /// Whether candidates can be handed to the backend.
     remote_set: bool,
     early: Vec<IceCandidate>,
+    /// Fingerprint of our certificate, from our own offer or answer.
+    local: Option<[u8; FINGERPRINT_BYTES]>,
+    /// Fingerprint of the remote peer's certificate, from its offer or answer.
+    remote: Option<[u8; FINGERPRINT_BYTES]>,
 }
 
 impl Negotiation {
@@ -34,6 +41,8 @@ impl Negotiation {
             channels: Vec::new(),
             remote_set: false,
             early: Vec::new(),
+            local: None,
+            remote: None,
         }
     }
 
@@ -70,25 +79,37 @@ impl Negotiation {
         self.channels.retain(|open| *open != id);
     }
 
-    /// Start creating or accepting an offer.
-    pub(crate) fn begin(&mut self) -> Result<()> {
+    /// Start creating an offer.
+    pub(crate) fn begin_offer(&mut self) -> Result<()> {
+        self.check_new()?;
+        self.phase = Phase::Busy;
+        Ok(())
+    }
+
+    /// Start accepting this offer.
+    pub(crate) fn begin_accept(&mut self, offer: &str) -> Result<()> {
+        self.check_new()?;
+        self.remote = Some(fingerprint::read(offer)?);
+        self.phase = Phase::Busy;
+        Ok(())
+    }
+
+    fn check_new(&self) -> Result<()> {
         match self.phase {
             Phase::New if self.channels.is_empty() => {
                 Err(Error::InvalidState("open a channel first"))
             }
-            Phase::New => {
-                self.phase = Phase::Busy;
-                Ok(())
-            }
+            Phase::New => Ok(()),
             Phase::Closed => Err(Error::Closed),
             _ => Err(Error::InvalidState("an offer or answer already exists")),
         }
     }
 
-    /// Start accepting an answer.
-    pub(crate) fn begin_answer(&mut self) -> Result<()> {
+    /// Start accepting this answer.
+    pub(crate) fn begin_answer(&mut self, answer: &str) -> Result<()> {
         match self.phase {
             Phase::Offered => {
+                self.remote = Some(fingerprint::read(answer)?);
                 self.phase = Phase::Busy;
                 Ok(())
             }
@@ -108,7 +129,9 @@ impl Negotiation {
         self.end(Phase::New);
     }
 
-    pub(crate) fn offer_created(&mut self) {
+    /// This offer was created, and is in use.
+    pub(crate) fn offer_created(&mut self, offer: &str) {
+        self.local = fingerprint::read(offer).ok();
         self.end(Phase::Offered);
     }
 
@@ -117,8 +140,27 @@ impl Negotiation {
         self.end(Phase::Offered);
     }
 
-    pub(crate) fn settled(&mut self) {
+    /// This answer to the remote peer's offer was created, and is in use.
+    pub(crate) fn answer_created(&mut self, answer: &str) {
+        self.local = fingerprint::read(answer).ok();
         self.end(Phase::Settled);
+    }
+
+    /// The remote peer's answer is in use.
+    pub(crate) fn answer_accepted(&mut self) {
+        self.end(Phase::Settled);
+    }
+
+    /// The fingerprints in the two descriptions.
+    pub(crate) fn fingerprints(&self) -> Result<Fingerprints> {
+        match (self.phase, self.local, self.remote) {
+            (Phase::Settled, Some(local), Some(remote)) => Ok(Fingerprints { local, remote }),
+            (Phase::Settled, ..) => Err(Error::Backend(
+                "our own description has no usable fingerprint".into(),
+            )),
+            (Phase::Closed, ..) => Err(Error::Closed),
+            _ => Err(Error::InvalidState("the offer or answer is not set yet")),
+        }
     }
 
     /// The remote description is set. Returns the candidates that came before it.

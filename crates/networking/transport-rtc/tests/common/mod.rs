@@ -428,11 +428,14 @@ pub async fn calls_out_of_turn_are_refused() {
         .await;
     invalid_state(&channel.send(Bytes::from_static(b"early")));
 
+    invalid_state(&a.peer.fingerprints());
+
     // A bad offer leaves the peer able to take a good one.
     let bad = b.peer.accept_offer(SessionDescription::offer("nonsense"));
     assert!(bad.await.is_err());
 
     let offer = a.peer.create_offer().await.unwrap();
+    invalid_state(&a.peer.fingerprints());
     invalid_state(&a.peer.create_offer().await);
     invalid_state(&a.peer.accept_offer(offer.clone()).await);
     invalid_state(&a.peer.open_channel(&CHAT, log.clone()).await);
@@ -445,6 +448,7 @@ pub async fn calls_out_of_turn_are_refused() {
     invalid_state(&a.peer.accept_answer(answer).await);
 
     a.peer.close().await;
+    assert_eq!(a.peer.fingerprints(), Err(Error::Closed));
     assert_eq!(
         a.peer.open_channel(&CHAT, log.clone()).await.unwrap_err(),
         Error::Closed
@@ -457,6 +461,46 @@ pub async fn calls_out_of_turn_are_refused() {
         Err(Error::Closed)
     );
     assert_eq!(log.all(), []);
+}
+
+pub async fn both_peers_report_the_same_fingerprints() {
+    let pair = Pair::new().await;
+    let a = pair.a.peer.fingerprints().unwrap();
+    let b = pair.b.peer.fingerprints().unwrap();
+    assert_eq!((a.local, a.remote), (b.remote, b.local));
+    assert_ne!(a.local, a.remote);
+    // Another connection has certificates of its own.
+    let other = Pair::new().await.a.peer.fingerprints().unwrap();
+    assert_ne!(a.local, other.local);
+}
+
+/// A connection must not open with a certificate other than the one reported.
+pub async fn a_description_with_an_unclear_fingerprint_is_refused() {
+    let (mut a, mut b) = (Side::new().await, Side::new().await);
+    a.open(TURNS).await;
+    b.open(TURNS).await;
+    let extra = format!("a=fingerprint:sha-256 {}\r\n", ["00"; 32].join(":"));
+    let unclear = |sdp: &str| [format!("{sdp}{extra}"), sdp.replace("sha-256", "sha-1")];
+
+    let offer = a.peer.create_offer().await.unwrap();
+    for sdp in unclear(&offer.sdp) {
+        let refused = b.peer.accept_offer(SessionDescription::offer(sdp)).await;
+        assert!(
+            matches!(refused, Err(Error::InvalidDescription(_))),
+            "{refused:?}"
+        );
+    }
+    let answer = b.peer.accept_offer(offer).await.unwrap();
+    for sdp in unclear(&answer.sdp) {
+        let refused = a.peer.accept_answer(SessionDescription::answer(sdp)).await;
+        assert!(
+            matches!(refused, Err(Error::InvalidDescription(_))),
+            "{refused:?}"
+        );
+    }
+    // The right ones still work.
+    a.peer.accept_answer(answer).await.unwrap();
+    trickle(&mut a, &mut b).await;
 }
 
 /// The last two calls of a peer that was closed.
@@ -659,6 +703,8 @@ macro_rules! all_scenarios {
             a_full_buffer_drains
             candidates_can_come_first
             calls_out_of_turn_are_refused
+            both_peers_report_the_same_fingerprints
+            a_description_with_an_unclear_fingerprint_is_refused
             closing_a_peer_is_final
             dropping_a_peer_closes_it
             closing_ends_a_call_in_progress

@@ -8,6 +8,7 @@ Decision: [ADR 0047](../../../docs/adr/netv3/0047-transport-crate.md).
 
 - Create offers and answers, and exchange ICE candidates.
 - Open data channels, each with its own ordering and reliability.
+- Report the fingerprints of both certificates.
 - Report what happens to `PeerHandler` and `ChannelHandler`.
 
 ## Not responsible for
@@ -59,6 +60,9 @@ Both backends keep these, and the tests check them on both.
    dropping the peer does not. Either way the handler gets `on_close` once, then nothing.
    After its channels, the peer handler gets `PeerState::Closed`. All of that has happened
    when `close` returns.
+6. **A description names one certificate.** It has one SHA-256 fingerprint, which can be
+   repeated. Any other is refused, as DTLS would accept a certificate that matches any of
+   several. `fingerprints` returns the values that the connection is held to.
 
 ## Testing
 

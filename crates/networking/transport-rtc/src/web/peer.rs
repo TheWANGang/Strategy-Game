@@ -14,8 +14,8 @@ use super::channel::{Attached, Channel, listen};
 use super::convert::{self, js_error, wait};
 use crate::negotiation::Negotiation;
 use crate::{
-    ChannelConfig, ChannelHandler, Error, IceCandidate, PeerConfig, PeerConnection, PeerHandler,
-    PeerState, Result, SdpKind, SessionDescription,
+    ChannelConfig, ChannelHandler, Error, Fingerprints, IceCandidate, PeerConfig, PeerConnection,
+    PeerHandler, PeerState, Result, SdpKind, SessionDescription,
 };
 
 /// What the browser calls.
@@ -237,11 +237,11 @@ impl PeerConnection for Peer {
 
     async fn create_offer(&self) -> Result<SessionDescription> {
         let inner = &self.inner;
-        inner.negotiation.borrow_mut().begin()?;
+        inner.negotiation.borrow_mut().begin_offer()?;
         let sdp = inner.set_local(inner.rtc.create_offer()).await;
         let mut negotiation = inner.negotiation.borrow_mut();
-        match sdp {
-            Ok(_) => negotiation.offer_created(),
+        match &sdp {
+            Ok(sdp) => negotiation.offer_created(sdp),
             Err(_) => negotiation.offer_failed(),
         }
         sdp.map(SessionDescription::offer)
@@ -252,11 +252,11 @@ impl PeerConnection for Peer {
             return Err(Error::InvalidState("expected an offer, not an answer"));
         }
         let inner = &self.inner;
-        inner.negotiation.borrow_mut().begin()?;
+        inner.negotiation.borrow_mut().begin_accept(&offer.sdp)?;
         let answer = inner.answer(&offer).await;
         let mut negotiation = inner.negotiation.borrow_mut();
-        match answer {
-            Ok(_) => negotiation.settled(),
+        match &answer {
+            Ok(answer) => negotiation.answer_created(&answer.sdp),
             Err(_) => negotiation.offer_failed(),
         }
         answer
@@ -267,11 +267,11 @@ impl PeerConnection for Peer {
             return Err(Error::InvalidState("expected an answer, not an offer"));
         }
         let inner = &self.inner;
-        inner.negotiation.borrow_mut().begin_answer()?;
+        inner.negotiation.borrow_mut().begin_answer(&answer.sdp)?;
         let accepted = inner.set_remote(&answer).await;
         let mut negotiation = inner.negotiation.borrow_mut();
         match accepted {
-            Ok(()) => negotiation.settled(),
+            Ok(()) => negotiation.answer_accepted(),
             Err(_) => negotiation.answer_failed(),
         }
         accepted
@@ -283,6 +283,10 @@ impl PeerConnection for Peer {
             Some(candidate) => self.inner.add_candidate(&candidate).await,
             None => Ok(()),
         }
+    }
+
+    fn fingerprints(&self) -> Result<Fingerprints> {
+        self.inner.negotiation.borrow().fingerprints()
     }
 
     fn state(&self) -> PeerState {
