@@ -15,6 +15,7 @@ stand until a record here replaces them.
 - [0050: Signaling: adverts, and short links between peers](0050-signaling.md)
 - [0051: Signaling server: connections share a directory and mailboxes](0051-signaling-server.md)
 - [0052: Identity exchange: a channel of its own, and one call](0052-identity-exchange.md)
+- [0053: Mesh: settings for a topology, and signed lists of connections](0053-mesh-topology.md)
 
 ## Data channels
 
@@ -25,12 +26,13 @@ too.
 | Id | Label | Crate |
 |----|-------|-------|
 | 0 | `identity/v1` | [`identity`](../../../crates/networking/identity/README.md) |
+| 1 | `mesh/v1` | [`mesh`](../../../crates/networking/mesh/README.md) |
 
 ## Open questions
 
 - Which store do several instances of the signaling server share?
-- What do peers send over a signaling link, and how is it encrypted?
-- How are messages signed that other peers pass on, such as votes?
-- Who offers when two peers want to connect at the same time?
-- What happens when a connection fails: restart ICE, or connect anew?
+- How are the messages over a signaling link encrypted?
+- How do peers introduce others to each other, when the signaling server is away?
+- How do messages reach a peer that is not directly connected: in which order, with what
+  limits, and encrypted between the ends?
 - Do we run a TURN server, or relay through other players?

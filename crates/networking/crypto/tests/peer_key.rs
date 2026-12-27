@@ -1,6 +1,8 @@
 //! The peer key and its challenge. The same tests run natively and on `wasm32`.
 
-use crypto::peer_key::{Audience, Challenge, Error, Nonce, PeerId, PeerKey, Proof};
+use crypto::peer_key::{
+    Audience, Challenge, Error, Nonce, PeerId, PeerKey, Proof, StatementSignature,
+};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test as test;
 
@@ -165,4 +167,42 @@ fn bytes_that_identify_nobody_are_refused() {
 fn debug_output_does_not_show_the_secret() {
     let key = PeerKey::from_bytes(&from_hex(SECRET));
     assert_eq!(format!("{key:?}"), "PeerKey { id: PeerId(d75a9801…), .. }");
+}
+
+#[test]
+fn a_statement_belongs_to_its_author_context_and_text() {
+    let author = key(1);
+    let signature = author.sign_statement("votes", b"yes");
+    let check = |id: PeerId, context: &str, statement: &[u8]| {
+        id.verify_statement(context, statement, &signature)
+    };
+    assert_eq!(check(author.id(), "votes", b"yes"), Ok(()));
+    for result in [
+        check(key(2).id(), "votes", b"yes"),
+        check(author.id(), "vote", b"syes"),
+        check(author.id(), "votes", b"no"),
+    ] {
+        assert_eq!(result, Err(Error::InvalidSignature));
+    }
+    let read = StatementSignature::from_bytes(signature.to_bytes());
+    assert_eq!(read, signature);
+}
+
+/// Otherwise a peer could be made to answer a challenge by signing a statement.
+#[test]
+fn a_statement_is_not_a_proof() {
+    let prover = key(1);
+    let audience = server("a");
+    let challenge = Challenge::new(audience.clone()).expect("random bytes");
+    // The bytes of the challenge, as the README describes them.
+    let mut message = b"strategy-game/peer-key/v1\0\0".to_vec();
+    message.extend(challenge.nonce().to_bytes());
+    message.extend(prover.id().to_bytes());
+    message.extend(b"a");
+    let signature = prover.sign_statement("", &message);
+    let proof = Proof::from_bytes(signature.to_bytes());
+    assert_eq!(
+        challenge.verify(&prover.id(), &proof),
+        Err(Error::InvalidProof)
+    );
 }

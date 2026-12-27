@@ -1379,6 +1379,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "mesh"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "crypto",
+ "gloo-timers",
+ "identity",
+ "prost",
+ "prost-build",
+ "protox",
+ "signaling",
+ "signaling-server",
+ "tokio",
+ "transport-rtc",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "web-time",
+]
+
+[[package]]
 name = "metrics"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

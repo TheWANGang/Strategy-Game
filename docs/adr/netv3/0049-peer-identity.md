@@ -39,7 +39,8 @@ The exact bytes and rules are in the [crate's README](../../../crates/networking
 - Peers without a connection of their own, which reach each other through a third, cannot
   use this challenge.
 - Messages that others pass on, such as votes, are not covered. Signing them needs a
-  decision of its own, with labels that keep them apart from challenges.
+  decision of its own, with labels that keep them apart from challenges
+  ([ADR 0053](0053-mesh-topology.md)).
 - A lost key means a new identity, and a stolen one cannot be revoked.
 
 ## Alternatives considered

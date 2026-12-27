@@ -24,7 +24,7 @@ jobs:
       - run: cargo clippy -p crypto --no-default-features
       - run: cargo test --workspace
 
-  # The transport crates in Firefox. Also crypto, identity and signaling as wasm, in Node.js.
+  # The transport crates in Firefox. Also crypto, identity, mesh and signaling as wasm, in Node.js.
   transport-web:
     runs-on: ubuntu-latest
     steps:
@@ -41,6 +41,9 @@ jobs:
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
       - run: cargo test -p identity --target wasm32-unknown-unknown --test exchange
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+      - run: cargo test -p mesh --target wasm32-unknown-unknown --lib
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
       - run: cargo test -p signaling --target wasm32-unknown-unknown --test client
