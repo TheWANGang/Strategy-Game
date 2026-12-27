@@ -538,8 +538,9 @@ impl Behind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParcelState {
     pub purpose: Purpose,
-    /// How far it is built up, in percent: 0 is unused ground. Only halls are more than finished
-    /// ([`GOVERNORS_LEVEL`], [`PALACE_LEVEL`]).
+    /// How far it is built up, in percent: 0 is unused ground. Only halls and churches are more than
+    /// finished ([`GOVERNORS_LEVEL`], [`PALACE_LEVEL`], [`CATHEDRAL_LEVEL`]). The green of a village
+    /// in the game is at [`GREEN_LEVEL`], and at [`GRANARY_LEVEL`] with a royal granary.
     pub level: u8,
     /// How well it is kept, in percent: 100 is sound, 0 has gone to ruin.
     pub condition: u8,
@@ -898,7 +899,7 @@ impl Parcel {
                 let land = self.land.iter().map(|(at, ours)| (*at, *ours && !self.is_yard)).collect();
                 build_farmland(&mut out, &Self { grass: None, farm: Farm::Orchard, land, ..self.clone() });
             }
-            Purpose::Church => build_nave(&mut out, &self.rect, self.seed, 0.05),
+            Purpose::Church => build_church(&mut out, &self.rect, self.seed),
             Purpose::Woodcutter => build_woodcutter(&mut out, self),
             Purpose::Huntsman => build_huntsman(&mut out, self),
             Purpose::Fishery => {
@@ -1029,7 +1030,7 @@ impl Settlement {
         self.played = true;
         for (i, p) in self.parcels.iter_mut().enumerate() {
             p.state = match i {
-                0 => ParcelState::sound(Purpose::Square, 14),
+                0 => ParcelState::sound(Purpose::Square, GREEN_LEVEL),
                 i if i <= rows => ParcelState::sound(Purpose::Residential, 0),
                 _ => ParcelState::sound(Purpose::Farmland, 0),
             };
@@ -1061,7 +1062,8 @@ impl Settlement {
     }
 
     /// Paves the green and sets up stalls along its sides, that sell towards the middle. They keep
-    /// clear of every street, drawn or not, since the roads to other villages come in by those.
+    /// clear of every street, drawn or not, since the roads to other villages come in by those. Some
+    /// make way for a royal granary, if there is one.
     fn hold_market(&mut self) {
         let s = HOUSE_SCALE;
         let (length, width) = (3.3 * s, 2.5 * s);
@@ -1086,6 +1088,7 @@ impl Settlement {
                 && well.iter().chain(&self.landmark_tree).all(|p| far(p, 4.2 * s))
                 && far(&self.hearth, 5.5 * s)
         };
+        let granary = self.granary_site();
         let mut stalls = Pieces::default();
         for (k, (at, turn, door_side)) in (0u32..).zip(places) {
             let r = |salt: u32| hash01(seed, k, 110 + salt) - 0.5;
@@ -1094,7 +1097,12 @@ impl Settlement {
                 continue;
             }
             let v = Volume { x: at.x, y: at.y, turn: turn + r(2) * 0.16, length, width, wall: (2.05 + 0.3 * r(3)) * s, pitch: 0.3 };
-            push_volume(&mut stalls, &on, &v, House { kind: Kind::Stall, door_side, seed: seed ^ (k + 1).wrapping_mul(0x85EB_CA77), ..PLAIN });
+            let in_its_way = granary.is_some_and(|g| g.overlaps(&Rect { c: on.at(v.x, v.y), yaw: on.yaw + v.turn, half: DVec2::new(length, width) * 0.5 }, 1.0 * s));
+            let span = if in_its_way { Span { from: 0.0, until: GRANARY_FROM } } else { PLAIN.span };
+            push_volume(&mut stalls, &on, &v, House { kind: Kind::Stall, door_side, span, seed: seed ^ (k + 1).wrapping_mul(0x85EB_CA77), ..PLAIN });
+        }
+        if let Some(at) = granary {
+            push_granary(&mut stalls, &at, self.hearth, seed);
         }
         let green = &mut self.parcels[0].pieces;
         for p in green.plots.iter_mut().filter(|p| p.kind == PlotKind::Paved) {
@@ -1102,6 +1110,43 @@ impl Settlement {
         }
         green.plots.extend(stalls.plots);
         green.houses.extend(stalls.houses);
+    }
+
+    /// Where on the green the royal granary has room, and how it is turned: clear of every street,
+    /// of the well and the fire, and of what is played beside them.
+    fn granary_site(&self) -> Option<Rect> {
+        let s = HOUSE_SCALE;
+        let green = &self.parcels[0];
+        let on = green.rect;
+        let well = green.pieces.houses.iter().find(|h| h.kind == Kind::Well).map(|h| h.pos);
+        let game = well.map(|w| self.hearth - (w - self.hearth).normalize_or(DVec2::X) * 20.0);
+        let steps: Vec<DVec2> = self.streets.iter().flat_map(|t| t.points.windows(2)).flat_map(|w| [w[0], w[0].lerp(w[1], 0.5), w[1]]).collect();
+        let fits = |r: &Rect| {
+            let far = |p: DVec2, m: f64| r.distance(p) > m;
+            steps.iter().all(|p| far(*p, 2.4 * s))
+                && self.streams.iter().all(|(p, hw)| far(*p, hw + 3.0 * s))
+                && self.parcels[1..=self.rows].iter().all(|p| !p.rect.overlaps(r, 0.8 * s))
+                && self.parcels[self.rows + 1..].iter().all(|p| r.corners().into_iter().all(|c| p.distance(c) > 0.8 * s))
+                && well.into_iter().chain(self.landmark_tree).all(|p| far(p, 3.4 * s))
+                && far(self.hearth, 4.0 * s)
+                && game.is_none_or(|p| far(p, 2.6 * s))
+        };
+        let quarter = std::f64::consts::FRAC_PI_2;
+        for size in GRANARY_SIZES {
+            for turn in [0.0, quarter] {
+                let half = size * 0.5 * s;
+                let reach = on.half - if turn > 0.0 { DVec2::new(half.y, half.x) } else { half };
+                let line = |most: f64| (0..=20).map(move |k| most * (1.0 - f64::from(k) * 0.1));
+                let all = line(reach.y).flat_map(|y| line(reach.x).map(move |x| DVec2::new(x, y)));
+                let all = all.map(|q| Rect { c: on.at(q.x, q.y), yaw: on.yaw + turn, half });
+                // As near the fire as may be, so that it stands on the market and not behind it.
+                let near = |a: &Rect, b: &Rect| a.c.distance(self.hearth).total_cmp(&b.c.distance(self.hearth));
+                if let Some(r) = all.filter(|r| fits(r)).min_by(near) {
+                    return Some(r);
+                }
+            }
+        }
+        None
     }
 
     /// Moves what is drawn on towards the state of the parcels, `dt` seconds' worth, so that a
@@ -2189,6 +2234,8 @@ struct Frontage {
     street: Option<usize>,
 }
 
+/// Length and width of the royal granary (m, before `HOUSE_SCALE`), the best first.
+const GRANARY_SIZES: [DVec2; 2] = [DVec2::new(11.0, 6.0), DVec2::new(9.0, 5.4)];
 /// Half the size of a square with room for it (m): long side across the way to water.
 const SQUARE_HALF_M: DVec2 = DVec2::new(17.0 * HOUSE_SCALE, 10.0 * HOUSE_SCALE);
 
@@ -3075,6 +3122,68 @@ fn build_nave(out: &mut Pieces, on: &Rect, seed: u32, at: f32) {
     let s = HOUSE_SCALE;
     push_ground(out, on, PlotKind::Yard, DVec2::new(0.0, -on.half.y + 3.0 * s), DVec2::new(2.5 * s, 3.0 * s), 0.0);
     push_nave(out, on, seed, at);
+}
+
+/// The level at which a church has been made into a cathedral.
+pub const CATHEDRAL_LEVEL: u8 = 180;
+
+/// A church, and the cathedral that is made out of it where it stands. A transept and a choir are built
+/// on to it first, then a tower on either side of its door. A higher nave takes the place of the old one
+/// between them, and last comes a spire over the crossing.
+fn build_church(out: &mut Pieces, on: &Rect, seed: u32) {
+    build_nave(out, on, seed, 0.05);
+    for h in out.houses.iter_mut().filter(|h| h.kind == Kind::Building) {
+        h.span.until = 1.5;
+    }
+    let s = HOUSE_SCALE;
+    let h = on.half;
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let look = House { roof: Roof::Slate, wall: Wall::Stone, age: 0.15, seed, ..PLAIN };
+    let front = -h.y + 3.4 * s;
+    let (wide, tower) = (7.0 * s, 3.5 * s);
+    let choir = 3.2 * s;
+    let long = (h.y * 2.0 - 4.6 * s - choir).min(19.0 * s);
+    push_ground(out, on, PlotKind::Paved, DVec2::new(0.0, (front - h.y) * 0.5), DVec2::new(wide * 0.5 + tower, (front + h.y) * 0.5), 1.15);
+
+    let cross = front + long * 0.66;
+    let arm = (h.x - 0.6 * s).min(7.0 * s) - wide * 0.5;
+    for (k, side) in [(0u32, -1.0), (1, 1.0)] {
+        let transept = Volume { x: side * (wide + arm) * 0.5, y: cross, turn: 0.0, length: arm, width: 5.2 * s, wall: 6.2 * s, pitch: 0.95 };
+        push_volume(out, on, &transept, House { seed: seed ^ (0x81 + k), span: Span::from(1.02 + 0.06 * k as f32), ..look });
+        let west = Volume { x: side * (wide + tower) * 0.5, y: front + tower * 0.5, turn: 0.0, length: tower, width: tower, wall: 14.6 * s, pitch: 2.0 };
+        push_volume(out, on, &west, House { hip: 1.0, seed: seed ^ (0x83 + k), span: Span::from(1.2 + 0.06 * k as f32), ..look });
+    }
+    let end = Volume { x: 0.0, y: front + long + choir * 0.5, turn: quarter, length: choir, width: 5.0 * s, wall: 5.6 * s, pitch: 0.8 };
+    push_volume(out, on, &end, House { hip: 0.8, seed: seed ^ 0x85, span: Span::from(1.1), ..look });
+    let nave = Volume { x: 0.0, y: front + long * 0.5, turn: quarter, length: long, width: wide, wall: 7.6 * s, pitch: 0.95 };
+    push_volume(out, on, &nave, House { door: true, span: Span::from(1.42), ..look });
+    let spire = Volume { x: 0.0, y: cross, turn: 0.0, length: 2.2 * s, width: 2.2 * s, wall: 15.0 * s, pitch: 3.0 };
+    push_volume(out, on, &spire, House { hip: 1.0, seed: seed ^ 0x86, span: Span::from(1.58), ..look });
+}
+
+/// The level of the green of a village in the game, and that at which a royal granary stands on it.
+pub const GREEN_LEVEL: u8 = 14;
+pub const GRANARY_LEVEL: u8 = 70;
+/// The level at which the first of it is built.
+const GRANARY_FROM: f32 = 0.2;
+
+/// The royal granary, on `at`: high blind walls of stone under tiles, a hoist under a gable of its own
+/// on the side of the fire at `hearth`, and a smaller store against either end.
+fn push_granary(out: &mut Pieces, at: &Rect, hearth: DVec2, seed: u32) {
+    let s = HOUSE_SCALE;
+    let front = if (hearth - at.c).dot(unit(at.yaw).perp()) < 0.0 { -1.0 } else { 1.0 };
+    let h = at.half;
+    let look = House { roof: Roof::Tile, wall: Wall::Stone, door_side: front as f32, age: 0.15, seed: blind(seed), ..PLAIN };
+    let store = 1.9 * s;
+    let hoist = 1.3 * s;
+    let main = Volume { x: 0.0, y: -front * hoist * 0.5, turn: 0.0, length: (h.x - store) * 2.0, width: h.y * 2.0 - hoist, wall: 6.4 * s, pitch: 0.95 };
+    push_volume(out, at, &main, House { hip: 0.35, trim: Trim { dormers: 2, ..Trim::NONE }, span: Span::from(GRANARY_FROM), ..look });
+    let gable = Volume { x: 0.0, y: front * (h.y - hoist * 0.5), turn: std::f64::consts::FRAC_PI_2, length: hoist, width: 2.6 * s, wall: 6.8 * s, pitch: 0.9 };
+    push_volume(out, at, &gable, House { wall: Wall::Boards, seed: seed ^ 0x91, span: Span::from(0.5), ..look });
+    for (k, side) in [(0u32, -1.0), (1, 1.0)] {
+        let end = Volume { x: side * (h.x - store * 0.5), y: main.y, turn: 0.0, length: store, width: main.width * 0.8, wall: 3.0 * s, pitch: 0.8 };
+        push_volume(out, at, &end, House { door: false, seed: blind(seed ^ (0x92 + k)), span: Span::from(0.36 + 0.06 * k as f32), ..look });
+    }
 }
 
 /// A long stone building with a tower at the end by the street, begun at level `at`.
@@ -4694,6 +4803,54 @@ pub(super) mod tests {
             }
         }
         assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_church_becomes_a_cathedral_on_its_own_plot() {
+        let mut a = sample();
+        let sites = a.clear_for_game();
+        let ground = |h: &House| Rect { c: h.pos, yaw: f64::from(h.yaw), half: DVec2::new(f64::from(h.length), f64::from(h.width)) * 0.5 };
+        for s in sites.iter().filter(|s| !s.is_field()) {
+            let church = stands(&mut a, s.parcel, ParcelState::sound(Purpose::Church, 100));
+            assert_eq!(church.len(), 2);
+            assert!(church.iter().all(House::is_up));
+            let under_way = stands(&mut a, s.parcel, ParcelState::sound(Purpose::Church, 125));
+            assert!(under_way.len() > 2 && church.iter().all(|h| under_way.contains(h)), "it is used while it is built on to");
+            let done = stands(&mut a, s.parcel, ParcelState::sound(Purpose::Church, CATHEDRAL_LEVEL));
+            assert_eq!(done.len(), 7);
+            assert!(done.iter().all(House::is_up) && !church.iter().any(|h| done.contains(h)));
+            let p = &a.parcels[s.parcel];
+            for h in &done {
+                assert!(h.length > 1.0 && h.width > 1.0, "{} by {}", h.length, h.width);
+                let off = ground(h).corners().into_iter().map(|c| p.distance(c)).fold(0.0, f64::max);
+                assert!(off < 1.0, "{off:.1} m off plot {}", s.parcel);
+            }
+        }
+    }
+
+    #[test]
+    fn a_royal_granary_has_room_on_every_green() {
+        let w = crate::world::generate("continents", 42, 6, 1, &crate::world::Shape::default()).unwrap();
+        let scale = super::super::ScaleConfig::default();
+        let rivers = super::super::extract_river_network(&w, &scale, super::super::MAX_RIVER_SEGMENTS).0;
+        let mut seen = 0;
+        for mut a in towns_of(&w, &scale, &rivers).into_iter().filter(|t| t.parcels[0].rect.half == SQUARE_HALF_M) {
+            a.clear_for_game();
+            let before = stands(&mut a, 0, ParcelState::sound(Purpose::Square, GREEN_LEVEL));
+            let done = stands(&mut a, 0, ParcelState::sound(Purpose::Square, GRANARY_LEVEL));
+            let new: Vec<&House> = done.iter().filter(|h| h.kind == Kind::Building).collect();
+            assert!(new.len() == 4 && done.iter().all(House::is_up), "{} of it", new.len());
+            let stalls = |all: &[House]| all.iter().filter(|h| h.kind == Kind::Stall).count();
+            assert!(stalls(&done) >= 3 && stalls(&done) <= stalls(&before), "{} of {} stalls", stalls(&done), stalls(&before));
+            for h in new {
+                let r = Rect { c: h.pos, yaw: f64::from(h.yaw), half: DVec2::new(f64::from(h.length), f64::from(h.width)) * 0.5 };
+                assert!(r.distance(a.hearth) > 7.0, "on the fire");
+                assert!(a.streets.iter().flat_map(|t| &t.points).all(|p| r.distance(*p) > STREET_HALF_M), "in a street");
+            }
+            assert_eq!(stands(&mut a, 0, ParcelState::sound(Purpose::Square, GREEN_LEVEL)), before);
+            seen += 1;
+        }
+        assert!(seen >= 4, "only {seen} greens");
     }
 
     /// The seeds that light a hearth or leave out windows go by the shader's own numbers.

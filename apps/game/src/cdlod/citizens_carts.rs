@@ -165,7 +165,7 @@ pub fn site(roads: &[Road], n: usize, time_s: f64) -> Option<DVec2> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::roads::CART_ROAD_HALF_M;
+    use super::super::roads::{CART_ROAD_HALF_M, GREAT_ROAD_HALF_M};
     use super::*;
 
     fn some() -> Vec<Line> {
@@ -282,6 +282,7 @@ mod tests {
             (wagons, "POLE", (YOKE_M - AXLE_M) / WAGON_M),
             (wagons, "WHEEL_BACK", Dress::Wagon.size().1 / std::f64::consts::TAU),
             (deco, "CART_ROAD_HALF_M", CART_ROAD_HALF_M),
+            (deco, "GREAT_ROAD_HALF_M", GREAT_ROAD_HALF_M),
         ] {
             let line = text.lines().find_map(|l| l.strip_prefix(&format!("const {name}: f32 = "))).unwrap_or_else(|| panic!("no {name}"));
             let there: f64 = line.split(';').next().and_then(|n| n.parse().ok()).expect("a number");

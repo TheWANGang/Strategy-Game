@@ -1888,6 +1888,7 @@ impl ViewerApp {
         }
         if let Some(town) = &self.town {
             self.cdlod.set_cart_roads(&town.cart_roads());
+            self.cdlod.set_great_roads(&town.great_roads());
         }
         // Before that it is as for the others who have settled.
         self.cdlod.season = match self.town.as_ref().or(self.far.as_ref()) {
