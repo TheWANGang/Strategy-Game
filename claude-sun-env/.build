@@ -1,0 +1,3 @@
+claude/sun-env
+6a16123 CDLOD_SUN="bearing,elevation" (degrees) overrides the fixed sun, for lighting checks at other times of day
+2026-12-21T21:44Z

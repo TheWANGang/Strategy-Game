@@ -1,0 +1,16 @@
+{
+  "name": "networking-demo",
+  "type": "module",
+  "description": "Browser demo of the WebRTC peer mesh and client networking facade.",
+  "version": "0.1.0",
+  "files": [
+    "networking_demo_bg.wasm",
+    "networking_demo.js",
+    "networking_demo.d.ts"
+  ],
+  "main": "networking_demo.js",
+  "types": "networking_demo.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}
