@@ -1,0 +1,87 @@
+syntax = "proto3";
+
+// What the peers of a mesh send each other. The rules are in the crate's README.md.
+package mesh.v1;
+
+// One run of a peer's program.
+message Address {
+  // Ed25519 public key, 32 bytes.
+  bytes peer_id = 1;
+  // When the program started, in milliseconds since 1970.
+  uint64 session_id = 2;
+}
+
+// A message on the data channel `mesh/v1`, between two peers that are connected and have
+// proven who they are. One without a body is of a kind the receiver does not know yet, and
+// is ignored.
+message Message {
+  oneof body {
+    Record record = 1;
+    TableRequest table_request = 2;
+  }
+}
+
+// Which peers one peer is directly connected to. Passed on unchanged.
+message Record {
+  Address author = 1;
+  // Goes up with each record of this author. The highest counts.
+  uint64 version = 2;
+  // In ascending order, without repetition.
+  repeated Address peers = 3;
+  // Of the author, 64 bytes. The README says what it covers.
+  bytes signature = 4;
+}
+
+// Asks for the records the receiver has and the sender does not. Answered by a Record for
+// each.
+message TableRequest {
+  // What the sender has.
+  repeated KnownRecord known = 1;
+}
+
+message KnownRecord {
+  Address author = 1;
+  uint64 version = 2;
+}
+
+// A message between two peers that are not connected yet, over whatever introduces them:
+// today a link of the signaling server.
+message Setup {
+  oneof body {
+    Offer offer = 1;
+    Answer answer = 2;
+    Candidate candidate = 3;
+    Refuse refuse = 4;
+  }
+}
+
+// The first message, from the peer that calls.
+message Offer {
+  // Who calls. Not to be believed until it is proven on the connection.
+  Address from = 1;
+  string sdp = 2;
+}
+
+message Answer {
+  string sdp = 1;
+}
+
+message Candidate {
+  // Empty means that no more follow.
+  string candidate = 1;
+  optional string sdp_mid = 2;
+  optional uint32 sdp_mline_index = 3;
+}
+
+enum RefuseReason {
+  REFUSE_REASON_UNSPECIFIED = 0;
+  // The peer has as many connections as it wants.
+  REFUSE_REASON_FULL = 1;
+  // The peer does not want to be connected to this one.
+  REFUSE_REASON_NOT_WELCOME = 2;
+}
+
+// Answers an Offer instead of an Answer.
+message Refuse {
+  RefuseReason reason = 1;
+}

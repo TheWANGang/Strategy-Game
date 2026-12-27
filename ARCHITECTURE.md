@@ -8,7 +8,8 @@ Networking is being rebuilt as version 3 ([ADR 0047](docs/adr/netv3/0047-transpo
 So far it has `transport-rtc`, `transport-ws`
 ([ADR 0048](docs/adr/netv3/0048-websocket-transport-crate.md)), `crypto`
 ([ADR 0049](docs/adr/netv3/0049-peer-identity.md)), `identity`
-([ADR 0052](docs/adr/netv3/0052-identity-exchange.md)), and the messages, client
+([ADR 0052](docs/adr/netv3/0052-identity-exchange.md)), `mesh`
+([ADR 0053](docs/adr/netv3/0053-mesh-topology.md)), and the messages, client
 and server of signaling ([ADR 0050](docs/adr/netv3/0050-signaling.md),
 [ADR 0051](docs/adr/netv3/0051-signaling-server.md)). The version 2 crates are deleted.
 `client` and `networking-demo` were built on them: their source is still
@@ -20,7 +21,8 @@ Most of what crosses those boundaries is not decided yet; see the
 ## Crates and dependency direction
 
 ```
-layer 2   apps         web    native    signaling-server
+layer 3   apps         web    native    signaling-server
+layer 2   mesh         mesh
 layer 1   roles        lobby  host    signaling    identity
 layer 0   foundation   sim    transport-rtc    transport-ws    crypto    signaling-protocol
 ```
@@ -37,10 +39,11 @@ The allowed edges are listed in `[workspace.metadata.architecture]` in the root
 | `sim` | nothing (no external crates without an allowlist entry) | Game rules, full game state, each player's view of it, deterministic randomness. |
 | `transport-rtc` | nothing in the workspace | WebRTC peer connections and data channels, with one interface for native and web. Knows nothing about signaling or the game. |
 | `transport-ws` | nothing in the workspace | A WebSocket connection to a server, with one interface for native and web. A client only. |
-| `crypto` | nothing in the workspace | The networking stack's cryptography: each peer's signing key, and the challenge that proves who holds it. |
+| `crypto` | nothing in the workspace | The networking stack's cryptography: each peer's signing key, the challenge that proves who holds it, and signed statements. |
 | `signaling-protocol` | nothing in the workspace | The messages between a peer and the signaling server, and the rules for both. |
 | `signaling` | `signaling-protocol`, `transport-ws`, `crypto` | The client of the signaling server: advertise, list peers, and dial them. |
 | `identity` | `crypto`, `transport-rtc` | Two connected peers prove to each other who they are, on a data channel of their own. |
+| `mesh` | `crypto`, `identity`, `signaling`, `transport-rtc` | The connections between the peers of a room: whom to connect to, who is connected to whom, and which paths there are. |
 | `lobby` | nothing yet | Finding peers and handing out the resulting connections. Empty until networking v3 reaches it. |
 | `host` | `sim` | Retired as a separate role. Empty. |
 | `signaling-server` | `signaling-protocol`, `crypto` | The signaling server, in `apps/signaling`: lists peers in rooms, and passes messages between them. |
@@ -66,7 +69,7 @@ the code, plus a few that sit outside it:
 | protocol | `protocol` |
 | net | superseded by netv2 |
 | netv2 | being replaced by netv3; its decisions above the transport still stand |
-| netv3 | `transport-rtc`, `transport-ws`, `crypto`, `identity`, `signaling`, `signaling-protocol`, `signaling-server` |
+| netv3 | `transport-rtc`, `transport-ws`, `crypto`, `identity`, `mesh`, `signaling`, `signaling-protocol`, `signaling-server` |
 | multiplayer | superseded by netv2 |
 | presentation | `native` |
 | architecture, process | everything |

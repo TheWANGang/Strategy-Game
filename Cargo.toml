@@ -9,6 +9,7 @@ members = [
     "crates/sim",
     "crates/networking/crypto",
     "crates/networking/identity",
+    "crates/networking/mesh",
     "crates/networking/signaling",
     "crates/networking/signaling/protocol",
     "crates/networking/transport-rtc",
@@ -33,6 +34,7 @@ publish = false
 sim = { path = "crates/sim" }
 crypto = { path = "crates/networking/crypto" }
 identity = { path = "crates/networking/identity" }
+mesh = { path = "crates/networking/mesh" }
 signaling = { path = "crates/networking/signaling" }
 signaling-protocol = { path = "crates/networking/signaling/protocol" }
 transport-rtc = { path = "crates/networking/transport-rtc" }
@@ -59,6 +61,7 @@ signaling = { deps = ["signaling-protocol", "transport-ws", "crypto"] }
 transport-rtc = { deps = [] }
 identity = { deps = ["crypto", "transport-rtc"] }
 transport-ws = { deps = [] }
+mesh = { deps = ["crypto", "identity", "signaling", "transport-rtc"] }
 signaling-server = { deps = ["signaling-protocol", "crypto"] }
 lobby = { deps = [] }
 host = { deps = ["sim"] }
