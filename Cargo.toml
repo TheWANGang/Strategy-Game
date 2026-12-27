@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "apps/native",
+    "apps/signaling",
     "apps/web",
     "crates/host",
     "crates/lobby",
@@ -17,7 +18,6 @@ members = [
 # they used (docs/adr/netv3).
 exclude = [
     "apps/game",
-    "apps/signaling",
     "crates/client",
     "examples/networking",
 ]
@@ -56,6 +56,7 @@ signaling-protocol = { deps = [] }
 signaling = { deps = ["signaling-protocol", "transport-ws", "crypto"] }
 transport-rtc = { deps = [] }
 transport-ws = { deps = [] }
+signaling-server = { deps = ["signaling-protocol", "crypto"] }
 lobby = { deps = [] }
 host = { deps = ["sim"] }
 web = { deps = ["sim", "transport-rtc"] }

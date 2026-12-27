@@ -68,8 +68,8 @@ A handler that wants to reply on its own link is given it afterwards, for exampl
 ## Testing
 
 `tests/client.rs` plays the server, over a fake socket. It runs natively and on `wasm32`,
-there in Node.js. `tests/websocket.rs` uses a real WebSocket, natively. There is no real
-server to test against yet.
+there in Node.js. `tests/websocket.rs` uses a real WebSocket, natively. The tests of
+[`apps/signaling`](../../../apps/signaling/README.md) use this client with the real server.
 
 ```bash
 cargo test -p signaling

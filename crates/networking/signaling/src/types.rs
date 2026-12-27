@@ -182,7 +182,7 @@ pub enum CloseCause {
     Peer,
     /// Its time is up.
     Expired,
-    /// It carried too much.
+    /// It carried too much, or the dialed peer has too many links.
     Limit,
     /// The other peer lost its connection to the server.
     PeerGone,

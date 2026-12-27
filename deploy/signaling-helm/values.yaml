@@ -14,6 +14,10 @@ imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
 
+# The host name that clients connect to, with the port if that is not the default. If it
+# is empty, the first host of the ingress is used.
+publicHost: ""
+
 containerPort: 9000
 logFormat: text
 logLevel: info

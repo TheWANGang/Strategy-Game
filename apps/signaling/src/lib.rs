@@ -1,76 +1,45 @@
-//! In-memory signaling server.
+//! The signaling server: lists peers in rooms, and passes messages between them.
 //!
-//! Spec: [docs/net/connect.md](../../../docs/net/connect.md).
+//! [`router`] serves clients that speak [`signaling_protocol`]. Each connection is a
+//! task that has its own links and limits. What connections need to know of each other
+//! goes through a [`Backend`], so that they can be on different instances of the server.
+//!
+//! The rules are in this crate's `README.md` and in that of `signaling-protocol`.
 
 #![warn(missing_docs)]
 
-/// One signaling WebSocket.
-mod conn;
-/// Live room membership.
-mod room;
+pub mod backend;
+mod config;
+mod connection;
+mod types;
 
 use std::sync::Arc;
-use std::time::Duration;
 
-use metrics::{counter, gauge};
-use tokio::net::TcpListener;
-use tokio::sync::Mutex;
+use axum::Router;
+use axum::extract::{State, WebSocketUpgrade};
+use axum::response::Response;
+use axum::routing::get;
 
-use crate::conn::serve_connection;
-use crate::room::Rooms;
+pub use backend::{Backend, Memory};
+pub use config::Config;
+pub use types::{LinkId, PeerAddress, Room};
 
-/// Default peer TTL from the mesh spec.
-pub const DEFAULT_PEER_TTL: Duration = Duration::from_millis(protocol::SIGNALING_PEER_TTL_MS);
+/// Largest WebSocket message that is accepted, in bytes. The client's transport has the
+/// same limit.
+const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
-/// Runtime settings for [`serve`].
-#[derive(Debug, Clone)]
-pub struct ServerConfig {
-    /// Time after the last `Advertise` before a peer is dropped.
-    pub peer_ttl: Duration,
-    /// How often the server sweeps expired peers.
-    pub sweep_interval: Duration,
+/// The server at `/`, for [`axum::serve()`].
+pub fn router<B: Backend>(config: Config, backend: B) -> Router {
+    Router::new()
+        .route("/", get(upgrade::<B>))
+        .with_state((Arc::new(config), backend))
 }
 
-impl Default for ServerConfig {
-    /// Spec peer TTL and a one-second expiry sweep.
-    fn default() -> Self {
-        Self {
-            peer_ttl: DEFAULT_PEER_TTL,
-            sweep_interval: Duration::from_secs(1),
-        }
-    }
-}
-
-/// Accept WebSocket clients on `listener` until the process ends.
-///
-/// # Errors
-///
-/// Returns an I/O error if `accept` fails.
-pub async fn serve(listener: TcpListener, config: ServerConfig) -> std::io::Result<()> {
-    let rooms = Arc::new(Mutex::new(Rooms::default()));
-    let sweep_rooms = Arc::clone(&rooms);
-    let ttl = config.peer_ttl;
-    let sweep_interval = config.sweep_interval;
-    tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(sweep_interval);
-        loop {
-            ticker.tick().await;
-            let expired = sweep_rooms.lock().await.expire(ttl);
-            for _ in 0..expired {
-                counter!("signaling_peers_expired_total").increment(1);
-                gauge!("signaling_active_peers").decrement(1.0);
-            }
-        }
-    });
-
-    loop {
-        let (stream, _) = listener.accept().await?;
-        counter!("signaling_tcp_connections_accepted_total").increment(1);
-        let rooms = Arc::clone(&rooms);
-        tokio::spawn(async move {
-            if let Err(error) = serve_connection(stream, rooms).await {
-                tracing::warn!(error = %error, "signaling WebSocket connection ended with an error");
-            }
-        });
-    }
+async fn upgrade<B: Backend>(
+    State((config, backend)): State<(Arc<Config>, B)>,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    upgrade
+        .max_message_size(MAX_MESSAGE_BYTES)
+        .on_upgrade(|socket| connection::serve(socket, config, backend))
 }

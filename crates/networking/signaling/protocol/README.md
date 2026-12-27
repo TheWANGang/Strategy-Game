@@ -3,7 +3,8 @@
 The messages between a peer and the signaling server, and the limits both sides keep.
 
 Decision: [ADR 0050](../../../../docs/adr/netv3/0050-signaling.md). The client is
-[`signaling`](../README.md).
+[`signaling`](../README.md), and the server is
+[`apps/signaling`](../../../../apps/signaling/README.md).
 
 ## Responsibilities
 
@@ -24,6 +25,10 @@ Nothing in the workspace.
 Each binary WebSocket message is one `ClientMessage` or `ServerMessage`. A message whose
 body is missing is of a kind the receiver does not know yet, and is ignored.
 
+The server closes the connection of a client that sends a text message, one that cannot be
+read, one over a size below, or too many. It pings clients, and closes a connection that
+gives no sign of life.
+
 ### Advertising
 
 1. A peer sends `Advertise` with its room and address. The address is its peer id and a
@@ -35,7 +40,9 @@ body is missing is of a kind the receiver does not know yet, and is ignored.
    the same connection has proved the same peer id before.
 5. A peer is no longer listed when its time is over or its connection closes.
 
-A connection can be in several rooms. A challenge belongs to one room, and works once.
+A connection can be in several rooms, up to a limit, and in each with one address. A
+challenge belongs to one room, and works once. If two connections advertise the same
+address, dials go to the one that did so last.
 
 ### Listing and dialing
 
@@ -43,6 +50,8 @@ A connection can be in several rooms. A challenge belongs to one room, and works
 2. `Dial` names a room, a peer and a session. The nonce comes back in the answer.
 3. The dialed peer gets `IncomingLink`. **It does not say who is calling,** as the server
    has no proof of that. The peers prove it to each other once they are connected.
+4. A connection cannot dial itself. If the dialed peer has too many links, the new one is
+   closed with the cause `LIMIT`.
 
 ### Links
 

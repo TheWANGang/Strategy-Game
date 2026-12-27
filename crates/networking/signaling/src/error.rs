@@ -54,6 +54,8 @@ pub enum RejectReason {
     RoomFull,
     /// The server does not accept the room or the address.
     Invalid,
+    /// This client advertises in too many rooms.
+    Limited,
     /// The server gave no reason that this version knows.
     Unknown,
 }
@@ -88,6 +90,7 @@ impl fmt::Display for RejectReason {
             Self::BadProof => "the proof of identity was not accepted",
             Self::RoomFull => "the room is full",
             Self::Invalid => "the room or address is not valid",
+            Self::Limited => "too many rooms",
             Self::Unknown => "no known reason",
         })
     }

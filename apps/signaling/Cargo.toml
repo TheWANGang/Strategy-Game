@@ -1,6 +1,6 @@
 [package]
-name = "signaling"
-description = "In-memory WebSocket signaling server for mesh presence and dial handshake."
+name = "signaling-server"
+description = "The signaling server: lists peers in rooms, and passes messages between them."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,17 +10,21 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-axum = { version = "0.8.4", default-features = false, features = ["http1", "tokio"] }
-metrics = "0.24.2"
-metrics-exporter-prometheus = { version = "0.17.2", default-features = false }
-protocol.workspace = true
-prost.workspace = true
-futures-util = "0.3.34"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
+bytes = "1.12.2"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+crypto.workspace = true
+getrandom = "0.4.4"
+metrics = "0.25.1"
+metrics-exporter-prometheus = { version = "0.19.0", default-features = false }
+signaling-protocol.workspace = true
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.20", features = ["env-filter", "json"] }
-tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
-tokio-tungstenite = "0.30.0"
 
 [dev-dependencies]
-tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "time"] }
-tower = { version = "0.5.3", features = ["util"] }
+futures-util = { version = "0.3.34", features = ["sink"] }
+signaling.workspace = true
+tokio = { version = "1.54.2", features = ["io-util", "test-util"] }
+tokio-tungstenite = "0.30.0"

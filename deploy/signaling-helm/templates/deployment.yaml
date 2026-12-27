@@ -36,6 +36,8 @@ spec:
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
+            - --host
+            - {{ include "signaling.publicHost" . | quote }}
             - --bind
             - {{ printf "0.0.0.0:%v" .Values.containerPort | quote }}
             - --metrics-bind

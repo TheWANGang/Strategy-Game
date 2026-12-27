@@ -336,6 +336,7 @@ impl<S: Socket + MaybeSend + MaybeSync + 'static> Driver<S> {
             Reason::BadProof => RejectReason::BadProof,
             Reason::RoomFull => RejectReason::RoomFull,
             Reason::Invalid => RejectReason::Invalid,
+            Reason::Limited => RejectReason::Limited,
             Reason::Unspecified => RejectReason::Unknown,
         };
         let error = Error::Rejected { room, reason };

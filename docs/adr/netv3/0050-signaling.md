@@ -40,7 +40,7 @@ The exact rules are in the READMEs of the
   for each connection, and a peer cannot refuse a caller by name.
 - After a crash, the old session can stay listed until its time ends. Dialing it fails.
 - An offer, its answer and all candidates have to fit in the life of a link.
-- The server in `apps/signaling` has to be rebuilt.
+- The server in `apps/signaling` is rebuilt ([ADR 0051](0051-signaling-server.md)).
 
 ## Alternatives considered
 
