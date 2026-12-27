@@ -14,6 +14,7 @@
 
 #![warn(missing_docs)]
 
+mod fingerprint;
 mod interface;
 mod negotiation;
 
@@ -23,9 +24,10 @@ mod native;
 mod web;
 
 pub use interface::{
-    ChannelConfig, ChannelHandler, DataChannel, Error, IceCandidate, IceServer, MAX_BUFFERED_BYTES,
-    MAX_CHANNEL_ID, MAX_MESSAGE_BYTES, MaybeSend, MaybeSync, PeerConfig, PeerConnection,
-    PeerHandler, PeerState, Reliability, Result, SdpKind, SessionDescription,
+    ChannelConfig, ChannelHandler, DataChannel, Error, FINGERPRINT_BYTES, Fingerprints,
+    IceCandidate, IceServer, MAX_BUFFERED_BYTES, MAX_CHANNEL_ID, MAX_MESSAGE_BYTES, MaybeSend,
+    MaybeSync, PeerConfig, PeerConnection, PeerHandler, PeerState, Reliability, Result, SdpKind,
+    SessionDescription,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{Channel, Peer};

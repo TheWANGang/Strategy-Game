@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+// What two connected peers send each other to prove who they are. Both send the same
+// messages, each once, in this order. The rules are in the crate's README.md.
+package identity.v1;
+
+message Message {
+  oneof body {
+    Hello hello = 1;
+    Proof proof = 2;
+  }
+}
+
+// Sent as soon as the channel opens.
+message Hello {
+  // Ed25519 public key of the sender, 32 bytes. Not to be believed until it is proven.
+  bytes peer_id = 1;
+  // Random, 32 bytes. The receiver has to sign it.
+  bytes nonce = 2;
+}
+
+// Sent in answer to the other peer's Hello.
+message Proof {
+  // Ed25519 signature, 64 bytes. The crypto crate defines what is signed.
+  bytes signature = 1;
+}

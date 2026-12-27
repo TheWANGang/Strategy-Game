@@ -26,8 +26,8 @@ mod native {
     use tokio_tungstenite::tungstenite::Message;
     use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
     use transport_rtc::{
-        Channel, ChannelConfig, ChannelHandler, DataChannel, IceCandidate, Peer, PeerConfig,
-        PeerConnection, PeerHandler, PeerState, Reliability, SessionDescription,
+        Channel, ChannelConfig, ChannelHandler, DataChannel, Fingerprints, IceCandidate, Peer,
+        PeerConfig, PeerConnection, PeerHandler, PeerState, Reliability, SessionDescription,
     };
 
     type Failure = Box<dyn std::error::Error>;
@@ -84,6 +84,12 @@ mod native {
         }
     }
 
+    /// The message that tells the browser what this peer reports, for comparison.
+    fn fingerprints(peer: &Peer) -> Result<String, Failure> {
+        let Fingerprints { local, remote } = peer.fingerprints()?;
+        Ok(format!("fingerprints\n{local:?}\n{remote:?}"))
+    }
+
     /// Connect to one browser peer, and stay until it hangs up.
     async fn meet(stream: TcpStream) -> Result<(), Failure> {
         let mut native_offers = false;
@@ -114,9 +120,11 @@ mod native {
                         Some(("offer", sdp)) => {
                             let answer = peer.accept_offer(SessionDescription::offer(sdp)).await?;
                             queue.send(format!("answer\n{}", answer.sdp))?;
+                            queue.send(fingerprints(&peer)?)?;
                         }
                         Some(("answer", sdp)) => {
                             peer.accept_answer(SessionDescription::answer(sdp)).await?;
+                            queue.send(fingerprints(&peer)?)?;
                         }
                         Some(("candidate", fields)) => {
                             let mut fields = fields.splitn(3, '\n');

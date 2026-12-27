@@ -32,8 +32,8 @@ The exact bytes and rules are in the [crate's README](../../../crates/networking
 
 - An id cannot be claimed without its key, and a signaling server that changes offers is
   noticed.
-- The connection layer has to supply both fingerprints, which `transport-rtc` does not do
-  yet.
+- The connection layer has to supply both fingerprints. `transport-rtc` does
+  ([ADR 0052](0052-identity-exchange.md)).
 - The signaling server has to know the host name its clients use. A proof is worth nothing
   over `ws:`, except when testing.
 - Peers without a connection of their own, which reach each other through a third, cannot

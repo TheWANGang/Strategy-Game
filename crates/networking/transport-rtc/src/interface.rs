@@ -12,7 +12,7 @@ pub use channel::{
 };
 pub(crate) use channel::{LOW_BUFFERED_BYTES, check_message};
 pub use config::{IceServer, PeerConfig};
-pub use description::{IceCandidate, SdpKind, SessionDescription};
+pub use description::{FINGERPRINT_BYTES, Fingerprints, IceCandidate, SdpKind, SessionDescription};
 pub use error::{Error, Result};
 pub use peer::{PeerConnection, PeerHandler, PeerState};
 

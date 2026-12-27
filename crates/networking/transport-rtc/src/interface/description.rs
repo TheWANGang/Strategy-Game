@@ -1,5 +1,20 @@
 //! What two peers exchange, over some other route, to connect.
 
+/// Size of a certificate fingerprint in bytes. It is a SHA-256 hash.
+pub const FINGERPRINT_BYTES: usize = 32;
+
+/// Fingerprints of the certificates that encrypt a connection.
+///
+/// The two peers see the same values the other way round. If somebody sits between them,
+/// they do not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fingerprints {
+    /// Of this peer's certificate.
+    pub local: [u8; FINGERPRINT_BYTES],
+    /// Of the remote peer's certificate. The connection only works with that one.
+    pub remote: [u8; FINGERPRINT_BYTES],
+}
+
 /// Whether a description is an offer or an answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SdpKind {

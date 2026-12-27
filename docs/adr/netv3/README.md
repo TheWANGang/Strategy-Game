@@ -14,6 +14,17 @@ stand until a record here replaces them.
 - [0049: Peer identity: a signing key, and one challenge](0049-peer-identity.md)
 - [0050: Signaling: adverts, and short links between peers](0050-signaling.md)
 - [0051: Signaling server: connections share a directory and mailboxes](0051-signaling-server.md)
+- [0052: Identity exchange: a channel of its own, and one call](0052-identity-exchange.md)
+
+## Data channels
+
+Each subsystem's crate declares its channel. Both peers must use the same ids, so a new
+channel takes the next free one, and an incompatible version of a subsystem takes a new one
+too.
+
+| Id | Label | Crate |
+|----|-------|-------|
+| 0 | `identity/v1` | [`identity`](../../../crates/networking/identity/README.md) |
 
 ## Open questions
 
@@ -23,4 +34,3 @@ stand until a record here replaces them.
 - Who offers when two peers want to connect at the same time?
 - What happens when a connection fails: restart ICE, or connect anew?
 - Do we run a TURN server, or relay through other players?
-- Which subsystem has which channel id, and where is that list kept?

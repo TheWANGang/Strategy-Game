@@ -3,8 +3,8 @@
 use std::future::Future;
 
 use super::{
-    ChannelConfig, ChannelHandler, DataChannel, IceCandidate, MaybeSend, MaybeSync, PeerConfig,
-    Result, SessionDescription,
+    ChannelConfig, ChannelHandler, DataChannel, Fingerprints, IceCandidate, MaybeSend, MaybeSync,
+    PeerConfig, Result, SessionDescription,
 };
 
 /// State of a peer connection.
@@ -119,6 +119,15 @@ pub trait PeerConnection: Sized {
         &self,
         candidate: IceCandidate,
     ) -> impl Future<Output = Result<()>> + MaybeSend;
+
+    /// Fingerprints of both certificates, to check that nobody sits in the middle. The
+    /// connection cannot open with any others.
+    ///
+    /// # Errors
+    ///
+    /// Until [`accept_offer`](Self::accept_offer) or
+    /// [`accept_answer`](Self::accept_answer) has returned, and after closing.
+    fn fingerprints(&self) -> Result<Fingerprints>;
 
     /// Current state.
     fn state(&self) -> PeerState;

@@ -165,7 +165,9 @@ async fn write(
                 // Waits while the `webrtc` crate's own buffer is full.
                 let sent = rtc.send(BytesMut::from(message)).await;
                 shared.buffered.fetch_sub(size, Ordering::SeqCst);
+                // The other side closing first is not a failure: `on_close` follows.
                 if let Err(error) = sent
+                    && !matches!(error, webrtc::error::Error::ErrDataChannelClosed)
                     && shared.status.load(Ordering::SeqCst) != CLOSED
                 {
                     let _ = notices.send(Notice::Error(backend(error)));

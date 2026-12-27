@@ -38,7 +38,7 @@ challenge.verify(&id, &proof)?;
 ```
 
 A client does this once with the signaling server as the verifier. Two peers do it once in
-each direction.
+each direction, which [`identity`](../identity/README.md) does.
 
 ## Rules
 
@@ -47,6 +47,8 @@ The first three are for the code that uses this crate, which cannot check them.
 1. **Each side builds the `Audience` from what it knows itself,** never from what the other
    side sent. A client takes the host from the URL it connected to, and the server takes it
    from its settings. Fingerprints are those of the certificates the connection really uses.
+   The one exception is the id of a peer that asks, which only that peer can tell. The
+   fingerprints make up for it: the proof is no use on any other connection.
 2. **The server is reached over `wss:`.** The client does not challenge the server; TLS is
    what tells it that it has the right one.
 3. **Challenges do not expire by themselves.** Drop one that is not answered in time.
