@@ -6,6 +6,7 @@ members = [
     "crates/host",
     "crates/lobby",
     "crates/sim",
+    "crates/networking/crypto",
     "crates/networking/transport-rtc",
     "crates/networking/transport-ws",
 ]
@@ -27,6 +28,7 @@ publish = false
 
 [workspace.dependencies]
 sim = { path = "crates/sim" }
+crypto = { path = "crates/networking/crypto" }
 transport-rtc = { path = "crates/networking/transport-rtc" }
 transport-ws = { path = "crates/networking/transport-ws" }
 lobby = { path = "crates/lobby" }
@@ -41,6 +43,7 @@ host = { path = "crates/host" }
 # may use; crates without `external` are unrestricted.
 [workspace.metadata.architecture]
 sim = { deps = [], external = ["serde"] }
+crypto = { deps = [] }
 transport-rtc = { deps = [] }
 transport-ws = { deps = [] }
 lobby = { deps = [] }
