@@ -6,7 +6,8 @@ mod socket;
 
 pub use config::SocketConfig;
 pub use error::{Error, Result};
-pub use socket::{Socket, SocketHandler};
+pub use socket::{CLOSE_TIMEOUT, MAX_BUFFERED_BYTES, MAX_MESSAGE_BYTES, Socket, SocketHandler};
+pub(crate) use socket::{LOW_BUFFERED_BYTES, check_message};
 
 /// `Send` natively, and no requirement on `wasm32`, where browser objects belong to
 /// one thread.

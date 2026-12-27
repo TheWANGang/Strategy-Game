@@ -24,9 +24,8 @@ jobs:
       - run: cargo clippy -p crypto --no-default-features
       - run: cargo test --workspace
 
-  # The transport-rtc crate in Firefox, and between Firefox and a native peer. Also the
-  # crypto crate as wasm, in Node.js.
-  transport-rtc-web:
+  # The transport crates in Firefox. Also the crypto crate as wasm, in Node.js.
+  transport-web:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -37,6 +36,7 @@ jobs:
           version=$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name == "wasm-bindgen") | .version')
           cargo install wasm-bindgen-cli --locked --version "$version"
       - run: GECKODRIVER="$GECKOWEBDRIVER/geckodriver" ./scripts/test-transport-rtc-web.sh
+      - run: GECKODRIVER="$GECKOWEBDRIVER/geckodriver" ./scripts/test-transport-ws-web.sh
       - run: cargo test -p crypto --target wasm32-unknown-unknown --test peer_key
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
