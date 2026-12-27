@@ -21,7 +21,7 @@ category's `README.md` says what belongs in it and lists its open questions.
 | [protocol](protocol/README.md) | Messages between peers, encoding, versioning | `protocol` |
 | [net](net/README.md) | Superseded by [netv2](netv2/README.md) | `net` |
 | [netv2](netv2/README.md) | Peer mesh, referee authority, turn flow, state synchronization, joiners | `net`, `protocol`, `lobby`, `client`, `proofs` |
-| [netv3](netv3/README.md) | The networking rebuild: transport, signaling, mesh, sessions | `transport-rtc`, `transport-ws`, `crypto` |
+| [netv3](netv3/README.md) | The networking rebuild: transport, signaling, mesh, sessions | `transport-rtc`, `transport-ws`, `crypto`, `signaling` |
 | [multiplayer](multiplayer/README.md) | Superseded by [netv2](netv2/README.md) | `lobby`, `host`, `client` |
 | [presentation](presentation/README.md) | How the game is drawn and controlled | `native`, `web` |
 
@@ -78,6 +78,7 @@ or computed goes in sim.
 | [0047](netv3/0047-transport-crate.md) | netv3 | Transport: one crate, handler traits, declared channels | Proposed | `transport-rtc`, apps |
 | [0048](netv3/0048-websocket-transport-crate.md) | netv3 | WebSocket transport: a crate of its own | Proposed | `transport-ws` |
 | [0049](netv3/0049-peer-identity.md) | netv3 | Peer identity: a signing key, and one challenge | Proposed | `crypto`, `transport-rtc`, `signaling` |
+| [0050](netv3/0050-signaling.md) | netv3 | Signaling: adverts, and short links between peers | Proposed | `signaling`, `signaling-protocol`, `apps/signaling` |
 | — | netv2 | Protocol schema, checks, and examples (source absent in this checkout) | Proposed | `protocol`, `client`, `lobby` |
 | — | netv2 | Cryptography (source absent in this checkout) | Proposed | `protocol`, `proofs`, `client` |
 | — | netv2 | Lobby (source absent in this checkout) | Proposed | `lobby` |
