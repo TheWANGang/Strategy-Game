@@ -1382,16 +1382,13 @@ dependencies = [
 name = "mesh"
 version = "0.1.0"
 dependencies = [
- "axum",
  "bytes",
  "crypto",
  "gloo-timers",
- "identity",
+ "peer",
  "prost",
  "prost-build",
  "protox",
- "signaling",
- "signaling-server",
  "tokio",
  "transport-rtc",
  "wasm-bindgen-futures",
@@ -1527,6 +1524,28 @@ name = "native"
 version = "0.1.0"
 
 [[package]]
+name = "network"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "crypto",
+ "gloo-timers",
+ "identity",
+ "mesh",
+ "peer",
+ "prost",
+ "prost-build",
+ "protox",
+ "signaling",
+ "signaling-server",
+ "tokio",
+ "transport-rtc",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+]
+
+[[package]]
 name = "nix"
 version = "0.31.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1634,6 +1653,14 @@ name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f38d5652c16fde515bb1ecef450ab0f6a219d619a7274976324d5e377f7dceba"
+
+[[package]]
+name = "peer"
+version = "0.1.0"
+dependencies = [
+ "crypto",
+ "web-time",
+]
 
 [[package]]
 name = "pem"
@@ -2547,13 +2574,13 @@ dependencies = [
  "crypto",
  "futures-util",
  "gloo-timers",
+ "peer",
  "signaling-protocol",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "transport-ws",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
- "web-time",
 ]
 
 [[package]]

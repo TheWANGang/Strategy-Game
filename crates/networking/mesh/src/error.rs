@@ -2,8 +2,6 @@
 
 use std::fmt;
 
-use signaling::PeerAddress;
-
 /// Result of a mesh operation.
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -13,43 +11,25 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Error {
     /// The settings were refused.
     InvalidConfig(String),
-    /// There is no direct connection to the peer.
-    NotConnected,
-    /// The mesh was not started with a channel that has this id.
-    UnknownChannel(u16),
-    /// The message was not sent.
-    Send(transport_rtc::Error),
-    /// The connection to the signaling server failed. It is tried again.
-    Signaling(signaling::Error),
-    /// An attempt to connect to a peer failed, or the connection was lost.
-    Peer {
-        /// The other peer. If it called, and the attempt failed early, this is only who it
-        /// said it was.
-        peer: PeerAddress,
-        /// What happened.
-        reason: PeerError,
-    },
 }
 
-/// What went wrong with one connection, or the attempt to make it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidConfig(reason) => write!(f, "invalid mesh config: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Why the mesh wants a connection closed, or the attempt to make it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum PeerError {
-    /// The signaling server could not introduce the peers.
-    Signaling(signaling::Error),
-    /// The other peer ended the conversation before there was a connection.
-    HungUp,
-    /// The other peer has as many connections as it wants.
-    Full,
-    /// The other peer does not want this one.
-    NotWelcome,
-    /// This side does not want the other peer.
-    NotAdmitted,
-    /// The other peer did not prove who it is.
-    Identity(identity::Error),
-    /// The connection could not be made.
-    Transport(transport_rtc::Error),
-    /// Contact was lost, or the other peer closed the connection.
+pub enum CloseReason {
+    /// It is not needed, took too long, or the mesh is closed. Nothing went wrong.
+    Decided,
+    /// The mesh's channel closed, so the connection is gone.
     Lost,
     /// The other peer sent something that makes no sense.
     Protocol(&'static str),
@@ -57,29 +37,10 @@ pub enum PeerError {
     TooMuch,
 }
 
-impl fmt::Display for Error {
+impl fmt::Display for CloseReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidConfig(reason) => write!(f, "invalid mesh config: {reason}"),
-            Self::NotConnected => write!(f, "not directly connected to the peer"),
-            Self::UnknownChannel(id) => write!(f, "the mesh has no channel {id}"),
-            Self::Send(error) => error.fmt(f),
-            Self::Signaling(error) => write!(f, "signaling: {error}"),
-            Self::Peer { peer, reason } => write!(f, "peer {}: {reason}", peer.peer),
-        }
-    }
-}
-
-impl fmt::Display for PeerError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Signaling(error) => write!(f, "cannot be called: {error}"),
-            Self::HungUp => write!(f, "it ended the call"),
-            Self::Full => write!(f, "it has enough connections"),
-            Self::NotWelcome => write!(f, "it does not want this peer"),
-            Self::NotAdmitted => write!(f, "not admitted"),
-            Self::Identity(error) => error.fmt(f),
-            Self::Transport(error) => error.fmt(f),
+            Self::Decided => write!(f, "the mesh does not need the connection"),
             Self::Lost => write!(f, "the connection was lost"),
             Self::Protocol(reason) => write!(f, "invalid message: {reason}"),
             Self::TooMuch => write!(f, "it sent too much at once"),
@@ -87,23 +48,14 @@ impl fmt::Display for PeerError {
     }
 }
 
-impl std::error::Error for Error {}
-impl std::error::Error for PeerError {}
-
-impl From<signaling::Error> for PeerError {
-    fn from(error: signaling::Error) -> Self {
-        Self::Signaling(error)
+impl std::fmt::Display for crate::Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Full => write!(f, "this peer has enough connections"),
+            Self::Myself => write!(f, "the caller claims to be this peer"),
+            Self::Closed => write!(f, "the mesh is closed"),
+        }
     }
 }
 
-impl From<identity::Error> for PeerError {
-    fn from(error: identity::Error) -> Self {
-        Self::Identity(error)
-    }
-}
-
-impl From<transport_rtc::Error> for PeerError {
-    fn from(error: transport_rtc::Error) -> Self {
-        Self::Transport(error)
-    }
-}
+impl std::error::Error for crate::Refusal {}

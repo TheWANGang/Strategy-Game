@@ -24,7 +24,6 @@ pub use client::Client;
 pub use error::{Error, RejectReason, Result};
 pub use handler::{LinkHandler, SignalingHandler};
 pub use link::{IncomingLink, Link};
+pub use peer::{PeerAddress, SessionId};
 pub use signaling_protocol::{MAX_PAYLOAD_BYTES, MAX_REASON_BYTES, MAX_ROOM_BYTES};
-pub use types::{
-    ClientConfig, CloseCause, CloseReason, PeerAddress, REPLY_TIMEOUT, Room, SessionId,
-};
+pub use types::{ClientConfig, CloseCause, CloseReason, REPLY_TIMEOUT, Room};

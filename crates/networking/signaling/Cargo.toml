@@ -13,10 +13,10 @@ workspace = true
 bytes = "1.12.2"
 crypto.workspace = true
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+peer.workspace = true
 signaling-protocol.workspace = true
 tokio = { version = "1.54.2", features = ["macros", "sync"] }
 transport-ws.workspace = true
-web-time = "1.1.0"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { version = "1.54.2", features = ["rt", "time"] }

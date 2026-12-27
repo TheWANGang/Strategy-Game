@@ -1,0 +1,40 @@
+[package]
+name = "network"
+description = "Connects this peer to the others in a room, as its mesh decides."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes = "1.12.2"
+crypto.workspace = true
+identity.workspace = true
+mesh.workspace = true
+peer.workspace = true
+prost.workspace = true
+signaling.workspace = true
+tokio = { version = "1.54.2", features = ["macros", "sync"] }
+transport-rtc.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { version = "1.54.2", features = ["rt", "time"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+gloo-timers = { version = "0.4.1", features = ["futures"] }
+wasm-bindgen-futures = "0.4.80"
+
+[build-dependencies]
+prost-build.workspace = true
+protox.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
+signaling-server = { path = "../../../apps/signaling" }
+tokio = { version = "1.54.2", features = ["macros", "net", "rt-multi-thread", "time"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3"

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
-use signaling::PeerAddress;
+use peer::PeerAddress;
 
 use crate::MAX_PEERS;
 use crate::record::Record;
@@ -13,7 +13,7 @@ use crate::record::Record;
 const FORGET_AFTER: Duration = Duration::from_mins(1);
 
 struct Entry {
-    /// Whether the signaling server listed it last time.
+    /// Whether it was in the last list of peers that can be dialed.
     listed: bool,
     /// What it last said.
     record: Option<Arc<Record>>,
@@ -43,7 +43,7 @@ impl Table {
         self.entries.get(&peer).is_some_and(|entry| entry.listed)
     }
 
-    /// The peers the signaling server knows, which can therefore be dialed.
+    /// The peers that can be dialed.
     pub fn listed(&self) -> impl Iterator<Item = PeerAddress> {
         let listed = self.entries.iter().filter(|(_, entry)| entry.listed);
         listed.map(|(peer, _)| *peer)
@@ -64,7 +64,7 @@ impl Table {
         self.record(peer).map_or(0, |record| record.version)
     }
 
-    /// Replace the list of the signaling server.
+    /// Replace the list of peers that can be dialed.
     pub fn set_listed(&mut self, peers: &[PeerAddress], view: &PeerTable, now: Duration) {
         for entry in self.entries.values_mut() {
             entry.listed = false;
@@ -300,7 +300,7 @@ impl PeerTable {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{address, key, room, test};
+    use crate::testing::{address, key, name, test};
 
     const NOW: Duration = Duration::ZERO;
 
@@ -318,7 +318,7 @@ mod tests {
 
     fn record(author: u8, version: u64, peers: &[u8]) -> Arc<Record> {
         let (key, author) = (key(author), address(author));
-        Arc::new(Record::sign(&key, &room(), author, version, sorted(peers)))
+        Arc::new(Record::sign(&key, &name(), author, version, sorted(peers)))
     }
 
     impl Fixture {
@@ -437,7 +437,7 @@ mod tests {
 
     fn other_session(seed: u8) -> PeerAddress {
         PeerAddress {
-            session: signaling::SessionId::from_millis(2),
+            session: peer::SessionId::from_millis(2),
             ..address(seed)
         }
     }

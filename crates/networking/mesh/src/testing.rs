@@ -1,7 +1,9 @@
 //! Helpers for the unit tests, which run natively and as wasm.
 
+use std::sync::Arc;
+
 use crypto::peer_key::PeerKey;
-use signaling::{PeerAddress, Room, SessionId};
+use peer::{PeerAddress, SessionId};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use std::prelude::v1::test;
 #[cfg(target_arch = "wasm32")]
@@ -18,6 +20,7 @@ pub(crate) fn address(seed: u8) -> PeerAddress {
     }
 }
 
-pub(crate) fn room() -> Room {
-    Room::new("room").unwrap()
+/// What the mesh is called.
+pub(crate) fn name() -> Arc<str> {
+    "mesh".into()
 }

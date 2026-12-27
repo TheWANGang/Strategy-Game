@@ -10,6 +10,8 @@ members = [
     "crates/networking/crypto",
     "crates/networking/identity",
     "crates/networking/mesh",
+    "crates/networking/network",
+    "crates/networking/peer",
     "crates/networking/signaling",
     "crates/networking/signaling/protocol",
     "crates/networking/transport-rtc",
@@ -35,6 +37,8 @@ sim = { path = "crates/sim" }
 crypto = { path = "crates/networking/crypto" }
 identity = { path = "crates/networking/identity" }
 mesh = { path = "crates/networking/mesh" }
+network = { path = "crates/networking/network" }
+peer = { path = "crates/networking/peer" }
 signaling = { path = "crates/networking/signaling" }
 signaling-protocol = { path = "crates/networking/signaling/protocol" }
 transport-rtc = { path = "crates/networking/transport-rtc" }
@@ -56,12 +60,14 @@ protox = "0.10.0"
 [workspace.metadata.architecture]
 sim = { deps = [], external = ["serde"] }
 crypto = { deps = [] }
+peer = { deps = ["crypto"] }
 signaling-protocol = { deps = [] }
-signaling = { deps = ["signaling-protocol", "transport-ws", "crypto"] }
+signaling = { deps = ["signaling-protocol", "transport-ws", "crypto", "peer"] }
 transport-rtc = { deps = [] }
 identity = { deps = ["crypto", "transport-rtc"] }
 transport-ws = { deps = [] }
-mesh = { deps = ["crypto", "identity", "signaling", "transport-rtc"] }
+mesh = { deps = ["crypto", "peer", "transport-rtc"] }
+network = { deps = ["crypto", "identity", "mesh", "peer", "signaling", "transport-rtc"] }
 signaling-server = { deps = ["signaling-protocol", "crypto"] }
 lobby = { deps = [] }
 host = { deps = ["sim"] }

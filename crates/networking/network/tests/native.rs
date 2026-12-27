@@ -7,11 +7,10 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use crypto::peer_key::{PeerId, PeerKey};
-use mesh::{
-    ChannelConfig, ChannelHandler, Config, Error, Mesh, MeshHandler, MeshSender, PeerAddress,
-    PeerTable, Topology,
+use network::{
+    ChannelConfig, ChannelHandler, Config, Error, Network, NetworkHandler, NetworkSender,
+    PeerAddress, PeerTable, Room, SessionId, Topology,
 };
-use signaling::{Room, SessionId};
 use signaling_server::{Memory, router};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
@@ -69,10 +68,10 @@ struct Recorder {
     seen: UnboundedSender<Seen>,
     refuses: Option<PeerId>,
     /// If set, greets every peer on both channels as soon as it is connected.
-    sender: Option<Arc<OnceLock<MeshSender>>>,
+    sender: Option<Arc<OnceLock<NetworkSender>>>,
 }
 
-impl MeshHandler for Recorder {
+impl NetworkHandler for Recorder {
     fn admits(&self, peer: PeerId) -> bool {
         self.refuses != Some(peer)
     }
@@ -109,7 +108,7 @@ impl ChannelHandler for Messages {
 }
 
 struct Node {
-    mesh: Mesh,
+    network: Network,
     me: PeerAddress,
     seen: UnboundedReceiver<Seen>,
 }
@@ -149,7 +148,7 @@ fn start(server: &Server, seed: u8, options: impl Into<Options>) -> Node {
     let me = config.address();
     let (sender, events) = unbounded_channel();
     let slot = Arc::new(OnceLock::new());
-    let mesh = Mesh::builder(config)
+    let network = Network::builder(config)
         .channel(&FIRST, Messages(sender.clone(), FIRST.id))
         .channel(&SECOND, Messages(sender.clone(), SECOND.id))
         .start(Recorder {
@@ -158,9 +157,9 @@ fn start(server: &Server, seed: u8, options: impl Into<Options>) -> Node {
             sender: greets.then(|| Arc::clone(&slot)),
         })
         .unwrap();
-    slot.set(mesh.sender()).unwrap();
+    slot.set(network.sender()).unwrap();
     Node {
-        mesh,
+        network,
         me,
         seen: events,
     }
@@ -179,12 +178,12 @@ impl Node {
 
     async fn wait_until(&self, what: &str, condition: impl Fn(&PeerTable) -> bool) {
         let wait = async {
-            while !condition(&self.mesh.table()) {
+            while !condition(&self.network.table()) {
                 sleep(Duration::from_millis(20)).await;
             }
         };
         let done = timeout(Duration::from_secs(40), wait).await;
-        assert!(done.is_ok(), "{what}: {:?}", self.mesh.table());
+        assert!(done.is_ok(), "{what}: {:?}", self.network.table());
     }
 }
 
@@ -209,7 +208,7 @@ async fn three_peers_connect_and_carry_on_when_one_leaves_and_the_server_stops()
     nodes[0].wait_for(Seen::Signaling(false)).await;
 
     let gone = nodes.pop().unwrap();
-    gone.mesh.close().await;
+    gone.network.close().await;
     for node in &mut nodes {
         node.wait_for(Seen::Disconnected(gone.me)).await;
         let left_out = |table: &PeerTable| table.connections(gone.me).next().is_none();
@@ -219,16 +218,16 @@ async fn three_peers_connect_and_carry_on_when_one_leaves_and_the_server_stops()
 
     let (a, b) = (nodes[0].me, nodes[1].me);
     let text = Bytes::from_static(b"still here");
-    nodes[0].mesh.send(b, FIRST.id, text.clone()).unwrap();
+    nodes[0].network.send(b, FIRST.id, text.clone()).unwrap();
     nodes[1]
         .wait_for(Seen::Message(a, FIRST.id, text.clone()))
         .await;
     assert_eq!(
-        nodes[0].mesh.send(gone.me, FIRST.id, text.clone()),
+        nodes[0].network.send(gone.me, FIRST.id, text.clone()),
         Err(Error::NotConnected)
     );
     assert_eq!(
-        nodes[0].mesh.send(b, 7, text),
+        nodes[0].network.send(b, 7, text),
         Err(Error::UnknownChannel(7))
     );
 }
@@ -277,7 +276,7 @@ async fn a_leader_that_refuses_a_peer_is_reached_through_another() {
     refused
         .wait_until("a path through the relay", has_path)
         .await;
-    assert!(!leader.mesh.table().is_connected(refused.me));
+    assert!(!leader.network.table().is_connected(refused.me));
     let seen = |table: &PeerTable| table.hops(refused.me) == Some(2);
     leader.wait_until("the leader sees it too", seen).await;
 }
@@ -291,7 +290,7 @@ async fn after_closing_nothing_follows() {
     );
     a.wait_for(Seen::Connected(b.me)).await;
     b.wait_for(Seen::Connected(a.me)).await;
-    a.mesh.close().await;
+    a.network.close().await;
     // The handlers are gone, so the events end.
     a.wait_for(Seen::Disconnected(b.me)).await;
     let end = timeout(Duration::from_secs(5), a.seen.recv()).await;
@@ -308,7 +307,7 @@ async fn settings_that_make_no_sense_are_refused() {
             ..config(&server, 1)
         };
         let (sender, _) = unbounded_channel();
-        let mut builder = Mesh::builder(config);
+        let mut builder = Network::builder(config);
         for id in ids {
             let config = ChannelConfig::reliable(*id, "test");
             builder = builder.channel(&config, Messages(sender.clone(), *id));

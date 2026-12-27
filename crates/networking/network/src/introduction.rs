@@ -5,7 +5,8 @@
 //! [`Conversation`], and nothing after that changes.
 
 use bytes::Bytes;
-use signaling::{Client, CloseReason, IncomingLink, Link, LinkHandler, PeerAddress, Room};
+use peer::PeerAddress;
+use signaling::{Client, CloseReason, IncomingLink, Link, LinkHandler, Room};
 use tokio::sync::mpsc;
 use transport_rtc::{MaybeSend, MaybeSync};
 

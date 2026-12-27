@@ -12,9 +12,8 @@ workspace = true
 [dependencies]
 bytes = "1.12.2"
 crypto.workspace = true
-identity.workspace = true
+peer.workspace = true
 prost.workspace = true
-signaling.workspace = true
 tokio = { version = "1.54.2", features = ["macros", "sync"] }
 transport-rtc.workspace = true
 web-time = "1.1.0"
@@ -31,9 +30,7 @@ prost-build.workspace = true
 protox.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
-signaling-server = { path = "../../../apps/signaling" }
-tokio = { version = "1.54.2", features = ["macros", "net", "rt-multi-thread", "time"] }
+tokio = { version = "1.54.2", features = ["macros", "rt", "time"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3"

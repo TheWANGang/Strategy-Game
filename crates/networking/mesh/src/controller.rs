@@ -1,7 +1,7 @@
 //! Decides whom to connect to, when to try again, and when to give up.
 //!
 //! This does no IO and has no clock. It is told what happens and what time it is, and
-//! answers with [`Action`]s, which the driver carries out. After every call, the driver
+//! answers with [`Action`]s, which the driver passes on. After every call, the driver
 //! takes the actions, and sends what [`Controller::next_message`] returns.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,14 +9,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crypto::peer_key::PeerKey;
-use signaling::{PeerAddress, Room};
+use peer::PeerAddress;
 
 use crate::random::Random;
 use crate::record::Record;
 use crate::table::{PeerTable, Table};
 use crate::{MAX_PEERS, Topology};
 
-/// How long an attempt can take. A link of the signaling server lives a little longer.
+/// How long an attempt can take. Whoever introduces the two peers may stop a
+/// little later.
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How many peers are dialed at once.
@@ -50,7 +51,7 @@ const SHED_INTERVAL: Duration = Duration::from_secs(1);
 /// How long a peer that had to make room is not dialed.
 const SHED_PAUSE: Duration = Duration::from_secs(10);
 
-/// How often to ask the signaling server who is there, while connections are missing and
+/// How often to ask who is there, while connections are missing and
 /// otherwise.
 const LIST_INTERVAL: (Duration, Duration) = (Duration::from_secs(10), Duration::from_mins(1));
 
@@ -59,7 +60,7 @@ const TICK: Duration = Duration::from_millis(250);
 
 /// One attempt to connect, and the connection if it succeeds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct AttemptId(u64);
+pub struct AttemptId(u64);
 
 /// What the driver has to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,7 +76,7 @@ pub(crate) enum Action {
     },
     /// There is no connection to this peer any more.
     Down { peer: PeerAddress },
-    /// Ask the signaling server who is there.
+    /// Find out who can be dialed.
     RequestPeers,
     /// The view changed.
     TableChanged,
@@ -91,9 +92,14 @@ pub(crate) enum Message {
 
 /// Why a call is not taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Refusal {
+#[non_exhaustive]
+pub enum Refusal {
+    /// This peer has as many connections as it wants.
     Full,
-    NotWelcome,
+    /// The caller has the address of this peer itself.
+    Myself,
+    /// The mesh is closed.
+    Closed,
 }
 
 struct Attempt {
@@ -126,7 +132,8 @@ struct Contact {
 
 pub(crate) struct Controller {
     key: Arc<PeerKey>,
-    room: Room,
+    /// The name of the mesh, which records are signed for.
+    name: Arc<str>,
     me: PeerAddress,
     topology: Topology,
     /// How many paths the view returns.
@@ -139,8 +146,8 @@ pub(crate) struct Controller {
     last_attempt: u64,
     connections: BTreeMap<PeerAddress, Connection>,
     contacts: BTreeMap<PeerAddress, Contact>,
-    /// Whether peers can be dialed. For now, only the signaling server can introduce them.
-    signaling: bool,
+    /// Whether peers can be dialed.
+    online: bool,
     list_at: Duration,
     /// When to publish this peer's record, if it is not up to date.
     publish_at: Option<Duration>,
@@ -153,7 +160,7 @@ pub(crate) struct Controller {
 impl Controller {
     pub fn new(
         key: Arc<PeerKey>,
-        room: Room,
+        name: Arc<str>,
         me: PeerAddress,
         topology: Topology,
         paths: usize,
@@ -161,11 +168,11 @@ impl Controller {
     ) -> Self {
         let mut table = Table::new(me);
         let empty = table.view(std::iter::empty(), paths);
-        let record = Record::sign(&key, &room, me, 1, Vec::new());
+        let record = Record::sign(&key, &name, me, 1, Vec::new());
         table.update(Arc::new(record), &empty, Duration::ZERO);
         Self {
             key,
-            room,
+            name,
             me,
             topology,
             paths,
@@ -176,7 +183,7 @@ impl Controller {
             last_attempt: 0,
             connections: BTreeMap::new(),
             contacts: BTreeMap::new(),
-            signaling: false,
+            online: false,
             list_at: Duration::ZERO,
             publish_at: None,
             heal_at: None,
@@ -210,9 +217,9 @@ impl Controller {
         self.tick(now);
     }
 
-    /// The signaling server can be used, or no longer.
-    pub fn on_signaling(&mut self, up: bool, now: Duration) {
-        self.signaling = up;
+    /// Peers can be dialed, or no longer.
+    pub fn on_online(&mut self, up: bool, now: Duration) {
+        self.online = up;
         self.list_at = now;
         self.tick(now);
     }
@@ -226,7 +233,7 @@ impl Controller {
     /// Somebody calls, and says who it is. If that is accepted, the attempt has started.
     pub fn on_call(&mut self, from: PeerAddress, now: Duration) -> Result<AttemptId, Refusal> {
         if from == self.me {
-            return Err(Refusal::NotWelcome);
+            return Err(Refusal::Myself);
         }
         let others = self.engaged().filter(|peer| *peer != from);
         let others = others.collect::<BTreeSet<_>>().len();
@@ -298,7 +305,7 @@ impl Controller {
             let known = self.table.contains(author);
             if self.table.update(Arc::clone(record), &self.view, now) {
                 if !known {
-                    // Only the signaling server can introduce it, so ask soon.
+                    // It can only be dialed once it is listed, so ask soon.
                     self.list_at = self.list_at.min(now + FIRST_RETRY);
                 }
                 // The author sends it to those it is connected to by itself.
@@ -367,7 +374,7 @@ impl Controller {
         }
         self.contacts.retain(|peer, _| self.table.contains(*peer));
         self.shed(now);
-        if self.signaling {
+        if self.online {
             let missing = self.dial_missing(now);
             if self.list_at <= now {
                 let (soon, later) = LIST_INTERVAL;
@@ -526,7 +533,7 @@ impl Controller {
     fn publish(&mut self, version: u64, now: Duration) {
         self.publish_at = None;
         let peers = self.connections.keys().copied().take(MAX_PEERS).collect();
-        let record = Record::sign(&self.key, &self.room, self.me, version, peers);
+        let record = Record::sign(&self.key, &self.name, self.me, version, peers);
         self.table.update(Arc::new(record), &self.view, now);
         for connection in self.connections.values_mut() {
             connection.owed.insert(self.me);

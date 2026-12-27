@@ -28,6 +28,14 @@ use wasm_bindgen_test::wasm_bindgen_test as test;
 
 const TTL_MS: u32 = 20_000;
 
+/// An address, as the protocol has it.
+fn wire(address: signaling::PeerAddress) -> v1::PeerAddress {
+    v1::PeerAddress {
+        peer_id: address.peer.to_bytes().to_vec().into(),
+        session_id: address.session.as_millis(),
+    }
+}
+
 fn advertised(ttl_ms: u32) -> FromServer {
     FromServer::Advertised(v1::Advertised {
         room: "room".into(),
@@ -74,7 +82,7 @@ fn closed(cause: CloseCause) -> LinkSeen {
 async fn expect_advert(server: &mut Server) {
     let expected = FromClient::Advertise(v1::Advertise {
         room: "room".into(),
-        address: Some(address(1, 100).into()),
+        address: Some(wire(address(1, 100))),
     });
     assert_eq!(server.next().await, expected);
 }
@@ -348,7 +356,7 @@ async fn listing_needs_no_advert_and_tells_sessions_apart() {
     let peers = vec![address(2, 200), address(2, 201), address(3, 300)];
     server.send(FromServer::PeerList(v1::PeerList {
         room: "room".into(),
-        peers: peers.iter().copied().map(Into::into).collect(),
+        peers: peers.iter().copied().map(wire).collect(),
     }));
     let Seen::Peers(listed, found) = seen.next().await else {
         panic!("not a list");
@@ -365,7 +373,7 @@ async fn a_bad_entry_does_not_spoil_a_list() {
     };
     server.send(FromServer::PeerList(v1::PeerList {
         room: "room".into(),
-        peers: vec![bad, address(2, 200).into()],
+        peers: vec![bad, wire(address(2, 200))],
     }));
     let Seen::Peers(_, found) = seen.next().await else {
         panic!("not a list");
@@ -387,7 +395,7 @@ async fn two_clients_talk_over_a_link() {
     let (link, dial) = join(dialing, answer_dial(&mut caller_server, 7)).await;
     let link = link.unwrap();
     assert_eq!(dial.room, "room");
-    assert_eq!(dial.address, Some(address(2, 201).into()));
+    assert_eq!(dial.address, Some(wire(address(2, 201))));
     assert_eq!(link.lifetime(), Duration::from_secs(20));
 
     // The first message is there before the link is accepted.

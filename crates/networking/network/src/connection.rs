@@ -1,17 +1,18 @@
 //! One attempt to connect, from the first message until the connection is gone.
 //!
-//! Each runs as a task of its own, and tells the driver twice: when the other peer has
-//! proven who it is, and at the end.
+//! The mesh decides that there should be one, and when to close it. Each runs as a task of
+//! its own, and tells the driver when it is ready and when it has ended.
 
 use std::convert::Infallible;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bytes::Bytes;
-use crypto::peer_key::PeerKey;
+use crypto::peer_key::{PeerId, PeerKey};
 use identity::Identity;
-use signaling::{Client, PeerAddress, Room};
+use mesh::{Attempt, CloseReason, MeshHandle};
+use peer::PeerAddress;
+use signaling::{Client, Room};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{OwnedSemaphorePermit, oneshot, watch};
 use transport_rtc::{
@@ -19,18 +20,14 @@ use transport_rtc::{
     SessionDescription,
 };
 
-use crate::controller::{AttemptId, Refusal};
 use crate::driver::Event;
 use crate::gate::{ChannelEvent, Gate, Handlers};
 use crate::introduction::Conversation;
-use crate::wire::Setup;
-use crate::{CHANNEL, PeerError, runtime};
+use crate::wire::{Refusal, Setup};
+use crate::{PeerError, runtime};
 
 /// How long a connection without contact is kept, as it may come back.
 const RECOVERY: Duration = Duration::from_secs(5);
-
-/// How many bytes on the mesh's own channel can wait for the driver, for each connection.
-const MAX_BACKLOG_BYTES: usize = 4 * 1024 * 1024;
 
 /// What is the same for all connections.
 pub(crate) struct Context {
@@ -39,16 +36,8 @@ pub(crate) struct Context {
     pub room: Room,
     pub transport: PeerConfig,
     pub handlers: Handlers,
+    pub mesh: MeshHandle,
     pub events: UnboundedSender<Event>,
-}
-
-/// What belongs to one attempt.
-pub(crate) struct Attempt {
-    pub id: AttemptId,
-    pub peer: PeerAddress,
-    pub gate: Arc<Gate>,
-    /// Ends the attempt when the other half is dropped.
-    pub cancelled: oneshot::Receiver<()>,
 }
 
 /// Which side this is.
@@ -57,37 +46,37 @@ pub(crate) enum Role {
     Called { talk: Conversation, offer: String },
 }
 
-/// The channels of a connection: the mesh's own, and those of the other subsystems.
-pub(crate) struct Channels {
-    pub mesh: Channel,
-    pub others: Vec<Channel>,
+/// A connection on which every channel is open, and the other peer has proven who it is.
+pub(crate) struct Ready {
+    pub gate: Arc<Gate>,
+    /// Those of the other subsystems.
+    pub channels: Vec<Channel>,
 }
 
 /// Run an attempt to its end.
 pub(crate) async fn run(context: Arc<Context>, attempt: Attempt, role: Role) {
-    let Attempt {
-        id,
-        peer: remote,
-        gate,
-        mut cancelled,
-    } = attempt;
     let connection = OnceLock::new();
     let reason = tokio::select! {
         biased;
-        _ = &mut cancelled => None,
-        result = stay_connected(&context, id, remote, &gate, role, &connection) => {
-            match result {
-                Err(reason) => Some(reason),
-            }
+        reason = attempt.closed() => match reason {
+            CloseReason::Decided => None,
+            CloseReason::Protocol(reason) => Some(PeerError::Protocol(reason)),
+            CloseReason::TooMuch => Some(PeerError::TooMuch),
+            _ => Some(PeerError::Lost),
+        },
+        result = stay_connected(&context, &attempt, role, &connection) => match result {
+            Err(reason) => Some(reason),
         }
     };
     if let Some(connection) = connection.get() {
         Peer::close(connection).await;
     }
-    let _ = context.events.send(Event::Ended { id, reason });
+    let (id, peer) = (attempt.id(), attempt.peer());
+    drop(attempt);
+    let _ = context.events.send(Event::Ended { id, peer, reason });
 }
 
-/// Wait for a caller to say who it is, and run the attempt if the driver agrees.
+/// Wait for a caller to say who it is, and run the attempt if the mesh agrees.
 ///
 /// The permit is given back once the caller has said it.
 pub(crate) async fn answer(
@@ -100,29 +89,44 @@ pub(crate) async fn answer(
         return;
     };
     drop(permit);
-    let (reply, answer) = oneshot::channel();
-    let _ = context.events.send(Event::Called { from, reply });
-    match answer.await {
-        Ok(Ok(attempt)) => run(context, attempt, Role::Called { talk, offer: sdp }).await,
-        Ok(Err(refusal)) => {
-            let _ = talk.send(Setup::Refuse(Some(refusal)));
+    let refusal = if is_admitted(&context, from.peer).await {
+        match context.mesh.accept(from).await {
+            Ok(attempt) => {
+                let _ = context.events.send(Event::Answering);
+                let role = Role::Called { talk, offer: sdp };
+                return run(context, attempt, role).await;
+            }
+            Err(mesh::Refusal::Full) => Some(Refusal::Full),
+            Err(mesh::Refusal::Myself) => Some(Refusal::NotWelcome),
+            Err(_) => None,
         }
-        // The mesh is closing.
-        Err(_) => {}
-    }
+    } else {
+        Some(Refusal::NotWelcome)
+    };
+    let _ = talk.send(Setup::Refuse(refusal));
+}
+
+/// Ask the driver, as only it calls the handler.
+async fn is_admitted(context: &Context, peer: PeerId) -> bool {
+    let (reply, answer) = oneshot::channel();
+    let _ = context.events.send(Event::Admits { peer, reply });
+    // Without an answer, the network is closing.
+    answer.await.unwrap_or(false)
 }
 
 async fn stay_connected(
     context: &Context,
-    id: AttemptId,
-    remote: PeerAddress,
-    gate: &Arc<Gate>,
+    attempt: &Attempt,
     role: Role,
     connection: &OnceLock<Peer>,
 ) -> Result<Infallible, PeerError> {
+    let remote = attempt.peer();
     // Dial first, as this fails most often.
     let (mut talk, offer) = match role {
         Role::Caller(client) => {
+            if !is_admitted(context, remote.peer).await {
+                return Err(PeerError::NotAdmitted);
+            }
             let talk = Conversation::dial(&client, &context.room, remote).await?;
             (talk, None)
         }
@@ -136,23 +140,17 @@ async fn stay_connected(
 
     let identity = Identity::open(peer).await?;
     let (signals, mut signal) = unbounded_channel();
-    let mesh = MeshEvents {
-        id,
-        events: context.events.clone(),
-        signals: signals.clone(),
-        backlog: Arc::default(),
-    };
-    let mesh = peer.open_channel(&CHANNEL, mesh).await?;
-    let mut others = Vec::new();
+    attempt.open(peer).await?;
+    let gate = Arc::new(Gate::new(Arc::clone(&context.handlers)));
+    let mut channels = Vec::new();
     for (index, (config, _)) in context.handlers.iter().enumerate() {
         let handler = Guarded {
-            gate: Arc::clone(gate),
+            gate: Arc::clone(&gate),
             index,
             signals: signals.clone(),
         };
-        others.push(peer.open_channel(config, handler).await?);
+        channels.push(peer.open_channel(config, handler).await?);
     }
-    let channels = Channels { mesh, others };
 
     if let Some(offer) = offer {
         let answer = peer.accept_offer(SessionDescription::offer(offer)).await?;
@@ -164,7 +162,7 @@ async fn stay_connected(
     let prove = async {
         let expected = Some(remote.peer);
         identity.exchange(peer, &context.key, expected).await?;
-        wait_until_open(&mut signal, 1 + channels.others.len()).await
+        wait_until_open(&mut signal, channels.len()).await
     };
     tokio::select! {
         result = prove => result?,
@@ -173,7 +171,15 @@ async fn stay_connected(
     }
     drop(talk);
 
-    let _ = context.events.send(Event::Proven { id, channels });
+    // Again, as this can have changed.
+    if !is_admitted(context, remote.peer).await {
+        return Err(PeerError::NotAdmitted);
+    }
+    let _ = context.events.send(Event::Ready {
+        id: attempt.id(),
+        ready: Ready { gate, channels },
+    });
+    attempt.proven();
     tokio::select! {
         () = lost(&mut states) => Err(PeerError::Lost),
         reason = broken(&mut signal) => Err(reason),
@@ -326,58 +332,6 @@ impl transport_rtc::ChannelHandler for Guarded {
 
     fn on_writable(&self) {
         self.push(ChannelEvent::Writable);
-    }
-
-    fn on_close(&self) {
-        let _ = self.signals.send(Signal::Broken(PeerError::Lost));
-    }
-}
-
-/// Events of the mesh's own channel, which go to the driver.
-struct MeshEvents {
-    id: AttemptId,
-    events: UnboundedSender<Event>,
-    signals: UnboundedSender<Signal>,
-    backlog: Arc<AtomicUsize>,
-}
-
-/// Counts a message as waiting until it is dropped.
-pub(crate) struct Waiting {
-    backlog: Arc<AtomicUsize>,
-    bytes: usize,
-}
-
-impl Drop for Waiting {
-    fn drop(&mut self) {
-        self.backlog.fetch_sub(self.bytes, Ordering::SeqCst);
-    }
-}
-
-impl transport_rtc::ChannelHandler for MeshEvents {
-    fn on_open(&self) {
-        let _ = self.signals.send(Signal::Opened);
-    }
-
-    fn on_message(&self, message: Bytes) {
-        // Empty ones take room too.
-        let bytes = message.len() + size_of::<Event>();
-        let waiting = Waiting {
-            backlog: Arc::clone(&self.backlog),
-            bytes,
-        };
-        if self.backlog.fetch_add(bytes, Ordering::SeqCst) + bytes > MAX_BACKLOG_BYTES {
-            let _ = self.signals.send(Signal::Broken(PeerError::TooMuch));
-            return;
-        }
-        let _ = self.events.send(Event::Message {
-            id: self.id,
-            message,
-            waiting,
-        });
-    }
-
-    fn on_writable(&self) {
-        let _ = self.events.send(Event::Writable { id: self.id });
     }
 
     fn on_close(&self) {

@@ -16,6 +16,7 @@ stand until a record here replaces them.
 - [0051: Signaling server: connections share a directory and mailboxes](0051-signaling-server.md)
 - [0052: Identity exchange: a channel of its own, and one call](0052-identity-exchange.md)
 - [0053: Mesh: settings for a topology, and signed lists of connections](0053-mesh-topology.md)
+- [0054: Network client: the mesh decides, its caller connects](0054-network-client.md)
 
 ## Data channels
 

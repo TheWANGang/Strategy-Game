@@ -21,6 +21,7 @@ use tokio::sync::oneshot;
 use transport_ws::{MaybeSend, MaybeSync, Socket};
 
 use crate::client::Outbound;
+use crate::types::{from_wire, to_wire};
 use crate::{
     ClientConfig, CloseCause, CloseReason, Error, IncomingLink, Link, LinkHandler, PeerAddress,
     RejectReason, Result, Room, SignalingHandler, runtime,
@@ -283,7 +284,7 @@ impl<S: Socket + MaybeSend + MaybeSync + 'static> Driver<S> {
     fn send_advert(&self, room: &Room) -> Result<()> {
         self.send(Body::Advertise(v1::Advertise {
             room: room.as_str().into(),
-            address: Some(self.address.into()),
+            address: Some(to_wire(self.address)),
         }))
     }
 
@@ -388,7 +389,7 @@ impl<S: Socket + MaybeSend + MaybeSync + 'static> Driver<S> {
         let peers: Vec<PeerAddress> = list
             .peers
             .into_iter()
-            .filter_map(|peer| peer.try_into().ok())
+            .filter_map(|peer| from_wire(&peer).ok())
             .collect();
         let all_valid = peers.len() == count;
         self.handler.on_peer_list(&room, peers);
@@ -407,7 +408,7 @@ impl<S: Socket + MaybeSend + MaybeSync + 'static> Driver<S> {
         let sent = self.send(Body::Dial(v1::Dial {
             nonce,
             room: room.as_str().into(),
-            address: Some(address.into()),
+            address: Some(to_wire(address)),
         }));
         if let Err(error) = sent {
             let _ = dial.reply.send(Err(error));

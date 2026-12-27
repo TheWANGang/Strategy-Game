@@ -3,22 +3,20 @@
 use std::sync::Arc;
 
 use crypto::peer_key::{PeerId, PeerKey};
-use signaling::{PeerAddress, Room, SessionId};
-use transport_rtc::IceServer;
+use peer::{PeerAddress, SessionId};
+
+use crate::{Error, Result};
 
 /// Settings for a [`Mesh`](crate::Mesh). [`Config::new`] has the usual ones.
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// `wss:` URL of the signaling server.
-    pub server: String,
-    /// The room the peers of this mesh meet in.
-    pub room: Room,
+    /// What this mesh is called, the same for all its peers. What a peer says in one mesh
+    /// counts for nothing in another.
+    pub name: Arc<str>,
     /// This peer's key.
     pub key: Arc<PeerKey>,
     /// This run of the program.
     pub session: SessionId,
-    /// STUN and TURN servers.
-    pub ice_servers: Vec<IceServer>,
     /// Which connections to aim for.
     pub topology: Topology,
     /// How many paths to a peer [`PeerTable::paths`](crate::PeerTable::paths) returns at
@@ -27,20 +25,13 @@ pub struct Config {
 }
 
 impl Config {
-    /// Meet in this room, as this peer, and connect to everybody.
+    /// Take part in this mesh, as this peer, and connect to everybody.
     #[must_use]
-    pub fn new(
-        server: impl Into<String>,
-        room: Room,
-        key: Arc<PeerKey>,
-        session: SessionId,
-    ) -> Self {
+    pub fn new(name: impl Into<Arc<str>>, key: Arc<PeerKey>, session: SessionId) -> Self {
         Self {
-            server: server.into(),
-            room,
+            name: name.into(),
             key,
             session,
-            ice_servers: Vec::new(),
             topology: Topology::full(),
             paths: 3,
         }
@@ -115,5 +106,15 @@ impl Topology {
             leader: Some(leader),
             ..self
         }
+    }
+
+    /// Whether these settings make sense.
+    pub(crate) fn check(&self) -> Result<()> {
+        if self.min > self.max {
+            return Err(Error::InvalidConfig(
+                "the topology has a minimum above its maximum".into(),
+            ));
+        }
+        Ok(())
     }
 }
