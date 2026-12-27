@@ -3,20 +3,19 @@
 A relaxed strategy game in slow real time, or by turns, with hidden information, written in Rust, playable
 natively. Mesh transport is specified in [docs/net](docs/net/README.md).
 
-## Play the town-building demo
+## Play it
 
-**[Play it in the browser](https://thewangang.github.io/Strategy-Game/main/?town=1)** (needs WebGPU: a recent Chrome or Edge, or Safari 26), or run it
+**[Play it in the browser](https://thewangang.github.io/Strategy-Game/main/)** (needs WebGPU: a recent Chrome or Edge, or Safari 26), or run it
 yourself, which is faster.
 
-There is a playable demo about running a small medieval town. You need
-[Rust](https://rustup.rs). On macOS or Linux:
+You lead a band of settlers through a generated world, choose where to stay, and build up a medieval village there,
+alone or with others. You need [Rust](https://rustup.rs):
 
 ```bash
-VIEWER_TOWN=1 cargo run --profile fast --manifest-path apps/game/Cargo.toml -- continents 42
+cargo run --profile fast --manifest-path apps/game/Cargo.toml --features net
 ```
 
-The first build takes a few minutes. On Windows, leave out `VIEWER_TOWN=1` and click **Play the
-village demo** in the World panel instead. The game starts paused: press Space to begin.
+The first build takes a few minutes. `--features net` is for playing together. The game opens on its main menu.
 
 How to play, what is done and what comes next: [docs/iulia-demo](docs/iulia-demo/README.md).
 

@@ -23,6 +23,7 @@ use super::lanes::Aboard;
 use super::laws::Laws;
 use super::loyalty::{Change, Tie};
 use super::merchants::{Deal, Merchant};
+use super::refugees::{Refuge, Trek};
 use super::region::{Regions, Stir};
 use super::requests::Request;
 use super::roads::{Road, RoadKind};
@@ -121,6 +122,8 @@ pub struct News {
     pub works: Vec<Wrought>,
     /// Of the scouts.
     pub scouts: Vec<ScoutNews>,
+    /// Of those who have left their homes.
+    pub refugees: Vec<Trek>,
 }
 
 /// The villages and what is on the roads between them.
@@ -140,7 +143,10 @@ pub struct County {
     /// The longest ago first.
     pub(super) requests: Vec<Request>,
     /// The numbers of the villages that are not the player's.
-    neighbours: Vec<usize>,
+    pub(super) neighbours: Vec<usize>,
+    /// Those of them that are another player's (others.rs).
+    #[serde(default)]
+    pub(super) others: Vec<usize>,
     /// Each town that was given to a governor, and the town the governor is mayor of.
     pub(super) given: Vec<(usize, usize)>,
     pub(super) decrees: Vec<Standing>,
@@ -164,6 +170,8 @@ pub struct County {
     pub(super) scouts: Vec<Scouts>,
     #[serde(default)]
     pub(super) voyages: Vec<Voyage>,
+    #[serde(default)]
+    pub(super) refuge: Refuge,
 }
 
 impl County {
@@ -179,6 +187,7 @@ impl County {
             merchants: Vec::new(),
             requests: Vec::new(),
             neighbours: Vec::new(),
+            others: Vec::new(),
             given: Vec::new(),
             decrees: Vec::new(),
             ties: Vec::new(),
@@ -194,6 +203,7 @@ impl County {
             known: None,
             scouts: Vec::new(),
             voyages: Vec::new(),
+            refuge: Refuge::default(),
         }
     }
 
@@ -343,7 +353,7 @@ impl County {
     }
 
     /// Sends `amount` of a good on its way. A neighbour takes only what it asks for, and puts by
-    /// the money for it at once. One that was the player's also takes gifts. No time passes.
+    /// the money for it at once. One that was the player's, or is another player's, also takes gifts. No time passes.
     ///
     /// # Errors
     /// Returns why it could not be sent; the state is then unchanged.
@@ -366,7 +376,7 @@ impl County {
             let left = self.still_asked(to, good);
             let each = self.request(to, good).map_or(0, |r| r.pays);
             let purse = self.towns[to].treasury();
-            if self.has_left(to) {
+            if self.has_left(to) || self.is_others(to) {
                 let buys = purse.checked_div(each).unwrap_or(0);
                 pays = amount.min(left).min(buys) * each;
             } else if amount > left {
@@ -418,9 +428,15 @@ impl County {
         let mut events = Vec::new();
         // The player has one treasury: it goes round the villages, and all know what is in it.
         let mut treasury = self.towns[self.seat()].treasury();
+        let tomorrow = self.today() + 1;
         for k in 0..self.towns.len() {
-            let is_players = self.is_players(k);
+            let (is_players, is_others) = (self.is_players(k), self.is_others(k));
             let t = &mut self.towns[k];
+            // Its day passes in its player's county.
+            if is_others {
+                t.tick = t.tick.max(tomorrow);
+                continue;
+            }
             if is_players {
                 t.set_treasury(treasury);
             }
@@ -485,6 +501,7 @@ impl County {
         changed.extend(left.into_iter().map(|k| (k, Change::Left)));
         let roads = self.work_on_roads();
         let scouts = self.scouts_go_on();
+        let refugees = self.refugees_go_on();
         News {
             events,
             delivered,
@@ -497,6 +514,7 @@ impl County {
             stirs,
             works,
             scouts,
+            refugees,
         }
     }
 
@@ -539,6 +557,9 @@ impl County {
         for k in &self.neighbours {
             h.write_u64(*k as u64);
         }
+        for k in &self.others {
+            h.write_u64(*k as u64 + 1);
+        }
         for m in &self.merchants {
             h.write_u64(m.from as u64);
             h.write_u64(m.to as u64);
@@ -569,6 +590,7 @@ impl County {
         }
         self.known.hash_into(&mut h);
         self.scouts.hash_into(&mut h);
+        self.refuge.hash_into(&mut h);
         h.finish()
     }
 }

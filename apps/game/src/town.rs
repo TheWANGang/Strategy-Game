@@ -1,4 +1,4 @@
-//! The village demo (ADR 0032): `sim::town` played on the first settlement of the world, and on
+//! The game of the villages (ADR 0032): `sim::town` played on the first settlement of the world, and on
 //! those that the player founds in the parcels next to it, with roads between them. A neighbour
 //! that is not the player's lives in one of those parcels from the start.
 //!
@@ -17,6 +17,7 @@ use sim::town::loyalty::Rank;
 use sim::town::market::{Books, COIN, FAIR_DAYS, MOST_PAY, POCKET, expects};
 use sim::town::merchants::{CARRIES, MERCHANTS_PURSE, Merchant};
 use sim::town::palace::Grade;
+use sim::town::orders::Order;
 use sim::town::requests::{MOST_ASKED, Request};
 use sim::town::roads::{CART_ROAD_CARRIES, CARTS_GO_FURTHER, GREAT_ROAD_CARRIES, GREAT_ROADS_GO_FURTHER, BOAT_CARRIES, BOAT_DAYS, BOAT_LOADS_DAYS, BOAT_WOOD, ImproveError, MOST_BOATS, RoadKind, TRACK_CARRIES};
 use sim::town::lanes::BoatError;
@@ -37,14 +38,18 @@ mod hand;
 mod laws;
 mod ledger;
 mod loyalty;
+mod orders;
 mod realm;
 mod reasons;
+mod refugees;
 mod regions;
 pub mod save;
 pub mod scouts;
 mod seasons;
 mod shares;
 mod towns;
+pub mod players;
+pub mod together;
 mod turns;
 mod views;
 mod voyages;
@@ -52,6 +57,8 @@ mod watch;
 mod workplace;
 mod wishes;
 mod works;
+
+pub(crate) use ledger::{card, heading, look_rows};
 
 use crate::cdlod::settlement::{Behind, CATHEDRAL_LEVEL, GOVERNORS_LEVEL, GRANARY_LEVEL, GREEN_LEVEL, HALL_LEVEL, PALACE_LEVEL, ParcelState, Purpose, ROYAL_LEVEL, Site, SiteKind};
 use crate::cdlod::grounds::Fishing;
@@ -241,8 +248,15 @@ impl Plot {
 }
 
 /// What the villages are called: placeholders, until places have names.
-const NAMES: [&str; 8] =
-    ["Ashby", "Millbrook", "Thornwick", "Elmsford", "Hartwell", "Oakhollow", "Wrenfield", "Stonebridge"];
+const NAMES: [&str; 16] =
+    ["Ashby", "Millbrook", "Thornwick", "Elmsford", "Hartwell", "Oakhollow", "Wrenfield", "Stonebridge",
+     "Fernhill", "Gorsley", "Kestrelby", "Larkmoor", "Maplewick", "Netherford", "Pinecombe", "Rushbourne"];
+
+fn a_name(number: usize) -> String {
+    let name = NAMES[number % NAMES.len()];
+    if number < NAMES.len() { name.into() } else { format!("{name} {}", number / NAMES.len() + 1) }
+}
+
 /// After the name of a village that is not the player's.
 const NEIGHBOUR: &str = " (NPC)";
 /// How much of a good one click sends; the last button sends all there is.
@@ -272,6 +286,8 @@ struct Village {
     grounds: Vec<Fishing>,
     /// The ways by water from here to the villages there were before, by their numbers.
     lanes: Vec<(usize, Vec<DVec2>)>,
+    /// The player who has it, if it is not this one's, or had it when they were last here.
+    whose: Option<together::Whose>,
 }
 
 /// A part of a way from one village to another: over one road, or one lane.
@@ -288,9 +304,8 @@ impl Village {
             let purpose = if site.is_field() { Purpose::Farmland } else { Purpose::Residential };
             Plot { shown: ParcelState::sound(purpose, 0), site }
         };
-        let name = NAMES[number % NAMES.len()];
         Self {
-            name: if number < NAMES.len() { name.into() } else { format!("{name} {}", number / NAMES.len() + 1) },
+            name: a_name(number),
             from,
             settlement: v.settlement,
             hearth: v.hearth,
@@ -302,8 +317,10 @@ impl Village {
             dress: Climate::default().into(),
             grounds: v.grounds,
             lanes: Vec::new(),
+            whose: None,
         }
     }
+
     /// Who is to be seen here, if that has changed. The rules know only groups; here
     /// there is a body for each of their people, and as few as can be change job or house at a
     /// time, since whoever does is somewhere else at once.
@@ -422,6 +439,11 @@ pub struct TownPlay {
     table: Option<ambitions::Table>,
     turns: Turns,
     watch: watch::Watch,
+    /// The other players, those who are here and those who are away.
+    pub others: players::Others,
+    /// Since each of them has gone, if they have.
+    apart: std::collections::BTreeMap<String, together::Apart>,
+    /// Whether somebody can join, and how.
     heard: loyalty::Heard,
     court: crown::Court,
     /// What the player's towns are together, as last told.
@@ -489,6 +511,8 @@ impl TownPlay {
             table: None,
             turns: Turns::default(),
             watch: watch::Watch::default(),
+            apart: std::collections::BTreeMap::new(),
+            others: players::Others::default(),
             heard: loyalty::Heard::default(),
             court: crown::Court::default(),
             rank: Rank::default(),
@@ -628,10 +652,9 @@ impl TownPlay {
         let number = self.villages.len();
         let metres = length_m(&road);
         let seed = seed.wrapping_add(number as u64);
-        let (plots, waters) = (plots_of(&v, trees), waters_of(&v));
+        let land = self.lay(seed, &v, has, trees);
         if let Some((from, past)) = self.left.take() {
-            if self.county.settle(from, past, seed, plots, has, metres).is_ok() {
-                self.county.towns[number].set_waters(waters);
+            if self.bid(Order::Settle { from, past, road_m: metres, land }).is_ok() {
                 self.add_village(v, Some((past.unwrap_or(from), road)));
                 self.set_climate(climate);
                 let text = format!("Founded by settlers from {}. {} leads them", self.villages[from].name, self.keepers_name(number));
@@ -641,11 +664,10 @@ impl TownPlay {
             return false;
         }
         let (from, past) = (self.here, self.search.past);
-        if let Err(why) = self.county.found(from, past, seed, plots, has, metres) {
-            self.refusal = Some(cannot_found(why));
+        self.want(Order::Found { from, past, road_m: metres, land });
+        if self.county.towns.len() == number {
             return false;
         }
-        self.county.towns[number].set_waters(waters);
         self.add_village(v, Some((past.unwrap_or(from), road)));
         self.set_climate(climate);
         self.write(number, format!("Founded from {}", self.villages[from].name), Tone::Good);
@@ -654,7 +676,8 @@ impl TownPlay {
         true
     }
 
-    /// The county has a village more: this is it, with the ways that boats could take from it.
+    /// The county has a village more: this is it, with the ways that boats could take from it. The
+    /// rules know those already if it was founded by an order.
     fn add_village(&mut self, mut v: PlayedVillage, from: Option<(usize, Vec<DVec2>)>) {
         let number = self.villages.len();
         let lanes = std::mem::take(&mut v.lanes);
@@ -663,7 +686,16 @@ impl TownPlay {
         for (to, line) in &lanes {
             self.county.add_lane(*to, number, length_m(line));
         }
-        self.villages.push(Village { lanes, ..Village::new(number, v, from) });
+        let name = self.free_name(number);
+        self.villages.push(Village { lanes, name, ..Village::new(number, v, from) });
+    }
+
+    /// A name for a village with that number which no other one has.
+    fn free_name(&self, number: usize) -> String {
+        let taken = |n: &String| self.villages.iter().enumerate().any(|(k, v)| k != number && together::bare(&v.name) == n);
+        // Players who settle at the same time do not all begin with the same one.
+        let own = self.villages.iter().take(number).filter(|v| v.whose.is_none()).count();
+        (own + 2 * usize::from(self.others.seat)..).map(a_name).find(|n| !taken(n)).unwrap_or_default()
     }
 
     /// There is a village at the end of `road` from the first that is not the player's.
@@ -671,6 +703,7 @@ impl TownPlay {
         let number = self.villages.len();
         let mut town = Town::settled(seed.wrapping_add(number as u64), plots_of(&v, trees), has);
         town.set_waters(waters_of(&v));
+        town.tick = self.today();
         self.county.add_neighbour(town, length_m(&road));
         self.add_village(v, Some((0, road)));
         self.villages[number].name += NEIGHBOUR;
@@ -682,6 +715,7 @@ impl TownPlay {
         let number = self.villages.len();
         let mut town = Town::settled(seed.wrapping_add(number as u64), plots_of(&v, trees), has);
         town.set_waters(waters_of(&v));
+        town.tick = self.today();
         self.county.add_overseas(town);
         self.add_village(v, None);
         let name = self.villages[number].name.clone();
@@ -842,14 +876,14 @@ impl TownPlay {
         (days / f64::from(m.days)).min(1.0)
     }
 
-    /// The merchants, for the map.
+    /// The merchants, for the map, and those who have left their homes.
     pub fn merchants(&self) -> Vec<Caravan> {
         let all = self.county.merchants().iter().zip(0..);
         let caravan = |(m, id): (&Merchant, u32)| {
             let (towns, share) = self.on_foot(&self.legs_now(m.from, m.to), self.merchant_come(m)).unwrap_or_default();
             Caravan { id, towns, share, market: m.is_in().map(|k| self.villages[k].hearth), laden: m.load() > 0 }
         };
-        all.map(caravan).collect()
+        all.map(caravan).chain(self.wanderers()).collect()
     }
 
     /// The village the player is looking after now.
@@ -883,6 +917,11 @@ impl TownPlay {
         self.villages[self.here].hearth
     }
 
+    /// The same for the renderer, by its number there.
+    pub fn home_settlement(&self) -> usize {
+        self.villages[self.here].settlement
+    }
+
     /// Says what climate the last village lies in, which for now decides how its people like
     /// things to look.
     pub fn set_climate(&mut self, climate: Climate) {
@@ -893,7 +932,8 @@ impl TownPlay {
 
     /// How many days have passed in all.
     fn today(&self) -> u64 {
-        self.county.towns[0].tick
+        // Another player's towns may be a day ahead.
+        self.county.towns[self.county.seat()].tick
     }
 
     /// What the world round the towns shows of the year.
@@ -903,18 +943,26 @@ impl TownPlay {
 
     /// Lets `dt` seconds pass.
     pub fn advance(&mut self, dt: f32) {
-        let Some((days, pace)) = self.passing().filter(|_| !self.cards_wait()) else {
+        // Nobody holds up others with their cards.
+        let passing = self.passing().filter(|_| self.is_shared() || !self.cards_wait());
+        let behind = self.days_behind();
+        if passing.is_none() && behind == 0 {
             self.scouts_go(dt);
             return;
-        };
+        }
+        let (days, pace) = passing.unwrap_or_default();
         self.people_s += f64::from(dt.min(0.25) * pace);
         self.owed += dt * days;
+        if behind > 0 {
+            self.owed = behind as f32;
+        }
         for _ in 0..MOST_DAYS {
             if self.owed < 1.0 {
                 break;
             }
             self.owed -= 1.0;
             let news = self.county.step();
+            self.tell_others(&news.delivered);
             // What goes on at a neighbour's is its own affair.
             for (village, e) in news.events {
                 if self.county.is_players(village) {
@@ -934,7 +982,7 @@ impl TownPlay {
                 self.write(r.village, text, Tone::Trade);
             }
             for d in news.done {
-                let day = self.county.towns[0].tick;
+                let day = self.today();
                 self.tell(day, format!("It is done, as you decreed: {}", hall::lower_first(&decrees::decree_name(d))), Tone::Good);
             }
             for (kind, [a, b]) in news.roads {
@@ -944,7 +992,8 @@ impl TownPlay {
             }
             for d in news.delivered.into_iter().filter(|d| !d.for_works) {
                 if !self.county.is_players(d.to) {
-                    let text = format!("{} got {} {}, and paid {}", self.villages[d.to].name, d.amount, good_name(d.good).to_lowercase(), coins(d.pays));
+                    let paid = if d.pays > 0 { format!(", and paid {}", coins(d.pays)) } else { String::new() };
+                    let text = format!("{} got {} {}{paid}", self.villages[d.to].name, d.amount, good_name(d.good).to_lowercase());
                     self.write(d.from, text, Tone::Good);
                     continue;
                 }
@@ -964,9 +1013,10 @@ impl TownPlay {
                 self.works_heard(wrought);
             }
             self.scouts_heard(news.scouts);
+            self.refugees_heard(news.refugees);
             self.note_rank();
             self.judge_ambitions();
-            if self.turn_is_over() || self.evening() || self.cards_wait() {
+            if self.turn_is_over() || self.evening() || self.cards_wait() && !self.is_shared() {
                 self.owed = 0.0;
                 break;
             }
@@ -1106,15 +1156,6 @@ impl TownPlay {
         self.order_in(self.here, c);
     }
 
-    /// An order for one village, whichever is turned to.
-    fn order_in(&mut self, village: usize, c: Command) {
-        // What jobs pay and what is taxed is the same in all villages.
-        let everywhere = matches!(c, Command::SetSalary { .. } | Command::SetAutoSalary { .. } | Command::SetSubsidy { .. } | Command::SetTax { .. });
-        let ours = (0..self.villages.len()).filter(|k| self.county.is_players(*k) && (everywhere || *k == village));
-        let refused = ours.collect::<Vec<_>>().into_iter().find_map(|k| self.county.towns[k].apply(&c).err().map(|why| (k, why)));
-        self.refusal = refused.map(|(k, why)| refusal(why, &self.county.towns[k]));
-    }
-
     /// The pointer is over this place on the ground, or not over the world at all.
     pub fn point_at(&mut self, at: Option<DVec2>) {
         // The nearest, as places can lie over each other.
@@ -1136,7 +1177,7 @@ impl TownPlay {
         self.point_at_towns(at);
         self.ground = at.filter(|_| self.tool == Some(Tool::Fish)).and_then(|at| self.ground_near(at));
         // A new village is no matter of plots.
-        let Some(p) = at.filter(|_| !matches!(self.tool, Some(Tool::Found | Tool::Fish)) && !self.desk.away) else {
+        let Some(p) = at.filter(|_| !matches!(self.tool, Some(Tool::Found | Tool::Fish)) && !self.desk.away && !self.is_private()) else {
             self.hover = None;
             return;
         };
@@ -1296,7 +1337,7 @@ impl TownPlay {
                 let (text, tone) = if land < LEAST_LAND { ("No room for a yard".into(), Tone::Plain) } else { (format!("{land} m² for a yard"), Tone::Trade) };
                 label(painter, pen, to_screen(plot.site.middle), text, tone);
             }
-            if let Some(b) = on.filter(|_| !far && (self.labels || hovered)) {
+            if let Some(b) = on.filter(|_| !far && !self.is_private() && (self.labels || hovered)) {
                 let ruin = self.town().is_ruin(&b);
                 let text = if b.kind == BuildingKind::Urban && b.is_finished() {
                     if !hovered {
@@ -1326,7 +1367,7 @@ impl TownPlay {
         for (k, (v, t)) in self.villages.iter().zip(&self.county.towns).enumerate().filter(|(_, (v, _))| self.labels && self.knows(v.hearth)) {
             let ours = self.county.is_players(k);
             if far {
-                village_label(painter, pen.dressed(v.dress), to_screen(v.hearth), &v.name, t, ours);
+                village_label(painter, pen.dressed(v.dress), to_screen(v.hearth), &v.name, (!self.is_closed(k)).then_some(t), ours);
             } else if k != self.here || self.desk.away {
                 label(painter, pen, to_screen(v.hearth), v.name.clone(), Tone::Plain);
             }
@@ -1369,6 +1410,7 @@ impl TownPlay {
         if self.labels {
             self.settlers_mark(painter, pen, &to_screen);
             self.bound_mark(painter, pen, &to_screen);
+            self.refugees_mark(painter, pen, &to_screen);
         }
         if far || !self.labels {
             return;
@@ -1570,7 +1612,9 @@ pub fn no_room(why: NoRoom) -> String {
         NoRoom::Elsewhere => "Neither next door nor by water that boats get to".into(),
         NoRoom::Water => "Too wet here".into(),
         NoRoom::Near => "Too near another village".into(),
-        NoRoom::Cramped(plots, fields) => format!("Too cramped: {plots} of the {LEAST_PLOTS} plots and {fields} of the {LEAST_FIELDS} fields it takes"),
+        // Only what is missing.
+        NoRoom::Cramped(plots, _) if plots < LEAST_PLOTS => format!("Too cramped: room for {plots} of the {LEAST_PLOTS} buildings it takes"),
+        NoRoom::Cramped(_, fields) => format!("Too cramped: room for {fields} of the {LEAST_FIELDS} fields it takes"),
         NoRoom::Road => "There is a road in the way".into(),
         NoRoom::Unreached => "No road can get here, and no boat has a shore to land on".into(),
     }
@@ -1629,7 +1673,10 @@ pub fn trees_round(t: &Terrain, cell_m: f64, at: DVec2) -> f64 {
 
 /// A few words on the ground, on a slip of the ledger's paper so that they can be read on anything.
 pub fn label(painter: &egui::Painter, pen: Pen, at: egui::Pos2, text: String, tone: Tone) {
-    let colour = pen.p.tone(tone);
+    label_in(painter, pen, at, text, pen.p.tone(tone));
+}
+
+fn label_in(painter: &egui::Painter, pen: Pen, at: egui::Pos2, text: String, colour: egui::Color32) {
     let galley = painter.layout_no_wrap(text, pen.font(Face::Text, 16.0), colour);
     let at = egui::Align2::CENTER_CENTER.anchor_size(at, galley.size());
     slip(painter, pen, at.expand2(egui::vec2(6.0, 1.0)));
@@ -1641,16 +1688,18 @@ fn slip(painter: &egui::Painter, pen: Pen, at: egui::Rect) {
 }
 
 /// A village seen from far off: its name, and under it how many live there and how happy they are.
-/// One that is not the player's is dim.
-fn village_label(painter: &egui::Painter, pen: Pen, at: egui::Pos2, name: &str, t: &Town, ours: bool) {
+/// One that is not the player's is dim. Of another player's nothing more is known.
+fn village_label(painter: &egui::Painter, pen: Pen, at: egui::Pos2, name: &str, t: Option<&Town>, ours: bool) {
     let only = (!ours).then_some(pen.p.dim);
     let title = only.unwrap_or(pen.p.ink);
     let name = painter.layout_no_wrap(name.to_string(), pen.font(Face::Title, 23.0), title);
-    let (text, tone) = if t.population() == 0 {
-        ("Nobody lives here".to_string(), Tone::Poor)
-    } else {
-        let happy = t.happiness();
-        (format!("{} people · {}% happy", t.population(), happy.get() / 10), mood_name(Mood::at(happy)).1)
+    let (text, tone) = match t {
+        None => ("Another player's".to_string(), Tone::Plain),
+        Some(t) if t.population() == 0 => ("Nobody lives here".to_string(), Tone::Poor),
+        Some(t) => {
+            let happy = t.happiness();
+            (format!("{} people · {}% happy", t.population(), happy.get() / 10), mood_name(Mood::at(happy)).1)
+        }
     };
     let colour = only.unwrap_or(pen.p.tone(tone));
     let under = painter.layout_no_wrap(text, pen.font(Face::Text, 16.0), colour);
@@ -2315,7 +2364,7 @@ pub(crate) mod tests {
         p
     }
 
-    fn words(mut shown: egui::FullOutput) -> Vec<(String, egui::Pos2)> {
+    pub(crate) fn words(mut shown: egui::FullOutput) -> Vec<(String, egui::Pos2)> {
         fn within(s: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
             match s {
                 egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect().center())),
@@ -2484,7 +2533,7 @@ pub(crate) mod tests {
         desk.click(&mut p, "The town's own", 0.0);
         desk.click(&mut p, "Fjord", 0.0);
         assert_eq!((desk.look.size, desk.look.dress), (None, Some(Dress::Fjord)));
-        desk.click(&mut p, "End the demo", 0.0);
+        desk.click(&mut p, "Main menu", 0.0);
         assert!(desk.asks.end && !desk.asks.tools);
     }
 
@@ -4216,6 +4265,14 @@ pub(crate) mod tests {
                 p.put_tool_away();
                 p.go_to(1);
                 shoot(&mut p, "pc-neighbour", usual, PC);
+            });
+            s.spawn(move || {
+                let mut p = refugees::tests::play_asked_in();
+                shoot(&mut p, "pc-refugees", usual, PC);
+                p.open = false;
+                shoot(&mut p, "phone-refugees", usual, PHONE);
+                p.open_page(Page::People);
+                shoot(&mut p, "pc-refugees-rule", usual, PC);
             });
             s.spawn(move || {
                 let mut p = shares::tests::play_baking();

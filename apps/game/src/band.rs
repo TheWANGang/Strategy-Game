@@ -1,6 +1,6 @@
 //! Starting as a band (ADR 0027's first tier): a few people who walk the land until they settle.
 //! The rules are `sim::town::band`'s; this finds their way, shows them and takes the player's
-//! orders. Once they settle, the village demo (town.rs) goes on from there.
+//! orders. Once they settle, the game of the villages (town.rs) goes on from there.
 
 use std::collections::BTreeMap;
 
@@ -15,8 +15,11 @@ use crate::journey::{Change, Journey, point};
 use crate::lead::{Away, Lead, Led, Found, days, in_the_way, no_further, what_it_takes};
 use crate::saves;
 use crate::style::{Face, Pen, Tone};
+use crate::town::{card, heading};
 use crate::town::{DAY_S, PACES, RUSHES, SPEEDS, Spot, TURN_PACES, TURN_SPEEDS, Tempo, no_room, plan, rated_ground, land_names};
 use crate::town::scouts::{metres, sight_m};
+use crate::town::players::Others;
+use crate::town::together::{Walkers, Word};
 use crate::walk::{How, Land};
 use sim::town::scouts::{Known, VILLAGE_SIGHT_M};
 
@@ -42,6 +45,8 @@ struct Asking {
     at: DVec2,
     /// What came of it (`BandPlay::tried`), once it is known.
     answer: Option<(Option<Spot>, Option<NoRoom>)>,
+    /// It has to be tried out, perhaps once more.
+    open: bool,
     ratings: Vec<(DVec2, Lies)>,
 }
 
@@ -73,6 +78,8 @@ impl Kept {
 pub struct Asks {
     /// Settle where a village was tried.
     pub settle: bool,
+    /// Let others join, or no more.
+    pub company: bool,
     pub end: bool,
 }
 
@@ -103,6 +110,8 @@ pub struct BandPlay {
     said: Option<(String, Tone)>,
     /// How saving went last.
     pub kept: saves::Kept,
+    /// Who else plays in the same world.
+    pub others: Others,
 }
 
 impl BandPlay {
@@ -126,6 +135,7 @@ impl BandPlay {
             asking: None,
             said: None,
             kept: saves::Kept::Yes,
+            others: Others::default(),
         }
     }
 
@@ -224,11 +234,11 @@ impl BandPlay {
 
     /// Whether days go by. (Nobody walks off while the player looks at where to settle.)
     pub fn is_running(&self) -> bool {
-        !self.paused && self.asking.is_none() && (self.turn_days().is_none() || self.playing.is_some())
+        !self.paused && !self.others.has_paused() && self.asking.is_none() && (self.turn_days().is_none() || self.playing.is_some())
     }
 
     /// Lets days go by at one of the `speeds`: starts a turn, if none is under way.
-    fn go_on(&mut self, speed: usize) {
+    pub fn go_on(&mut self, speed: usize) {
         (self.speed, self.paused) = (speed, false);
         let turn = u64::from(TURN_DAYS * PARTS);
         if self.turn_days().is_some() && self.playing.is_none() {
@@ -273,6 +283,7 @@ impl BandPlay {
 
     /// Lets `dt` seconds pass.
     pub fn advance(&mut self, dt: f32) {
+        self.others.grow_older(dt);
         if !self.is_running() {
             let (lead, led) = self.led();
             lead.think(led);
@@ -284,7 +295,8 @@ impl BandPlay {
         let (days, pace) = if self.playing.as_ref().is_some_and(|t| t.ended) {
             (RUSHES, paces[paces.len() - 1])
         } else {
-            (self.speeds()[self.speed] / DAY_S, paces[self.speed])
+            let speed = self.others.slower(self.speed);
+            (self.speeds()[speed] / DAY_S, paces[speed])
         };
         self.people_s += f64::from(dt.min(0.25) * pace);
         self.owed += dt * days * PARTS as f32;
@@ -474,19 +486,26 @@ impl BandPlay {
     fn ask(&mut self) {
         self.halt();
         self.owed = 0.0;
-        self.asking = Some(Asking { at: self.at(), answer: None, ratings: Vec::new() });
+        self.asking = Some(Asking { at: self.at(), answer: None, open: true, ratings: Vec::new() });
     }
 
     /// Where a village should be tried out. Answer with `tried`.
     pub fn wants_trial(&self) -> Option<DVec2> {
-        self.asking.as_ref().filter(|a| a.answer.is_none()).map(|a| a.at)
+        self.asking.as_ref().filter(|a| a.open).map(|a| a.at)
+    }
+
+    /// The land is no longer as it was when the player asked about it: somebody has settled.
+    pub fn looks_again(&mut self) {
+        if let Some(a) = &mut self.asking {
+            a.open = true;
+        }
     }
 
     /// The village there would be, why there can be none, and how one would lie round about.
     pub fn tried(&mut self, spot: Option<Spot>, why_not: Option<NoRoom>, mut ratings: Vec<(DVec2, Lies)>) {
         ratings.retain(|r| self.knows(r.0));
         if let Some(a) = &mut self.asking {
-            a.answer = Some((spot, why_not));
+            (a.answer, a.open) = (Some((spot, why_not)), false);
             a.ratings = ratings;
         }
     }
@@ -496,7 +515,15 @@ impl BandPlay {
         on_foot(self.at(), self.ahead, self.band.people(), self.band.is_walking(), self.people_s, 7_300)
     }
 
+    /// What each of the others should be told since the last call.
+    pub fn words(&mut self) -> Vec<(mesh::PeerId, Word)> {
+        let (at, walking, people) = (self.at(), self.band.is_walking(), self.band.people());
+        let now = Walkers { at: at.to_array(), ahead: self.ahead.to_array(), people, walking: walking && self.is_running() };
+        self.others.words_of_band((self.paused, self.speed), now)
+    }
+
     pub fn overlay(&self, painter: &egui::Painter, pen: Pen, to_screen: impl Fn(DVec2) -> egui::Pos2) {
+        self.others.overlay(painter, pen, |at| self.knows(at), &to_screen);
         if let Some(a) = &self.asking {
             rated_ground(painter, &a.ratings, &to_screen);
             if let Some((Some(s), why)) = &a.answer {
@@ -506,8 +533,9 @@ impl BandPlay {
         self.lead.overlay(self.led_now(), "Band", painter, pen, to_screen);
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, pen: Pen, tempo: Tempo) -> Asks {
-        self.set_tempo(tempo);
+    /// `towns` tells how many towns another player has.
+    pub fn show(&mut self, ctx: &egui::Context, pen: Pen, tempo: Tempo, towns: impl Fn(&str) -> usize) -> Asks {
+        self.set_tempo(if self.others.count() > 0 { Tempo::RealTime } else { tempo });
         let mut asks = Asks::default();
         egui::Window::new("The time of the band")
             .title_bar(false)
@@ -515,14 +543,15 @@ impl BandPlay {
             .anchor(egui::Align2::RIGHT_TOP, [-12.0, 12.0])
             .show(ctx, |ui| self.clock(ui, pen));
         self.lead.show_pointer(ctx);
-        egui::Window::new("The band")
-            .title_bar(false)
-            .resizable(false)
-            .default_pos([12.0, 12.0])
-            .show(ctx, |ui| {
-                ui.set_width(300.0);
+        let spacing = ctx.style_of(ctx.theme()).spacing.item_spacing;
+        card(ctx, pen, "the band", egui::Align2::LEFT_TOP, egui::vec2(12.0, 12.0), 330.0, |ui| {
+            heading(ui, pen, "", "The band", pen.p.ink);
+            egui::Frame::NONE.inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+                ui.spacing_mut().item_spacing = spacing;
                 self.contents(ui, pen, &mut asks);
             });
+        });
+        self.others.list(ctx, pen, egui::Align2::CENTER_CENTER, egui::Vec2::ZERO, towns);
         asks
     }
 
@@ -562,8 +591,6 @@ impl BandPlay {
 
     fn contents(&mut self, ui: &mut egui::Ui, pen: Pen, asks: &mut Asks) {
         let say = |ui: &mut egui::Ui, text: String, tone: Tone| ui.label(egui::RichText::new(text).color(pen.p.tone(tone)));
-        ui.label(pen.rich("The band", Face::Title, 24.0));
-        ui.separator();
         let food = self.band.food();
         let lasts = food / self.band.people().max(1);
         ui.label(format!("{} people", self.band.people()));
@@ -587,19 +614,26 @@ impl BandPlay {
         if let Some(why) = self.kept.why_not() {
             say(ui, "This game is not being saved".into(), Tone::Poor).on_hover_text(why);
         }
+        if let Some(text) = self.others.holds_up(self.speed).filter(|_| !self.paused) {
+            say(ui, text, Tone::Plain);
+        }
         ui.separator();
         if let Some(a) = &self.asking {
             match &a.answer {
                 None => _ = ui.label("Looking round…"),
                 Some((_, Some(why))) => {
                     say(ui, no_room(*why), Tone::Poor);
-                    ui.label("Green land nearby has room for a village");
+                    ui.label(if a.ratings.iter().any(|r| r.1 != Lies::Badly) {
+                        "Green land nearby has room for a village"
+                    } else {
+                        "There is no room nearby: go on, and look again further away"
+                    });
                 }
                 Some((spot, None)) => {
                     if let Some(s) = spot {
                         ui.label(s.land());
                     }
-                    if ui.button("Found the village here").clicked() {
+                    if ui.button("Found the village here").clicked() && !a.open {
                         asks.settle = true;
                     }
                 }
@@ -622,9 +656,25 @@ impl BandPlay {
             }
         }
         ui.label(egui::RichText::new("Click the ground to send them · Drag the way to go by somewhere else · Shift-click to go on from there · Right-click a place to leave it out · R: find them").weak().small());
-        if ui.small_button("End").on_hover_text("Back to the world as it was").clicked() {
-            asks.end = true;
+        ui.separator();
+        // Under the buttons, which stay where they are.
+        for text in self.others.news() {
+            say(ui, text.into(), Tone::Good);
         }
+        let (says, does) = self.others.company.says(self.others.count());
+        ui.label(says);
+        ui.horizontal(|ui| {
+            asks.company = ui.button(does).clicked();
+            if let Some(link) = self.others.company.link()
+                && ui.button("Copy the link").on_hover_text(link).clicked()
+            {
+                ui.ctx().copy_text(link.into());
+            }
+            if !self.others.known.is_empty() && ui.button("Players").on_hover_text("Who plays").clicked() {
+                self.others.open = !self.others.open;
+            }
+            asks.end = ui.button("Main menu").on_hover_text("The game is kept, and you can go on with it from there").clicked();
+        });
     }
 }
 
@@ -920,6 +970,16 @@ mod tests {
         clicks(&mut p, end, false);
         run(&mut p, 0.1);
         assert!(p.lead.offered(p.led_now()).is_none() && !p.lead.reach.is_empty());
+    }
+
+    #[test]
+    fn a_place_is_looked_at_again_when_somebody_has_settled() {
+        let mut p = BandPlay::new(DVec2::new(500.0, 500.0), crate::walk::tests::land(|_| 0.0, &[]));
+        p.ask();
+        p.tried(None, Some(NoRoom::Water), Vec::new());
+        assert!(p.wants_trial().is_none());
+        p.looks_again();
+        assert!(p.wants_trial().is_some());
     }
 
     #[test]

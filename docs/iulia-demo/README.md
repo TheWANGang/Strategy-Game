@@ -15,26 +15,27 @@ This describes the demo, not the finished game. What was decided along the way, 
 
 ## Run it
 
-**[Play it in the browser](https://thewangang.github.io/Strategy-Game/main/?town=1)**: it needs WebGPU, so a recent Chrome or Edge, or Safari 26. Running it
+**[Play it in the browser](https://thewangang.github.io/Strategy-Game/main/)**: it needs WebGPU, so a recent Chrome or Edge, or Safari 26. Running it
 yourself is faster:
 
 You need [Rust](https://rustup.rs) and a graphics card with Vulkan, Metal or DirectX 12. From the
-root of the repository, on macOS or Linux:
+root of the repository:
 
 ```bash
-VIEWER_TOWN=1 cargo run --profile fast --manifest-path apps/game/Cargo.toml -- continents 42
+cargo run --profile fast --manifest-path apps/game/Cargo.toml --features net
 ```
 
-The first build takes a few minutes. On Windows, or to pick your own world, leave out
-`VIEWER_TOWN=1` and click **Play the village demo** in the World panel at the top left.
-
-`continents` is the kind of world and `42` its seed. The demo is tried out on this one; others
-should work, as long as the world has a settlement.
+The first build takes a few minutes. `--features net` is for playing together. The game opens on its main menu, where a
+new game lets you choose the world.
 
 To build the browser version yourself, see the
-[viewer's README](../../apps/game/README.md#run-locally) and add `?town=1` to the address.
+[viewer's README](../../apps/game/README.md#run-locally).
 
 ## How to play
+
+**You start with a band of 8 settlers** in a world you choose under **New game**. Click the ground to send them. They carry food and
+wood, and see what the land has as they go by. **Settle here** shows the village there would be, and
+founds it if you like it. Some places have water for boats, and most do not.
 
 You can play for secret ambitions: press the cards by the clock, and keep two of four. The first to fulfil both ends the game, and
 a bell rings whenever anybody fulfils one. Six of the twelve cannot be fulfilled yet,
@@ -52,7 +53,20 @@ Or play by turns, under Settings. Then nothing moves until you press **Next turn
 speed you choose while you go on giving orders, until they are over or you press **End turn**, which lets the rest go by in a
 moment. A turn can be anything from 4 days to a year, and ends with the same report.
 
-It starts with one village: 8 peasants, 2 houses and some supplies. Later you can found
+**Playing with others.** In the main menu, press **Play together**, say what you are called, and open a lobby. Send the others the link, choose
+the world, and press **Set out** when all are ready. There is room for 8. You are all in the same world from the start, each with a band on
+land of your own a few days' walk from the others, and see each other walk. Others can still join later by the same link. Whoever opened the
+lobby has to have the game in front for the first ones to get in.
+
+- You share one clock. It goes as slowly as the slowest of you wants, and stands still while one of you has paused.
+- You see each other's towns on the map, but not how they are doing: that is their own affair. NPC villages are open to all.
+- You can send each other goods. If you settle within reach, a road joins you. By boat, you both need a dock.
+- **Players**, by the clock or in Settings, lists who plays, who is here and how many towns they have.
+- If one of you steps away, the world goes on for the others.
+- Each of you keeps your own game. When one leaves, also the one who opened the lobby, the others play on. Their villages stay theirs and look after themselves, and **Continue** brings you together again.
+- Not yet: seeing each other's boats, and people who move from one of you to the other. Two who settle in the very same moment get no road between them.
+
+Your village begins with the 8 of them, 2 houses and what they carried. Later you can found
 more in the parcels around it. A neighbour of 48 people lives next door from the start. It is not yours, but
 its merchant is already in your village.
 
@@ -118,6 +132,9 @@ on one page, once you have two.
 - **Out of plots?** Townsfolk can urbanise a field: press "Urbanise" and click one that is marked.
 - **For the townsfolk's own buildings,** you need one townsperson, in any of your villages. Brewers,
   crafters and smiths have to be townsfolk. A parcel without stone or iron can be sent some from another.
+- **People may ask to live with you.** Those who had to leave their homes, in your towns, at a neighbour's or far away, wait at the
+  gates for 12 days. A card asks whether to take them in, give them food for the way or turn them away. It also sets a rule for all your towns,
+  which the page of the people has too.
 - **To found a village**, save up 320 grain and 240 wood and have 8 people idle. Then press "Found a
   town". The parcels next door are coloured: green has room for a village, yellow is a tight
   fit, and red has hardly any. Point anywhere in them to see the streets, plots and fields there would be, with
@@ -177,7 +194,7 @@ on one page, once you have two.
 | Food that goes bad | Done, but not on the road |
 | People choosing their jobs | Done |
 | Decrees and laws | Ten decrees for all towns, three at a time, where somebody looks after the page. Laws are not started |
-| Refugees | Not started: people who leave just disappear |
+| Refugees | Done: they walk to other towns, some come from afar, and you say who may stay |
 | Townsfolk tier: townhouses and all its buildings, jobs and demands | Done, except wine and mead |
 | Schoolhouses | Done |
 | Urbanised fields | Done |
@@ -201,7 +218,8 @@ on one page, once you have two.
 | Villagers on screen matching the population and its jobs | Done: one for each person, at their own job. Whoever changes job or house is somewhere else at once |
 | Building graphics | Placeholders |
 | Interface | Barebones on purpose |
-| Saving and multiplayer | Not started |
+| Saving | Done: the game saves itself |
+| Multiplayer | Two players in one world, each from their own band of settlers on |
 
 ## The design
 
@@ -226,7 +244,7 @@ it take more advanced jobs.
 ### Needs, wants and happiness
 
 - **Needs** are what pops can't live without: food, water, shelter, warmth. Without them pops
-  **leave, creating refugees**. Pops whose needs are met never leave.
+  **leave, creating [refugees](#refugees)**. Pops whose needs are met never leave.
 - **Wants** are luxuries. They raise happiness and let pops advance in class. They differ by
   class.
 
@@ -274,6 +292,28 @@ With all needs supplied a pop has **35%** happiness. Wants fill the rest.
 While there is a bed to spare somebody moves in every 6 days, every 3 where people are content and every 2 where they are happy.
 Nobody comes where people lack what they cannot live without. So a plain village grows slowly, and seeing to any one want makes it grow
 twice as fast.
+
+### Refugees
+
+Where life is too hard, one person leaves a day. They no longer disappear:
+
+- **They go together.** Those who leave a town within 6 days walk the roads to the town where life looks best: by happiness,
+  free beds and how near it is. A neighbour takes in as many as it has beds for. They keep their class, schooling and money.
+- **From afar:** from the third year on, three winters in five drive some people to one of the player's towns, on the first day
+  of spring. They are 3 to 6 at first and up to 12 later, a few of them can read, and they have 5 coins each.
+- **At a town of the player's** they wait 12 days. Nobody else is kept from moving in meanwhile.
+
+| Answer | What it does |
+|--------|--------------|
+| Take them in | All stay, also those there is no bed for. Too few homes make everybody there unhappy, and in the end people leave again |
+| Send them on with food | 5 food each. They try the next town |
+| Turn them away | They try the next town. All the player's towns are 2% less loyal, and the one they left 5% |
+| None | As many as there are free beds for stay, and the rest go on |
+
+- **A rule for all towns** can say so once and for all: ask, up to the free beds, or nobody.
+- Those who find no town to go to leave the land for good.
+
+The numbers are first guesses, in `refugees` in [`balance.rs`](../../crates/sim/src/town/balance.rs).
 
 ### Seasons
 
@@ -848,7 +888,7 @@ one for each person, dressed for their job and mostly at it. They stand still wh
 
 1. What are shenanigans, and how likely are they?
 2. Which decrees and laws are there?
-3. Where do refugees go?
+3. Where do refugees go? A first answer is [above](#refugees). Should those who flee a rising or a war join them?
 4. What else does a house do, besides housing a family? Food from its yard, or a workshop behind a townhouse, is a first answer.
 5. Is water a need of its own? Pops can't live without it, but no class lists it.
 6. Which animals are kept, do they give more than meat, and are sausages made from it? Is 3 grain

@@ -347,8 +347,13 @@ pub fn leave(w: &mut Town, events: &mut Vec<Event>) {
         .filter(|(_, g)| g.misery >= LEAVES_AFTER)
         .max_by_key(|(e, g)| (g.misery, g.kind.job.is_none(), std::cmp::Reverse(*e)))
         .map(|(e, _)| e);
-    if worst.and_then(|e| w.take_out(e, 1)).is_some() {
+    let who = worst.and_then(|e| w.take_out(e, 1));
+    if who.is_some() {
         events.push(Event::Left);
+    }
+    // Where they go is seen to by the county ([`super::refugees`]).
+    if let Some((_, v)) = w.village.iter_mut().next() {
+        v.left = who;
     }
 }
 

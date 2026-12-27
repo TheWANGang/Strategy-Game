@@ -245,12 +245,13 @@ impl TownPlay {
         }
         self.minimap(ctx, pen);
         self.view_buttons(ctx, pen);
+        self.players(ctx, pen);
         let asks = if self.settings {
             self.settings_card(ctx, pen, look)
         } else {
             // The report says the same.
-            if !self.desk.away && !self.shows_report() {
-                self.slips(ctx, pen, &notes);
+            if !self.shows_report() {
+                self.slips(ctx, pen, if self.desk.away { &[] } else { &notes });
             }
             ledger::Asks::default()
         };
@@ -263,7 +264,9 @@ impl TownPlay {
         }
         self.court_card(ctx, pen);
         self.loyalty_card(ctx, pen);
-        self.settlers_card(ctx, pen);
+        if !self.refugees_card(ctx, pen) {
+            self.settlers_card(ctx, pen);
+        }
         self.report_card(ctx, pen);
         self.ambitions(ctx, pen);
         self.realm_screen(ctx, pen);
@@ -303,6 +306,11 @@ impl TownPlay {
 
             let towns: Vec<&Town> = if self.desk.away { self.ours().collect() } else { vec![self.town()] };
             let sum = |of: fn(&Town) -> u32| towns.iter().map(|t| of(t)).sum::<u32>();
+            if self.is_private() {
+                let at = pos2(rect.left() + 20.0 * k, inside.top() + HEAD * k + (inside.bottom() - inside.top() - HEAD * k) / 2.0);
+                pen.text(&painter, at, Align2::LEFT_CENTER, "Another player's town", Face::Italic, 18.5, p.dim);
+                return;
+            }
             let figures: [Figure; 3] = [
                 (Icon::Community, many(sum(Town::population), "person", "people"), "Who lives here"),
                 (Icon::Shelter, many(sum(Town::beds), "bed", "beds"), "In finished houses"),
@@ -493,7 +501,8 @@ impl TownPlay {
         // Starting and ending turns takes a wide one, last from the left.
         let turn = if self.is_by_turns() { 112.0 * k } else { 0.0 };
         let has_realm = self.county.rank() > Rank::Town;
-        let buttons = speeds.len() + 3 + usize::from(has_cards) + usize::from(has_realm);
+        let has_others = !self.others.known.is_empty();
+        let buttons = speeds.len() + 3 + usize::from(has_cards) + usize::from(has_realm) + usize::from(has_others);
         // Wide enough for any time of year, or the buttons would move.
         let size = vec2(196.0 * k + buttons as f32 * step + turn + 10.0 * k, 70.0 * k);
         let day = self.today();
@@ -548,6 +557,9 @@ impl TownPlay {
             }
             if has_realm && pressed(self.has_moment(), Icon::Loyalty, "Your towns together: their name, colours, dues and more") {
                 self.show_moment(Moment::Choices);
+            }
+            if has_others && pressed(self.others.open, Icon::Community, "Who plays") {
+                self.others.open = !self.others.open;
             }
             if pressed(self.settings, Icon::Cog, "Settings") {
                 self.settings = !self.settings;
@@ -864,14 +876,17 @@ impl TownPlay {
         let refused = usize::from(self.refusal.is_some());
         let said = if self.tool.is_some() { refused } else { 0 };
         let worst: Vec<&Note> = notes.iter().enumerate().skip(said).filter(|(n, note)| note.tone == Tone::Poor || *n < refused).map(|n| n.1).take(2).collect();
-        let letter = self.letter().map(|text| Note { tone: Tone::Plain, icon: Icon::Read, text: text.into(), hint: "Read the report. It is also there when you click the date".into() });
-        if worst.is_empty() && letter.is_none() {
+        // From afar there is only what the others do.
+        let letter = self.letter().filter(|_| !self.desk.away).map(|text| Note { tone: Tone::Plain, icon: Icon::Read, text: text.into(), hint: "Read the report. It is also there when you click the date".into() });
+        let mut others = self.news_notes();
+        others.extend(self.others_notes());
+        if worst.is_empty() && letter.is_none() && others.is_empty() {
             return;
         }
         let (mut open, mut read) = (false, false);
         egui::Area::new(Id::unique("slips")).anchor(Align2::RIGHT_TOP, vec2(-EDGE, under_clock(ctx, k)) * k).movable(false).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0 * k;
-            for (n, note) in letter.iter().chain(worst).enumerate() {
+            for (n, note) in letter.iter().chain(&others).chain(worst).enumerate() {
                 let p = pen.p;
                 let wide = 366.0 * k;
                 let galley = ui.painter().layout(note.text.clone(), pen.font(Face::Text, 17.0), p.ink, wide - 66.0 * k);

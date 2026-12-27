@@ -2,7 +2,7 @@
 
 The game itself, in a window and in the browser: the generated world drawn as a 2.5D isometric
 view ([ADR 0024](../../docs/adr/presentation/0024-rendering-generated-worlds.md)), the
-[village demo](#the-village-demo) played in it, and the tools that draw worlds without a window.
+[game of the villages](#the-game-of-the-villages) played in it, and the tools that draw worlds without a window.
 It generates worlds in the browser (WebAssembly) and renders them with `wgpu` on **WebGPU**.
 
 It began as a viewer for evaluating generated worlds, in `worldgen/viewer`, and parts of the code
@@ -59,16 +59,17 @@ second at most; View > Frame cap has 60 too, which spares the battery on a faste
   the ground butterflies, thistledown, spring petals and autumn leaves (`src/cdlod/birds.rs`,
   `art/birds.wgsl`). The headless tools take `bird-kite`, `bird-kite2`, ... as a site: rook, gull,
   kite, eagle, goose, swallow, dove, starling, stork or swan.
-- Ox carts carry goods on cart roads, in the village demo (`src/cdlod/citizens_carts.rs`, `art/wagons.wgsl`).
+- Ox carts carry goods on cart roads, in the game of the villages (`src/cdlod/citizens_carts.rs`, `art/wagons.wgsl`).
   In the headless tools `CARTS=1`, with `CITIZENS=1`, makes every road a cart road with all goods on it;
   `--cdlod-anim` and sweep shots then take `cart0`, `cart1`, ... as a site.
 - `WOLVES=1` (not used in the app yet; no menu entry): packs of wolves that raid towards the villages (`src/cdlod/citizens_wolves.rs`, `art/wolves.wgsl`).
   `--cdlod-anim` and sweep shots take `pack0`, `pack1`, ... as a site; with `RUST_LOG=info` they print when the pack does what.
 
-## The village demo
+## The game of the villages
 
-"Play the village demo" in the World panel (or `VIEWER_TOWN=1` natively, `?town=1` in the
-browser) empties the first village for you to build up, and lets you found more: the first step of
+The game opens on its main menu (`src/menu.rs`): go on, a new game, play together, settings, and the tools for looking at worlds. A new game
+starts with a band of settlers (`src/band.rs`) that founds the first village where the player likes, and later more. To try things out,
+`VIEWER_TOWN=1` natively or `?town=1` in the browser skips the band and starts in a village that is there. This is the first step of
 [ADR 0032](../../docs/adr/game-design/0032-core-gameplay-loop.md). Open posts for jobs (farmer,
 tree keeper, herder, woodcutter, hunter, fisher, priest, builder) and put up houses, farms, orchards, animal farms, woodcutter's huts, huntsman's
 cabins, docks, churches and a trading post, so that everybody has food of two kinds,
@@ -155,15 +156,24 @@ Its design, how to play it and where it stands: [docs/iulia-demo](../../docs/iul
 - The people to be seen are the village's own (`TownPlay::new_folk`, `CdlodRenderer::set_folk`): one
   for each, at their job, by a clock that stops with the game. The world's other roads and all
   travellers are left out.
-- "Unknown land" in the World panel, `?unknown=1` or `VIEWER_UNKNOWN=1`: a new game shows only the land near the first village,
+- "Nobody knows the land yet" for a new game, `?unknown=1` or `VIEWER_UNKNOWN=1`: a new game shows only the land near the first village,
   and a cloud covers the rest (`src/cdlod/unknown.rs`, its look in `art/unknown.wgsl`). "Send scouts" by the buildings sends two people
   without a job: click the ground to send them, Shift-click to go on from there, drag the way to go by somewhere else. They
   find their way by what has been seen, and each evening go round what turned out to be in it. The rules are
   `sim::town::scouts`, the rest `src/town/scouts.rs`. A band sees the land in the same way before it settles, and parties on
   foot share their controls (`src/lead.rs`). The more land has been seen, the further out the view goes (`Camera::stay_near`). Off unless asked for.
-- Not shared in multiplayer.
+- Several can play in one world, from their bands on: as many as a room takes (`protocol::MAX_PEERS`, 8 for now). They meet in a lobby
+  (`src/menu.rs`, `net::client::Phase`), where the host chooses the world. Each starts on land of their own, worked out from the world
+  alone (`src/starts.rs`). Each has a `County` of their own with their villages and neighbours. The others' are in it too, as pictures sent
+  every evening (`src/town/together.rs`, `sim::town::others`; `Village::whose` tells who has it and its number there); only goods cross
+  over. Of another player's town only the name and what stands there can be seen (`TownPlay::is_closed`). This is a matter of what is
+  shown: the other games do get its figures. Each saves their own game, with the room and who else played, so that they find each
+  other again. New players are let in by whoever is there with the lowest seat, so it goes on when the host leaves. The words go over
+  the same mesh as the shared table (`net::client::Msg::Piece`), signed with a key made for each visit. This needs the `net` feature,
+  which the browser build has. To try it natively, run `cargo run -p signaling`, then the game several times with `--features net` and
+  `VIEWER_SIGNAL=ws://127.0.0.1:9000`, and join by the room's name under "Play together".
 - It saves itself every few seconds and when the page is left or covered, in the browser's storage for this page (natively
-  in the app's folder), and opens again paused where it was. Settings has a new game, which keeps the last one, and the way
+  in the app's folder), and opens again paused where it was. The main menu has a new game, which keeps the last one, and the way
   back to it. A save holds the state and not the orders (`src/town/save.rs`, `src/saves.rs`), so later rules go on with
   it: what is new starts as in a new game, and buildings move if their village is laid out differently. Something new in
   the state needs `#[serde(default)]`, and something renamed `#[serde(alias = "...")]`; the tests open saves of older

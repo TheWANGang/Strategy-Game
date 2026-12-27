@@ -997,6 +997,9 @@ pub struct Village {
     pub away: Permille,
     /// Whether its church is a cathedral.
     pub cathedral: bool,
+    /// Whoever left today, until the county sees where they go.
+    #[serde(default)]
+    pub(super) left: Option<Group>,
 }
 
 // What a class, a job or a good that is not in a save starts with (`Town::with`).

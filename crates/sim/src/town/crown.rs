@@ -147,12 +147,15 @@ impl County {
     }
 
     pub(super) fn today(&self) -> u64 {
-        self.towns.first().map_or(0, |t| t.tick)
+        // Those of other players may be a day ahead.
+        self.towns.get(self.seat).map_or(0, |t| t.tick)
     }
 
-    /// Whether merchants go from one village to another at all.
+    /// Whether merchants go from one village to another at all. They leave those of other players alone.
     pub(super) fn lets_through(&self, from: usize, to: usize) -> bool {
-        self.border() != Border::Closed || self.is_players(from) == self.is_players(to)
+        let is_others = self.is_others(from) || self.is_others(to);
+        !is_others
+            && (self.border() != Border::Closed || self.is_players(from) == self.is_players(to))
     }
 
     /// What a merchant gets for each of a good in a village, coming from another. None if they

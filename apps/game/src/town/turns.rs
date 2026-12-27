@@ -146,7 +146,7 @@ pub(super) fn span(from: u64, to: u64) -> String {
 
 impl TownPlay {
     pub(super) fn set_tempo(&mut self, tempo: Tempo) {
-        self.county.set_turn_days(tempo.speed().map_or(SEASON_DAYS, |s| s.days) as u32);
+        _ = self.bid(Order::SetTurnDays(tempo.speed().map_or(SEASON_DAYS, |s| s.days) as u32));
         if tempo == self.turns.tempo {
             return;
         }
@@ -166,7 +166,7 @@ impl TownPlay {
 
     /// Whether days go by at the speed chosen.
     pub(super) fn is_running(&self) -> bool {
-        !self.paused && (!self.is_by_turns() || self.turns.playing.is_some())
+        !self.paused && !self.others.has_paused() && (!self.is_by_turns() || self.turns.playing.is_some())
     }
 
     /// How many days pass in a second now, and how much faster than usual people go.
@@ -175,7 +175,7 @@ impl TownPlay {
             return Some((RUSHES, TURN_PACES[TURN_PACES.len() - 1]));
         }
         let paces: &[f32] = if self.is_by_turns() { &TURN_PACES } else { &PACES };
-        self.is_running().then(|| (self.speeds()[self.speed] / if self.is_by_turns() { DAY_S } else { REAL_DAY_S }, paces[self.speed]))
+        self.is_running().then(|| (self.speeds()[self.common_speed()] / if self.is_by_turns() { DAY_S } else { REAL_DAY_S }, paces[self.common_speed()]))
     }
 
     /// Pauses, or goes on. Before a turn it starts it.
@@ -266,6 +266,7 @@ impl TownPlay {
         (self.here, self.all) = (here, all);
         out.extend(self.would_return().into_iter().filter_map(|k| Some((k, self.loyalty_note(k, false)?))));
         out.extend(self.council_notes());
+        out.extend(self.refugee_notes());
         out.extend(self.region_notes());
         out.extend(self.works_notes());
         out.sort_by_key(|(_, n)| match n.tone {

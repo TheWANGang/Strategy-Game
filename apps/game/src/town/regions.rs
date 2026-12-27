@@ -177,7 +177,7 @@ impl TownPlay {
             let text = if seats.is_empty() { "Draw them up for me" } else { "Draw them all up anew" };
             let hint = "The mayors furthest from each other rule one each, and every town goes to the nearest. It undoes which governor has which town now";
             if row.put(0.0, vec2(wide, 38.0), Button::new(pen.rich(text, Face::Text, 18.0))).on_hover_text(hint).clicked() {
-                _ = self.county.draw_regions();
+                _ = self.bid(Order::DrawRegions);
                 (self.court.region, self.court.name) = (None, None);
             }
         }
@@ -195,7 +195,7 @@ impl TownPlay {
         pen.band(ui, &self.region_name(seat), Part::Hall);
         let mut name = self.court.name.clone().unwrap_or(r.name.clone());
         if name_field(ui, pen, &mut name) {
-            self.county.name_region(seat, &name);
+            _ = self.bid(Order::NameRegion { seat, name: name.clone() });
             self.court.name = Some(name);
         }
         let others: Vec<&str> = self.county.region_towns(seat).into_iter().skip(1).map(|k| self.plain_name(k)).collect();
@@ -224,7 +224,7 @@ impl TownPlay {
             (r, icon, name, hint)
         });
         if let Some(to) = choose(ui, pen, "How it is ruled", r.rule, &all) {
-            self.county.rule_region(seat, to);
+            _ = self.bid(Order::RuleRegion { seat, rule: to });
         }
         self.what_it_does(ui, pen, seat, r.calling());
         let can = self.county.can_visit(seat);
@@ -234,7 +234,7 @@ impl TownPlay {
             _ => format!("{} coins, unrest −{}%", self.county.visit_costs(seat).div_ceil(COIN), VISIT_CALMS / 10),
         };
         if big_button(ui, pen, Icon::Beer, "Visit it, with a feast in every town", &under, can.is_ok()) {
-            _ = self.county.visit(seat);
+            _ = self.bid(Order::VisitRegion { seat });
         }
         self.other_capital(ui, pen, seat);
     }
@@ -245,7 +245,7 @@ impl TownPlay {
             (c, icon, name, hint)
         });
         if let Some(to) = choose(ui, pen, "What it does for your realm", now, &all) {
-            self.county.call_region(seat, to);
+            _ = self.bid(Order::CallRegion { seat, calling: to });
             return;
         }
         let other = |r: &&sim::town::region::Region| r.seat != seat && r.calling().is_some();
@@ -290,7 +290,7 @@ impl TownPlay {
             None => format!("Moving it takes {}% off its unrest, and angers {}.", MOVE_CALMS / 10, self.plain_name(seat)),
         };
         pen.words(ui, text, Face::Italic, 16.0, pen.p.dim);
-        if chosen != seat && self.county.move_capital(seat, chosen).is_ok() {
+        if chosen != seat && self.bid(Order::MoveCapital { seat, to: chosen }).is_ok() {
             self.court.region = Some(chosen);
         }
     }
@@ -344,7 +344,7 @@ impl TownPlay {
             _ => costs,
         };
         if big_button(ui, pen, Icon::Hall, &format!("Make it a {}", grade_name(next)), &under, can.is_ok()) {
-            _ = self.county.raise_hall();
+            _ = self.bid(Order::RaiseHall);
         }
         pen.words(ui, format!("It is a {is} now. A greater one makes every town think more of you."), Face::Italic, 16.0, pen.p.dim);
         pen.space(ui, 4.0);

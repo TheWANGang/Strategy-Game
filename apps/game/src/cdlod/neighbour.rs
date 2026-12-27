@@ -1,4 +1,4 @@
-//! New villages for the demo (town.rs), one to a parcel, in the parcels next to one there is, and
+//! New villages for the game (town.rs), one to a parcel, in the parcels next to one there is, and
 //! the roads between them. The world's own villages lie a region apart, too far to look after
 //! more than one.
 
@@ -20,7 +20,7 @@ pub(super) const CLEAR_M: f64 = APART_M[1];
 /// How many places are tried for each of those: some have no room for a village on their slopes.
 const TRIES: usize = 3;
 /// No longer a road than this (m).
-const MOST_ROAD_M: f64 = 9_000.0;
+pub const MOST_ROAD_M: f64 = 9_000.0;
 /// Places for new villages are at least this far apart (m).
 const SPOTS_M: f64 = 350.0;
 
