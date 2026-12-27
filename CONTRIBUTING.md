@@ -89,9 +89,10 @@ cargo test --workspace
 CI also tests the transport crates in a browser. If your change reaches them, run
 `./scripts/test-transport-rtc-web.sh` or `./scripts/test-transport-ws-web.sh`. The first
 says what they need.
-It runs the tests of `crypto` and `signaling` as wasm too; the commands are in
-[their](crates/networking/crypto/README.md#testing)
-[READMEs](crates/networking/signaling/README.md#testing).
+It runs the tests of [`crypto`](crates/networking/crypto/README.md#testing),
+[`identity`](crates/networking/identity/README.md#testing) and
+[`signaling`](crates/networking/signaling/README.md#testing) as wasm too; the commands are
+in their READMEs.
 
 The game is a workspace of its own. CI runs its tests too, so if your change
 reaches it, run them in `apps/game`:

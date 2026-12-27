@@ -8,6 +8,7 @@ members = [
     "crates/lobby",
     "crates/sim",
     "crates/networking/crypto",
+    "crates/networking/identity",
     "crates/networking/signaling",
     "crates/networking/signaling/protocol",
     "crates/networking/transport-rtc",
@@ -31,6 +32,7 @@ publish = false
 [workspace.dependencies]
 sim = { path = "crates/sim" }
 crypto = { path = "crates/networking/crypto" }
+identity = { path = "crates/networking/identity" }
 signaling = { path = "crates/networking/signaling" }
 signaling-protocol = { path = "crates/networking/signaling/protocol" }
 transport-rtc = { path = "crates/networking/transport-rtc" }
@@ -55,6 +57,7 @@ crypto = { deps = [] }
 signaling-protocol = { deps = [] }
 signaling = { deps = ["signaling-protocol", "transport-ws", "crypto"] }
 transport-rtc = { deps = [] }
+identity = { deps = ["crypto", "transport-rtc"] }
 transport-ws = { deps = [] }
 signaling-server = { deps = ["signaling-protocol", "crypto"] }
 lobby = { deps = [] }
