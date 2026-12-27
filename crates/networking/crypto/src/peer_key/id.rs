@@ -4,7 +4,7 @@ use std::fmt;
 
 use ed25519_dalek::{Signature, VerifyingKey};
 
-use super::{Error, Result};
+use super::{Error, Result, StatementSignature, statement};
 
 /// A peer's public key, which is also its name on the network.
 ///
@@ -36,6 +36,22 @@ impl PeerId {
     #[must_use]
     pub const fn to_bytes(self) -> [u8; Self::BYTES] {
         self.0
+    }
+
+    /// Check that this peer signed a statement, with
+    /// [`PeerKey::sign_statement`](super::PeerKey::sign_statement).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidSignature`] if it did not, or did so in another context.
+    pub fn verify_statement(
+        &self,
+        context: &str,
+        statement: &[u8],
+        signature: &StatementSignature,
+    ) -> Result<()> {
+        self.verify(&statement::message(self, context, statement), &signature.0)
+            .map_err(|_| Error::InvalidSignature)
     }
 
     /// The id for a key pair's public half, which is always valid.

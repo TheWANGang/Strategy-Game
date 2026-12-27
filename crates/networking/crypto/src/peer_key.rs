@@ -11,6 +11,9 @@
 //! The challenge is the same whether the verifier is the signaling server or another
 //! peer. Two peers check each other by doing it once in each direction.
 //!
+//! A peer can also sign statements, which others pass on. See
+//! [`PeerKey::sign_statement`].
+//!
 //! # Example
 //!
 //! ```
@@ -36,11 +39,13 @@ mod challenge;
 mod error;
 mod id;
 mod key;
+mod statement;
 
 pub use challenge::{Audience, Challenge, FINGERPRINT_BYTES, Nonce, Proof};
 pub use error::{Error, Result};
 pub use id::PeerId;
 pub use key::PeerKey;
+pub use statement::StatementSignature;
 
 /// Fill an array with random bytes that are fit for keys.
 fn random_bytes<const N: usize>() -> Result<[u8; N]> {

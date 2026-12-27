@@ -16,6 +16,8 @@ pub enum Error {
     /// The proof was not made by this peer for this challenge. Which part is wrong is
     /// not known.
     InvalidProof,
+    /// The statement was not signed by this peer in this context.
+    InvalidSignature,
 }
 
 impl fmt::Display for Error {
@@ -24,6 +26,7 @@ impl fmt::Display for Error {
             Self::Randomness(reason) => write!(f, "no random bytes: {reason}"),
             Self::InvalidPeerId => write!(f, "invalid peer id"),
             Self::InvalidProof => write!(f, "invalid proof of identity"),
+            Self::InvalidSignature => write!(f, "invalid signature"),
         }
     }
 }

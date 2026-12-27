@@ -13,11 +13,12 @@ Decision: [ADR 0049](../../../docs/adr/netv3/0049-peer-identity.md).
 - Make, load and export a peer's key.
 - Give each peer an id that others can check.
 - Make challenges, answer them, and check the answers.
+- Sign statements that other peers pass on, and check them.
 
 ## Not responsible for
 
 Storing keys, carrying challenges and proofs (signaling, and the peer layer), deciding who
-may join, encryption (TLS and DTLS do that), or signing anything other than challenges.
+may join, encryption (TLS and DTLS do that), or what a statement means.
 
 ## Depends on
 
@@ -40,6 +41,13 @@ challenge.verify(&id, &proof)?;
 A client does this once with the signaling server as the verifier. Two peers do it once in
 each direction, which [`identity`](../identity/README.md) does.
 
+A statement is signed once, and anybody can check it. [`mesh`](../mesh/README.md) uses them.
+
+```rust
+let signature = key.sign_statement("mesh/v1/record", &bytes);
+key.id().verify_statement("mesh/v1/record", &bytes, &signature)?;
+```
+
 ## Rules
 
 The first three are for the code that uses this crate, which cannot check them.
@@ -57,6 +65,8 @@ The first three are for the code that uses this crate, which cannot check them.
    follow, or that another peer passes on.
 6. **Exported keys are not encrypted.** Whoever reads the 32 bytes can be that peer. A lost
    key cannot be replaced or revoked: the player becomes a new peer.
+7. **Each kind of statement has its own context,** and says itself when, where or for whom it
+   counts. A signature stays valid for ever, and anybody can repeat it.
 
 ## The signed message
 
@@ -70,7 +80,16 @@ Ed25519, over these bytes:
 | 32 | id of the prover | id of the prover |
 | rest | host, in lower case | id of the verifier, fingerprint of the prover, fingerprint of the verifier (32 each) |
 
-A change to this needs a new label, as old and new versions cannot check each other.
+And for a statement:
+
+| Bytes | |
+|-------|--|
+| 32 | `strategy-game/peer-statement/v1` and a zero byte |
+| 32 | id of the author |
+| 8 | length of the context, big-endian |
+| rest | context, then the statement |
+
+A change to either needs a new label, as old and new versions cannot check each other.
 
 ## Testing
 

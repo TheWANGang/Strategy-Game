@@ -5,7 +5,7 @@ use std::fmt;
 use ed25519_dalek::{Signer, SigningKey};
 use zeroize::Zeroizing;
 
-use super::{Audience, Nonce, PeerId, Proof, Result, random_bytes};
+use super::{Audience, Nonce, PeerId, Proof, Result, StatementSignature, random_bytes, statement};
 
 /// A peer's signing key. Whoever holds it is that peer.
 ///
@@ -60,6 +60,19 @@ impl PeerKey {
     #[must_use]
     pub fn prove(&self, nonce: &Nonce, audience: &Audience) -> Proof {
         Proof::new(self.0.sign(&audience.message(nonce, &self.id())))
+    }
+
+    /// Sign a statement that others can pass on, and still check who made it.
+    ///
+    /// `context` says what kind of statement it is, for example `mesh/v1/record`. Each
+    /// kind has its own, so that one cannot pass as another. Nothing here says when it
+    /// was signed or for whom, so the statement has to, if that matters.
+    #[must_use]
+    pub fn sign_statement(&self, context: &str, statement: &[u8]) -> StatementSignature {
+        StatementSignature(
+            self.0
+                .sign(&statement::message(&self.id(), context, statement)),
+        )
     }
 }
 
