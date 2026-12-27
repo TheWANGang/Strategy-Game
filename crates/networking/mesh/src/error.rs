@@ -1,65 +1,109 @@
-//! Mesh errors reported to the layer above.
+//! What can go wrong.
 
-use protocol::v1::AdvertiseRejectReason;
+use std::fmt;
 
-use crate::auth::SignatureError;
-use crate::id::PeerId;
+use signaling::PeerAddress;
 
-/// Result alias for mesh operations.
+/// Result of a mesh operation.
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Failure while joining or using the mesh.
+/// Why a mesh operation failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
-    /// Local configuration was incomplete or the key did not match the peer id.
-    InvalidConfig(&'static str),
-    /// A peer id or public key was not 32 bytes.
-    InvalidPeerId,
-    /// The signaling server rejected `Advertise`.
-    JoinRejected(AdvertiseRejectReason),
-    /// The destination is not `Direct` or `Relayed`.
-    Unreachable(PeerId),
-    /// The destination is known but still in ICE or `Hello`.
-    NotReady(PeerId),
-    /// The encoded frame would exceed [`protocol::MAX_FRAME_BYTES`].
-    PayloadTooLarge,
-    /// The mesh is closed.
-    Closed,
-    /// A protocol check failed.
-    Protocol(&'static str),
-    /// The operating system or browser could not provide random bytes.
-    Entropy,
-    /// A caller-provided signing or verification operation failed.
-    Authentication(SignatureError),
-    /// The transport backend failed.
-    Transport(transport::Error),
+    /// The settings were refused.
+    InvalidConfig(String),
+    /// There is no direct connection to the peer.
+    NotConnected,
+    /// The mesh was not started with a channel that has this id.
+    UnknownChannel(u16),
+    /// The message was not sent.
+    Send(transport_rtc::Error),
+    /// The connection to the signaling server failed. It is tried again.
+    Signaling(signaling::Error),
+    /// An attempt to connect to a peer failed, or the connection was lost.
+    Peer {
+        /// The other peer. If it called, and the attempt failed early, this is only who it
+        /// said it was.
+        peer: PeerAddress,
+        /// What happened.
+        reason: PeerError,
+    },
 }
 
-impl std::fmt::Display for Error {
-    /// Format the mesh error for logs and callers.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+/// What went wrong with one connection, or the attempt to make it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PeerError {
+    /// The signaling server could not introduce the peers.
+    Signaling(signaling::Error),
+    /// The other peer ended the conversation before there was a connection.
+    HungUp,
+    /// The other peer has as many connections as it wants.
+    Full,
+    /// The other peer does not want this one.
+    NotWelcome,
+    /// This side does not want the other peer.
+    NotAdmitted,
+    /// The other peer did not prove who it is.
+    Identity(identity::Error),
+    /// The connection could not be made.
+    Transport(transport_rtc::Error),
+    /// Contact was lost, or the other peer closed the connection.
+    Lost,
+    /// The other peer sent something that makes no sense.
+    Protocol(&'static str),
+    /// The other peer sent more than there is room for.
+    TooMuch,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidConfig(reason) => write!(f, "invalid mesh config: {reason}"),
-            Self::InvalidPeerId => write!(f, "peer id must be {0} bytes", protocol::PEER_ID_BYTES),
-            Self::JoinRejected(reason) => write!(f, "join rejected: {reason:?}"),
-            Self::Unreachable(peer) => write!(f, "peer {peer} is unreachable"),
-            Self::NotReady(peer) => write!(f, "peer {peer} is not ready for application bytes"),
-            Self::PayloadTooLarge => write!(f, "payload exceeds MAX_FRAME_BYTES"),
-            Self::Closed => write!(f, "mesh is closed"),
-            Self::Protocol(reason) => write!(f, "mesh protocol error: {reason}"),
-            Self::Entropy => f.write_str("could not generate a mesh incarnation id"),
-            Self::Authentication(err) => write!(f, "mesh authentication failed: {err}"),
-            Self::Transport(err) => write!(f, "{err}"),
+            Self::NotConnected => write!(f, "not directly connected to the peer"),
+            Self::UnknownChannel(id) => write!(f, "the mesh has no channel {id}"),
+            Self::Send(error) => error.fmt(f),
+            Self::Signaling(error) => write!(f, "signaling: {error}"),
+            Self::Peer { peer, reason } => write!(f, "peer {}: {reason}", peer.peer),
         }
     }
 }
 
-/// Marker impl; [`std::fmt::Display`] is the public message.
-impl std::error::Error for Error {}
+impl fmt::Display for PeerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Signaling(error) => write!(f, "cannot be called: {error}"),
+            Self::HungUp => write!(f, "it ended the call"),
+            Self::Full => write!(f, "it has enough connections"),
+            Self::NotWelcome => write!(f, "it does not want this peer"),
+            Self::NotAdmitted => write!(f, "not admitted"),
+            Self::Identity(error) => error.fmt(f),
+            Self::Transport(error) => error.fmt(f),
+            Self::Lost => write!(f, "the connection was lost"),
+            Self::Protocol(reason) => write!(f, "invalid message: {reason}"),
+            Self::TooMuch => write!(f, "it sent too much at once"),
+        }
+    }
+}
 
-impl From<transport::Error> for Error {
-    /// Wrap a transport backend error.
-    fn from(value: transport::Error) -> Self {
-        Self::Transport(value)
+impl std::error::Error for Error {}
+impl std::error::Error for PeerError {}
+
+impl From<signaling::Error> for PeerError {
+    fn from(error: signaling::Error) -> Self {
+        Self::Signaling(error)
+    }
+}
+
+impl From<identity::Error> for PeerError {
+    fn from(error: identity::Error) -> Self {
+        Self::Identity(error)
+    }
+}
+
+impl From<transport_rtc::Error> for PeerError {
+    fn from(error: transport_rtc::Error) -> Self {
+        Self::Transport(error)
     }
 }

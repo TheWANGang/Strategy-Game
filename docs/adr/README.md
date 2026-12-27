@@ -21,6 +21,7 @@ category's `README.md` says what belongs in it and lists its open questions.
 | [protocol](protocol/README.md) | Messages between peers, encoding, versioning | `protocol` |
 | [net](net/README.md) | Superseded by [netv2](netv2/README.md) | `net` |
 | [netv2](netv2/README.md) | Peer mesh, referee authority, turn flow, state synchronization, joiners | `net`, `protocol`, `lobby`, `client`, `proofs` |
+| [netv3](netv3/README.md) | The networking rebuild: transport, signaling, mesh, sessions | `transport-rtc`, `transport-ws`, `crypto`, `identity`, `mesh`, `signaling`, `signaling-server` |
 | [multiplayer](multiplayer/README.md) | Superseded by [netv2](netv2/README.md) | `lobby`, `host`, `client` |
 | [presentation](presentation/README.md) | How the game is drawn and controlled | `native`, `web` |
 
@@ -41,7 +42,7 @@ or computed goes in sim.
 | [0006](multiplayer/0006-host-disconnect.md) | multiplayer | When the host disconnects | Superseded by 0014 | `host`, `client`, `lobby`, `protocol` |
 | [0007](game-design/0007-design-pillars.md) | game-design | Design pillars: power through logistics | Proposed | `sim`, `protocol`, apps |
 | 0008 | netv2 | Native-only platform | Withdrawn: the mesh transport runs natively (`transport-native`) and in the browser (`transport-web`) | apps, CI |
-| 0009 | netv2 | Transport: WebRTC mesh (source absent in this checkout) | Proposed | `net` |
+| 0009 | netv2 | Transport: WebRTC mesh (source absent in this checkout) | Superseded in part by 0047 | `net` |
 | 0010 | netv2 | Authority: verified action log (source absent in this checkout) | Superseded by 0030 | `lobby`, `client` |
 | 0011 | netv2 | Zero-trust proof-carrying messages (source absent in this checkout) | Proposed | `protocol` |
 | 0012 | netv2 | Public and private simulation state (source absent in this checkout) | Proposed | `sim` |
@@ -74,6 +75,13 @@ or computed goes in sim.
 | [0043](game-design/0043-the-hall-and-its-keeper.md) | game-design | The guild hall and its keeper | Proposed | `sim`, presentation |
 | [0044](game-design/0044-wading-rivers-costs-food.md) | game-design | Wading a river costs food | Proposed | `sim`, presentation |
 | [0045](game-design/0045-trade-routes-by-land-and-water.md) | game-design | Trade routes by land and water | Proposed | `sim`, presentation |
+| [0047](netv3/0047-transport-crate.md) | netv3 | Transport: one crate, handler traits, declared channels | Proposed | `transport-rtc`, apps |
+| [0048](netv3/0048-websocket-transport-crate.md) | netv3 | WebSocket transport: a crate of its own | Proposed | `transport-ws` |
+| [0049](netv3/0049-peer-identity.md) | netv3 | Peer identity: a signing key, and one challenge | Proposed | `crypto`, `transport-rtc`, `signaling` |
+| [0050](netv3/0050-signaling.md) | netv3 | Signaling: adverts, and short links between peers | Proposed | `signaling`, `signaling-protocol`, `signaling-server` |
+| [0051](netv3/0051-signaling-server.md) | netv3 | Signaling server: connections share a directory and mailboxes | Proposed | `signaling-server` |
+| [0052](netv3/0052-identity-exchange.md) | netv3 | Identity exchange: a channel of its own, and one call | Proposed | `identity`, `transport-rtc` |
+| [0053](netv3/0053-mesh-topology.md) | netv3 | Mesh: settings for a topology, and signed lists of connections | Proposed | `mesh`, `crypto` |
 | — | netv2 | Protocol schema, checks, and examples (source absent in this checkout) | Proposed | `protocol`, `client`, `lobby` |
 | — | netv2 | Cryptography (source absent in this checkout) | Proposed | `protocol`, `proofs`, `client` |
 | — | netv2 | Lobby (source absent in this checkout) | Proposed | `lobby` |

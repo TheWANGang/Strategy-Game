@@ -1,185 +1,122 @@
-//! Signaling server binary.
+//! Runs the signaling server.
 
-use std::env;
+use std::error::Error;
 use std::net::SocketAddr;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::State;
-use axum::http::StatusCode;
 use axum::routing::get;
-use metrics::counter;
-use metrics::gauge;
+use clap::{Parser, ValueEnum};
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
+use signaling_server::{Config, Memory, router};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
-use signaling::{ServerConfig, serve};
-
-/// Bind and serve until the process ends.
-///
-/// The default WebSocket address is `127.0.0.1:9000`; pass `--bind` to override
-/// it. Metrics are served at `/metrics` on `127.0.0.1:9001` by default; pass
-/// `--metrics-bind` to override that address.
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    init_tracing()?;
-    let (bind, metrics_bind) = bind_addrs()?;
-    let listener = TcpListener::bind(&bind).await?;
-    let metrics_listener = TcpListener::bind(metrics_bind).await?;
-    let metrics_handle = PrometheusBuilder::new().install_recorder()?;
-    gauge!("signaling_active_peers").set(0.0);
-    gauge!("signaling_active_websocket_connections").set(0.0);
-    let upkeep_handle = metrics_handle.clone();
-    tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(Duration::from_mins(1));
-        loop {
-            ticker.tick().await;
-            upkeep_handle.run_upkeep();
-        }
-    });
-    let metrics_app = metrics_router(metrics_handle);
-    tracing::info!(
-        websocket_bind = %listener.local_addr()?,
-        metrics_bind = %metrics_bind,
-        "signaling server listening"
-    );
-    tokio::select! {
-        result = serve(listener, ServerConfig::default()) => result?,
-        result = axum::serve(metrics_listener, metrics_app) => result?,
-    }
-    Ok(())
+/// The signaling server: lists peers in rooms, and passes messages between them.
+#[derive(Debug, Parser)]
+struct Args {
+    /// The host name that clients connect to, with the port if that is not the default.
+    /// Clients prove who they are to this name.
+    #[arg(long, env = "SIGNALING_HOST")]
+    host: String,
+    /// Address that clients connect to.
+    #[arg(long, default_value = "127.0.0.1:9000")]
+    bind: SocketAddr,
+    /// Address for `/metrics` and `/healthz`.
+    #[arg(long, default_value = "127.0.0.1:9001")]
+    metrics_bind: SocketAddr,
+    /// How to write the log. `RUST_LOG` says what to write.
+    #[arg(long, env, value_enum, default_value_t)]
+    log_format: LogFormat,
 }
 
-fn metrics_router(handle: PrometheusHandle) -> Router {
-    Router::new()
-        .route("/healthz", get(health_check))
-        .route("/metrics", get(metrics_scrape))
-        .with_state(handle)
-}
-
-async fn health_check() -> StatusCode {
-    StatusCode::OK
-}
-
-async fn metrics_scrape(State(handle): State<PrometheusHandle>) -> String {
-    counter!("signaling_metrics_scrapes_total").increment(1);
-    tracing::info!("Prometheus metrics scraped");
-    handle.render()
-}
-
-/// Parse `--bind` and `--metrics-bind`.
-fn bind_addrs() -> Result<(String, SocketAddr), Box<dyn std::error::Error + Send + Sync>> {
-    let mut args = std::env::args().skip(1);
-    let mut bind = String::from("127.0.0.1:9000");
-    let mut metrics_bind = SocketAddr::from(([127, 0, 0, 1], 9001));
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--bind" => {
-                bind = args.next().ok_or("--bind requires an address")?;
-            }
-            "--metrics-bind" => {
-                metrics_bind = args
-                    .next()
-                    .ok_or("--metrics-bind requires an address")?
-                    .parse()?;
-            }
-            other => return Err(format!("unknown argument `{other}`").into()),
-        }
-    }
-    Ok((bind, metrics_bind))
-}
-
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, ValueEnum)]
 enum LogFormat {
+    #[default]
     Text,
     Json,
 }
 
-fn parse_log_format(value: Option<&str>) -> Result<LogFormat, std::io::Error> {
-    match value.unwrap_or("text") {
-        "text" => Ok(LogFormat::Text),
-        "json" => Ok(LogFormat::Json),
-        _ => Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "LOG_FORMAT must be either `text` or `json`",
-        )),
-    }
-}
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
+    let args = Args::parse();
+    init_log(args.log_format)?;
 
-fn init_tracing() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let format_value = match env::var("LOG_FORMAT") {
-        Ok(value) => Some(value),
-        Err(env::VarError::NotPresent) => None,
-        Err(error) => return Err(error.into()),
-    };
-    let log_format = parse_log_format(format_value.as_deref())?;
-    let filter = match env::var("RUST_LOG") {
-        Ok(value) => EnvFilter::try_new(value)?,
-        Err(env::VarError::NotPresent) => EnvFilter::new("info"),
-        Err(error) => return Err(error.into()),
-    };
+    let sockets = TcpListener::bind(args.bind).await?;
+    let metrics = TcpListener::bind(args.metrics_bind).await?;
+    let recorder = PrometheusBuilder::new().install_recorder()?;
+    tokio::spawn(maintain(recorder.clone()));
+    tracing::info!(
+        host = args.host,
+        bind = %sockets.local_addr()?,
+        metrics_bind = %metrics.local_addr()?,
+        "listening"
+    );
 
-    match log_format {
-        LogFormat::Text => tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .try_init()?,
-        LogFormat::Json => tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .json()
-            .try_init()?,
+    tokio::select! {
+        result = axum::serve(sockets, router(Config::new(args.host), Memory::default())) => result?,
+        result = axum::serve(metrics, metrics_router(recorder)) => result?,
+        result = shutdown() => {
+            result?;
+            tracing::info!("stopping");
+        }
     }
     Ok(())
 }
 
+fn init_log(format: LogFormat) -> Result<(), Box<dyn Error>> {
+    let filter = match std::env::var("RUST_LOG") {
+        Ok(filter) => EnvFilter::try_new(filter)?,
+        Err(_) => EnvFilter::new("info"),
+    };
+    let log = tracing_subscriber::fmt().with_env_filter(filter);
+    match format {
+        LogFormat::Text => log.init(),
+        LogFormat::Json => log.json().init(),
+    }
+    Ok(())
+}
+
+fn metrics_router(recorder: PrometheusHandle) -> Router {
+    Router::new()
+        .route("/healthz", get(async || "ok"))
+        .route("/metrics", get(async move || recorder.render()))
+}
+
+/// The recorder needs this now and then to stay small.
+async fn maintain(recorder: PrometheusHandle) {
+    let mut interval = tokio::time::interval(Duration::from_mins(1));
+    loop {
+        interval.tick().await;
+        recorder.run_upkeep();
+    }
+}
+
+/// Wait until somebody asks the server to stop. In a container it is process 1, which
+/// signals do not stop by themselves.
+async fn shutdown() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        let mut terminate = signal(SignalKind::terminate())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result,
+            _ = terminate.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{LogFormat, metrics_router, parse_log_format};
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode};
-    use metrics_exporter_prometheus::PrometheusBuilder;
-    use tower::ServiceExt;
+    use clap::CommandFactory;
 
-    #[tokio::test]
-    async fn health_route_returns_success() {
-        let handle = PrometheusBuilder::new()
-            .install_recorder()
-            .expect("install recorder");
-        let request = Request::builder()
-            .uri("/healthz")
-            .body(Body::empty())
-            .expect("build request");
-
-        let response = metrics_router(handle)
-            .oneshot(request)
-            .await
-            .expect("health response");
-
-        assert_eq!(response.status(), StatusCode::OK);
-    }
+    use super::*;
 
     #[test]
-    fn log_format_defaults_to_text() {
-        assert_eq!(
-            parse_log_format(None).expect("default format is valid"),
-            LogFormat::Text
-        );
-    }
-
-    #[test]
-    fn log_format_accepts_text_and_json() {
-        assert_eq!(
-            parse_log_format(Some("text")).expect("text format is valid"),
-            LogFormat::Text
-        );
-        assert_eq!(
-            parse_log_format(Some("json")).expect("JSON format is valid"),
-            LogFormat::Json
-        );
-    }
-
-    #[test]
-    fn log_format_rejects_unknown_values() {
-        assert!(parse_log_format(Some("pretty")).is_err());
+    fn the_arguments_make_sense() {
+        Args::command().debug_assert();
     }
 }

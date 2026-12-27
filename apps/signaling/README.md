@@ -1,77 +1,83 @@
-# signaling
+# signaling-server
 
-In-memory WebSocket signaling server for a small table.
+The signaling server: lists peers in rooms, and passes messages between them until they have
+a connection of their own.
 
-Spec: [docs/net/connect.md](../../docs/net/connect.md).
+Decision: [ADR 0051](../../docs/adr/netv3/0051-signaling-server.md). What clients can expect
+is in [`signaling-protocol`](../../crates/networking/signaling/protocol/README.md), and the
+client is [`signaling`](../../crates/networking/signaling/README.md).
 
 ## Responsibilities
 
-- Accept binary WebSocket connections and require `Advertise` first.
-- Answer non-WebSocket HTTP requests with `426 Upgrade Required`.
-- Reject oversized WebSocket handshake headers with `431 Request Header Fields
-  Too Large`.
-- Keep a live map of `room_id` to currently advertised peers.
-- Refresh a peer on later advertisements and drop it after
-  `SIGNALING_PEER_TTL_MS` or socket close.
-- Reply to `ListPeers` with the live room members.
-- Unicast `Dial`, `AcceptDial`, `RejectDial`, `IceCandidate`, `Finish`, and
-  `HandshakeError` to a live peer in the same room.
+- Ask peers to prove who they are, and list them for a time.
+- Open links between connections, pass messages on, and close links in time.
+- Limit what a client can use, and drop those that break the protocol.
 
 ## Not responsible for
 
-Handshake state, SDP storage, mesh relay, gameplay, TLS, or accounts.
-`room_id` is a shared secret exchanged out of band.
+TLS (the ingress), limits for each network address (also the ingress), what a link carries,
+or anything after peers are connected.
 
 ## Depends on
 
-`protocol`.
+`signaling-protocol` and [`crypto`](../../crates/networking/crypto/README.md).
 
-## Interface
-
-```bash
-cargo run -p signaling -- --bind 127.0.0.1:9000
-```
-
-The server also exposes Prometheus metrics at `http://127.0.0.1:9001/metrics`.
-Use `--metrics-bind` to change that listener. Set `LOG_FORMAT=json` for JSON
-tracing output; the default is the standard text formatter. `RUST_LOG` controls
-the tracing filter (default: `info`).
-
-Accepted advertisements and metrics scrapes are logged at `info`. Per-message
-client send logs are at `debug` to keep frequent signaling traffic out of the
-default logs; set `RUST_LOG=debug` to enable them.
-
-For example:
+## Running
 
 ```bash
-LOG_FORMAT=json RUST_LOG=debug cargo run -p signaling -- \
-  --bind 127.0.0.1:9000 --metrics-bind 127.0.0.1:9001
+cargo run -p signaling-server -- --host 127.0.0.1:9000
 ```
 
-Build and run the Docker image from the workspace root:
+`--host`, or `SIGNALING_HOST`, is the name in the URL that clients use, with the port if it
+is not the default. Proofs of identity are made for it, so with a wrong one **every
+advert is rejected as `BAD_PROOF`**. `--help` lists the rest.
+
+- WebSockets are at `/`, on port 9000.
+- `/metrics` (Prometheus) and `/healthz` are on port 9001.
+- `RUST_LOG` sets what is logged, `info` by default. `debug` adds each connection. What
+  links carry is never logged.
+
+The limits are in [`Config`](src/config.rs). They cannot be set from outside yet.
 
 ```bash
 docker build -f apps/signaling/Dockerfile -t signaling .
-docker run --rm -p 9000:9000 -p 9001:9001 signaling
+docker run --rm -p 9000:9000 -e SIGNALING_HOST=127.0.0.1:9000 signaling
 ```
 
-The Helm chart exposes a `metrics` service port with Prometheus scrape
-annotations. Configure `logFormat: json` and `logLevel: debug` in chart values
-to use JSON logs and debug-level output.
+It is deployed with the [Helm chart](../../deploy/signaling-helm/README.md). Pushes to `main`
+that change it build an image and roll it out.
 
-Pushes to `main` or `dev` that change signaling, its build inputs, or the Helm
-chart publish a commit-SHA tag and a branch tag. `main` also updates `latest`.
-On `main`, the signaling pipeline also publishes a chart snapshot pinned to
-that image on the `deployment` branch, then syncs it through the Argo CD API
-and waits for the deployment to become healthy. On `dev`, only the image is
-built; chart publication and deployment jobs are skipped. Manually dispatch
-the pipeline on `main` with a deployment revision to sync an existing chart
-without rebuilding it.
+## How it works
 
-The library entry point is [`serve`](src/lib.rs). Tests bind an ephemeral
-port and may shorten the peer TTL.
+Each connection is one task (`src/connection.rs`), which has all of its own state: its
+links, challenges and limits. **Each end of a link belongs to the connection there.** The
+ends send each other an `Event`, and close by themselves when the time is up.
+
+A connection never waits for another. If one does not keep up with its events, links to it
+close, and a client that does not read is dropped.
+
+## Several instances
+
+Connections share only what is in the [`Backend`](src/backend.rs) trait: a directory of who
+is listed where, and a mailbox for each connection. `Memory` keeps both in the process, so
+for now there can be **one instance**.
+
+For more, write a backend on a store that they share. Redis, for example, has what it takes:
+
+| `Backend` | Redis |
+|-----------|-------|
+| `advertise`, `withdraw`, `list`, `find` | A hash or sorted set for each room, with times of expiry |
+| `connect`, `deliver` | A channel for each connection. `PUBLISH` says whether anybody listens |
+
+Nothing else has to change. `Event` needs an encoding, ids are random and so do not clash,
+and if an instance dies its links and adverts run out by themselves. The tests already run
+two instances that share one `Memory`.
 
 ## Testing
 
-Raw WebSocket clients: advertise, list, TTL expiry, dial forwarding, reject
-reasons, and protocol close conditions.
+`tests/rules.rs` checks each rule of the protocol, also with clients that break them.
+`tests/clients.rs` uses the real client, on one instance and on two.
+
+```bash
+cargo test -p signaling-server
+```

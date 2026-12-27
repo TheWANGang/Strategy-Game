@@ -1,0 +1,170 @@
+syntax = "proto3";
+
+package signaling.v1;
+
+// The rules for these messages are in this crate's README.
+
+// A WebSocket message from a peer to the server.
+message ClientMessage {
+  oneof body {
+    Advertise advertise = 1;
+    Prove prove = 2;
+    ListPeers list_peers = 3;
+    Dial dial = 4;
+    LinkMessage link_message = 5;
+    CloseLink close_link = 6;
+  }
+}
+
+// A WebSocket message from the server to a peer.
+message ServerMessage {
+  oneof body {
+    Challenge challenge = 1;
+    Advertised advertised = 2;
+    AdvertiseRejected advertise_rejected = 3;
+    PeerList peer_list = 4;
+    Dialed dialed = 5;
+    DialFailed dial_failed = 6;
+    IncomingLink incoming_link = 7;
+    LinkMessage link_message = 8;
+    LinkClosed link_closed = 9;
+  }
+}
+
+// One run of a peer's program.
+message PeerAddress {
+  // The peer's Ed25519 public key, 32 bytes.
+  bytes peer_id = 1;
+  // When the program started, in milliseconds since 1970.
+  uint64 session_id = 2;
+}
+
+// List this peer in a room, or keep it listed.
+// Answered by Challenge, Advertised or AdvertiseRejected.
+message Advertise {
+  string room = 1;
+  PeerAddress address = 2;
+}
+
+// Asks for proof that the peer holds the key it advertises. Answered by Prove.
+message Challenge {
+  string room = 1;
+  // 32 random bytes.
+  bytes nonce = 2;
+}
+
+// Answers a Challenge.
+message Prove {
+  string room = 1;
+  // An Ed25519 signature, 64 bytes. ADR 0049 says what it covers.
+  bytes proof = 2;
+}
+
+// The peer is listed.
+message Advertised {
+  string room = 1;
+  // How long the peer stays listed without advertising again.
+  uint32 ttl_ms = 2;
+}
+
+enum AdvertiseRejectReason {
+  ADVERTISE_REJECT_REASON_UNSPECIFIED = 0;
+  // The proof is wrong, or came too late.
+  ADVERTISE_REJECT_REASON_BAD_PROOF = 1;
+  // The room has no space.
+  ADVERTISE_REJECT_REASON_ROOM_FULL = 2;
+  // The room or the address is not valid.
+  ADVERTISE_REJECT_REASON_INVALID = 3;
+  // The connection advertises in too many rooms.
+  ADVERTISE_REJECT_REASON_LIMITED = 4;
+}
+
+// The peer is not listed, or no longer.
+message AdvertiseRejected {
+  string room = 1;
+  AdvertiseRejectReason reason = 2;
+}
+
+// Ask who is in a room. Answered by PeerList.
+message ListPeers {
+  string room = 1;
+}
+
+// Who is in a room. Includes the peer that asks, if it is listed.
+message PeerList {
+  string room = 1;
+  repeated PeerAddress peers = 2;
+}
+
+// Open a link to a peer in a room. Answered by Dialed or DialFailed.
+message Dial {
+  // Chosen by the dialing peer, to recognise the answer. Not used twice on one
+  // connection.
+  uint64 nonce = 1;
+  string room = 2;
+  PeerAddress address = 3;
+}
+
+// The link is open. The other peer has not accepted it yet.
+message Dialed {
+  uint64 nonce = 1;
+  uint64 link_id = 2;
+  // How long the link lives, accepted or not.
+  uint32 ttl_ms = 3;
+}
+
+enum DialFailReason {
+  DIAL_FAIL_REASON_UNSPECIFIED = 0;
+  // The peer is not listed in the room, or cannot be reached.
+  DIAL_FAIL_REASON_INACCESSIBLE = 1;
+  // This peer has too many links.
+  DIAL_FAIL_REASON_LIMITED = 2;
+}
+
+// There is no link.
+message DialFailed {
+  uint64 nonce = 1;
+  DialFailReason reason = 2;
+}
+
+// Somebody dialed this peer. It accepts by sending a LinkMessage, and rejects with
+// CloseLink.
+message IncomingLink {
+  uint64 link_id = 1;
+  // The room the peer was dialed in.
+  string room = 2;
+  // How long the link still lives, accepted or not.
+  uint32 ttl_ms = 3;
+}
+
+// Data for the other end of a link. The server passes it on unread.
+message LinkMessage {
+  uint64 link_id = 1;
+  bytes payload = 2;
+}
+
+// Close a link, or reject it.
+message CloseLink {
+  uint64 link_id = 1;
+  optional string reason = 2;
+}
+
+enum LinkCloseCause {
+  LINK_CLOSE_CAUSE_UNSPECIFIED = 0;
+  // The other peer closed or rejected it.
+  LINK_CLOSE_CAUSE_PEER = 1;
+  // Its time is up.
+  LINK_CLOSE_CAUSE_EXPIRED = 2;
+  // It carried too much, or the dialed peer has too many links.
+  LINK_CLOSE_CAUSE_LIMIT = 3;
+  // The other peer lost its connection to the server.
+  LINK_CLOSE_CAUSE_PEER_GONE = 4;
+}
+
+// A link is closed. Not sent to the peer that closed it.
+message LinkClosed {
+  uint64 link_id = 1;
+  LinkCloseCause cause = 2;
+  // What the other peer gave as its reason.
+  optional string reason = 3;
+}

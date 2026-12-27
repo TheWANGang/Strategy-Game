@@ -4,8 +4,13 @@ Install the chart from the repository root:
 
 ```bash
 helm upgrade --install signaling deploy/signaling-helm \
-  --namespace strategy-game --create-namespace
+  --namespace strategy-game --create-namespace \
+  --set publicHost=signaling.example.com
 ```
+
+Clients prove who they are to the server by its host name, so it has to know the one they
+connect to. `publicHost` sets it. If it is empty, the first host of the ingress is used, and
+without an ingress the chart refuses to install.
 
 The chart uses `ghcr.io/thewangang/strategy-game-signaling:latest` by default.
 The image workflow also publishes immutable `sha-<commit>` tags; set
@@ -27,8 +32,9 @@ Kubernetes readiness and liveness probes use the lightweight `/healthz` HTTP
 endpoint on the metrics port, rather than opening an incomplete WebSocket
 handshake on the signaling port.
 
-This server keeps peer membership in memory. Keep `replicaCount` at `1` unless
-the server is changed to share state across replicas. The deployment uses a
+This server keeps the list of peers in memory. Keep `replicaCount` at `1` until it has a
+backend that replicas can share
+([its README](../../apps/signaling/README.md#several-instances)). The deployment uses a
 `RollingUpdate` strategy with no surge to avoid overlapping signaling pods.
 With one replica, an update briefly interrupts connections while the new pod
 starts. `revisionHistoryLimit: 2` retains the active ReplicaSet plus up to two
