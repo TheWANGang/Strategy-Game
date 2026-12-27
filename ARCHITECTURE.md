@@ -7,10 +7,10 @@ Status: the crate boundaries are **proposed** in [ADR 0005](docs/adr/architectur
 Networking is being rebuilt as version 3 ([ADR 0047](docs/adr/netv3/0047-transport-crate.md)).
 So far it has `transport-rtc`, `transport-ws`
 ([ADR 0048](docs/adr/netv3/0048-websocket-transport-crate.md)), `crypto`
-([ADR 0049](docs/adr/netv3/0049-peer-identity.md)), and the client and messages of
-signaling ([ADR 0050](docs/adr/netv3/0050-signaling.md)), but not its server. The version 2
-crates are deleted.
-`client`, `signaling` and `networking-demo` were built on them: their source is still
+([ADR 0049](docs/adr/netv3/0049-peer-identity.md)), and the messages, client
+and server of signaling ([ADR 0050](docs/adr/netv3/0050-signaling.md),
+[ADR 0051](docs/adr/netv3/0051-signaling-server.md)). The version 2 crates are deleted.
+`client` and `networking-demo` were built on them: their source is still
 here, but they are outside the workspace and do not build. The old specification is in
 [docs/net-old](docs/net-old/README.md).
 Most of what crosses those boundaries is not decided yet; see the
@@ -19,7 +19,7 @@ Most of what crosses those boundaries is not decided yet; see the
 ## Crates and dependency direction
 
 ```
-layer 2   apps         web    native
+layer 2   apps         web    native    signaling-server
 layer 1   roles        lobby  host    signaling
 layer 0   foundation   sim    transport-rtc    transport-ws    crypto    signaling-protocol
 ```
@@ -41,6 +41,7 @@ The allowed edges are listed in `[workspace.metadata.architecture]` in the root
 | `signaling` | `signaling-protocol`, `transport-ws`, `crypto` | The client of the signaling server: advertise, list peers, and dial them. |
 | `lobby` | nothing yet | Finding peers and handing out the resulting connections. Empty until networking v3 reaches it. |
 | `host` | `sim` | Retired as a separate role. Empty. |
+| `signaling-server` | `signaling-protocol`, `crypto` | The signaling server, in `apps/signaling`: lists peers in rooms, and passes messages between them. |
 | `web` | `sim`, `transport-rtc` | Browser presentation and input. |
 | `native` | `sim`, `transport-rtc` | Native presentation and input. |
 
@@ -63,7 +64,7 @@ the code, plus a few that sit outside it:
 | protocol | `protocol` |
 | net | superseded by netv2 |
 | netv2 | being replaced by netv3; its decisions above the transport still stand |
-| netv3 | `transport-rtc`, `transport-ws`, `crypto`, `signaling`, `signaling-protocol` |
+| netv3 | `transport-rtc`, `transport-ws`, `crypto`, `signaling`, `signaling-protocol`, `signaling-server` |
 | multiplayer | superseded by netv2 |
 | presentation | `native` |
 | architecture, process | everything |

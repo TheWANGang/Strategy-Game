@@ -39,3 +39,16 @@ Selector labels shared by the Deployment and its Pods.
 app.kubernetes.io/name: {{ include "signaling.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
+
+{{/*
+The host name that clients connect to, which they prove who they are to.
+*/}}
+{{- define "signaling.publicHost" -}}
+{{- if .Values.publicHost -}}
+{{- .Values.publicHost -}}
+{{- else if .Values.ingress.enabled -}}
+{{- (first .Values.ingress.hosts).host -}}
+{{- else -}}
+{{- fail "set publicHost to the host name that clients connect to, or enable the ingress" -}}
+{{- end -}}
+{{- end -}}

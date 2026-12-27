@@ -5,7 +5,8 @@ on:
     branches: [main, dev]
     paths:
       - "apps/signaling/**"
-      - "crates/networking/protocol/**"
+      - "crates/networking/crypto/**"
+      - "crates/networking/signaling/protocol/**"
       - "deploy/signaling-helm/**"
       - Cargo.toml
       - Cargo.lock

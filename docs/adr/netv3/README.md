@@ -13,9 +13,11 @@ stand until a record here replaces them.
 - [0048: WebSocket transport: a crate of its own](0048-websocket-transport-crate.md)
 - [0049: Peer identity: a signing key, and one challenge](0049-peer-identity.md)
 - [0050: Signaling: adverts, and short links between peers](0050-signaling.md)
+- [0051: Signaling server: connections share a directory and mailboxes](0051-signaling-server.md)
 
 ## Open questions
 
+- Which store do several instances of the signaling server share?
 - What do peers send over a signaling link, and how is it encrypted?
 - How are messages signed that other peers pass on, such as votes?
 - Who offers when two peers want to connect at the same time?
