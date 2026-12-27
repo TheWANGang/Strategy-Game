@@ -14,7 +14,7 @@ use glam::{DVec2, I64Vec2};
 use crate::world::World;
 
 use super::river_sdf::RiverSegment;
-use super::settlement::{self, Channel, House, Land, Plot, Settlement};
+use super::settlement::{self, Change, Channel, House, Land, Plot, Settlement};
 
 /// Fine grid (m), and how far either side of the coarse way it looks: further where the first
 /// leaves no way through, as between two villages with their fields all round them.
@@ -114,14 +114,24 @@ impl Road {
         self.points.windows(2).map(|w| w[0].distance(w[1])).sum()
     }
 
-    /// Makes so great a share of it into a cart road, from its start.
-    pub fn make_cart_road(&mut self, share: f64) {
-        self.made = self.steps(share);
+    /// Makes so great a share of it into a cart road, from its start. Returns where that changed it.
+    pub(super) fn make_cart_road(&mut self, share: f64) -> Option<Change> {
+        let steps = self.steps(share);
+        let was = std::mem::replace(&mut self.made, steps);
+        self.change_between(was, self.made)
     }
 
     /// The same for a great road, which takes the place of a track or a cart road.
-    pub fn make_great_road(&mut self, share: f64) {
-        self.great = self.steps(share);
+    pub(super) fn make_great_road(&mut self, share: f64) -> Option<Change> {
+        let steps = self.steps(share);
+        let was = std::mem::replace(&mut self.great, steps);
+        self.change_between(was, self.great)
+    }
+
+    /// The ground between two of its steps, with the stretches they lie in.
+    fn change_between(&self, a: usize, b: usize) -> Option<Change> {
+        let (from, to) = (a.min(b).saturating_sub(STRETCH), (a.max(b) + STRETCH).min(self.points.len() - 1));
+        (a != b).then(|| Change::along(&self.points[from..=to])).flatten()
     }
 
     fn steps(&self, share: f64) -> usize {

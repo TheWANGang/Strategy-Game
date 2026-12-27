@@ -7,7 +7,7 @@
 //!
 //! Options: `--sites start,wood,peak,mouth` (or `ship`, `flock0`, `pack0`, `rail-train`, `bird-kite`...,
 //! with what they need switched on), `--zooms 70,300,...` (half widths, m),
-//! `--moves still,pan,zoom,turn` (or another of `camera`'s), `--frames 12`, `--size 1920x1080`, `--seed 42`,
+//! `--moves still,pan,zoom,turn` (or another of `camera`'s, or `build`: a still view of a house going up), `--frames 12`, `--size 1920x1080`, `--seed 42`,
 //! `--preset continents`, `--repeat 1`, `--no-hash`, `--dump dir` (raw RGBA frames),
 //! `--fps 60` (the clock's and the moves' step), `--fresh` (forget all that is kept between
 //! frames before each one: what a frame shows must not depend on the frames before it), `--spread 1,1,1` (ground.rs `GroundSpread`),
@@ -80,6 +80,15 @@ fn camera(kind: &str, f: usize, step: f64, at: DVec3, half: f32) -> (DVec3, f32,
         "turn" => (at, half, 45.0 + 120.0 * t as f32),
         _ => (at, half, 45.0),
     }
+}
+
+/// The home nearest to a place, as its settlement and parcel.
+fn home_near(r: &CdlodRenderer, at: DVec3) -> Option<(usize, usize)> {
+    let homes = r.settlements.iter().enumerate().flat_map(|(k, s)| {
+        let homes = s.parcels().iter().enumerate().filter(|(_, p)| p.is_shown() && p.drawn_as() == settlement::Purpose::Residential);
+        homes.map(move |(i, p)| ((k, i), p.distance(glam::DVec2::new(at.x, at.z))))
+    });
+    homes.min_by(|a, b| a.1.total_cmp(&b.1)).map(|h| h.0)
 }
 
 pub fn run_perf(args: &[String]) -> Result<(), String> {
@@ -162,6 +171,12 @@ pub fn run_perf(args: &[String]) -> Result<(), String> {
             let focus = r.railway_site(site).unwrap_or_else(|| pick_focus_site(&world, &scale, site));
             for &half in &zooms {
                 for kind in &moves {
+                    let home = if kind == "build" { home_near(&r, focus) } else { None };
+                    let home = home.map(|(k, i)| (k, i, r.settlements[k].parcels()[i].state));
+                    if let Some((k, i, state)) = home {
+                        r.set_parcel(k, i, settlement::ParcelState { level: 0, ..state });
+                        r.settle_villages();
+                    }
                     // Two frames where the move starts, so it finds what a player's camera
                     // would: everything in view already made.
                     for f in 0..frames + 2 {
@@ -174,6 +189,9 @@ pub fn run_perf(args: &[String]) -> Result<(), String> {
                             r.cached_tile_rect = [f32::NAN; 4];
                         }
                         r.time_override_s = Some(100.0 + (f as f64 * step) as f32);
+                        if let Some((k, i, state)) = home.filter(|_| f == 1) {
+                            r.set_parcel(k, i, state);
+                        }
                         let tc = std::time::Instant::now();
                         r.render_live(&device, &queue, at, hw, yaw, PITCH_DEG, w, h);
                         let cpu = tc.elapsed().as_secs_f64() * 1000.0;

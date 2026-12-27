@@ -48,6 +48,8 @@ pub(super) struct Ground {
     /// The points carried over a doubling or halving of the spacing (ground_expand.wgsl
     /// `Kept`): only in the frame it happens.
     kept: Option<wgpu::Buffer>,
+    /// How often settlements have changed the ground (from 1; whole numbers that a float holds).
+    changes: u32,
     /// The last frame's lattice spacing: `fine` is 2^(octave - 1) m.
     octave: Option<i32>,
     /// Goes up when the store is laid out anew, which leaves every block to be synthesised.
@@ -100,8 +102,10 @@ impl GroundSpread {
 const KEPT_BYTES: u64 = 56;
 const KEPT_MAX_POINTS: i64 = STORE_ROOM_POINTS / 4;
 
-/// ground_expand.wgsl `Lattice`.
-const UNIFORM_BYTES: usize = 656;
+/// ground_expand.wgsl `Lattice`, and where in it the light and the looks that have to be renewed are.
+const UNIFORM_BYTES: usize = 1184;
+const RELIGHT_AT: usize = 140;
+const RELOOK_AT: usize = 656;
 
 /// Points a block's side holds.
 const BLOCK: i32 = 8;
@@ -110,7 +114,7 @@ const BLOCK_BYTES: u64 = 48;
 const WORK_ARGS_BYTES: u64 = 48;
 
 /// What the ground needs to know about the view.
-pub(super) struct GroundView {
+pub(super) struct GroundView<'a> {
     pub art_px_m: f32,
     pub out: [u32; 2],
     pub reach: GroundReach,
@@ -119,7 +123,12 @@ pub(super) struct GroundView {
     /// All that a dab's look depends on besides its place (zoom, turn, season, settlements) is
     /// as it was in the last frame.
     pub same_look: bool,
+    /// Where settlements have changed the ground's look since the last frame (`GroundBox`).
+    pub changed: &'a [GroundBox],
 }
+
+/// Ground from one corner to the other (world x, z; m).
+pub(super) type GroundBox = [[f32; 2]; 2];
 
 /// Art pixel (m) from which no tuft is drawn, and the lattice tufts stand on. Keep in step with
 /// ground_plants.wgsl.
@@ -265,6 +274,12 @@ impl Window {
         [self.n[l] / BLOCK + 2, (self.n[c] + shift) / BLOCK + 2]
     }
 
+    /// The side of the cells that `moved_cells` marks (m): one covers a block at least, and the 64
+    /// of them the window.
+    fn cell_m(&self, fine: f32) -> f32 {
+        (self.n[0].max(self.n[1]) as f32 * fine / 64.0).max(BLOCK as f32 * fine)
+    }
+
     /// The ground it holds round what the screen shows (m).
     fn margin(&self, reach: &GroundReach) -> f32 {
         self.strip[6] - reach.half_across
@@ -395,14 +410,16 @@ fn store_sides(have: [i32; 2], want: [i32; 2], ahead: f32, max_points: i64) -> [
     }
 }
 
-/// The cells of ground, 64x64 over and over, that the circles touch (ground_expand.wgsl
-/// `shadow_moved`).
-fn moved_cells(circles: &[[f32; 3]], cell: f32) -> [u32; 128] {
+/// The cells of ground, 64x64 over and over, that the boxes touch (ground_expand.wgsl
+/// `is_marked`).
+fn moved_cells(boxes: &[GroundBox], cell: f32) -> [u32; 128] {
     let mut bits = [0u32; 128];
-    for &[x, z, r] in circles {
+    for &[lo, hi] in boxes {
         let at = |v: f32| (v / cell).floor() as i32;
-        for j in at(z - r)..=at(z + r) {
-            for i in at(x - r)..=at(x + r) {
+        // (64 of them are all there are.)
+        let last = |a: usize| at(hi[a]).min(at(lo[a]) + 63);
+        for j in at(lo[1])..=last(1) {
+            for i in at(lo[0])..=last(0) {
                 let bit = (j.rem_euclid(64) * 64 + i.rem_euclid(64)) as usize;
                 bits[bit / 32] |= 1 << (bit % 32);
             }
@@ -707,6 +724,7 @@ impl Ground {
             blocks: None,
             work_args,
             kept: None,
+            changes: 1,
             octave: None,
             layout_rev: 0,
             look_rev: 0,
@@ -751,7 +769,7 @@ impl Ground {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        v: &GroundView,
+        v: &GroundView<'_>,
         shadow_view: &wgpu::TextureView,
         shadow_samp: &wgpu::Sampler,
         palette_view: &wgpu::TextureView,
@@ -840,7 +858,14 @@ impl Ground {
         let s = self.spread;
         bytes[80..96].copy_from_slice(bytemuck::cast_slice(&[self.frame * 2 + moved as i32, s.synth, s.look, s.water]));
         bytes[96..112].copy_from_slice(bytemuck::cast_slice(&[step, kept_sides[0], kept_sides[1], 0]));
-        bytes[112..140].copy_from_slice(bytemuck::cast_slice(&win.strip));
+        bytes[112..RELIGHT_AT].copy_from_slice(bytemuck::cast_slice(&win.strip));
+        let last_changes = self.changes;
+        let cell = win.cell_m(fine);
+        if !v.changed.is_empty() {
+            self.changes = self.changes % (1 << 20) + 1;
+            bytes[RELOOK_AT + 16..].copy_from_slice(bytemuck::cast_slice(&moved_cells(v.changed, cell)));
+        }
+        bytes[RELOOK_AT..RELOOK_AT + 16].copy_from_slice(bytemuck::cast_slice(&[cell, self.changes as f32, last_changes as f32, 0.0]));
         queue.write_buffer(&self.uniform, 0, &bytes);
         let surface_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cdlod lattice bg"),
@@ -910,20 +935,19 @@ impl Ground {
     }
 
     /// Lets dabs that keep their look keep their light too: the shadow map is the last frame's,
-    /// but for small shadows that moved over `circles` (world x, z, radius; m).
-    pub fn keep_light(&mut self, queue: &wgpu::Queue, circles: &[[f32; 3]]) {
+    /// but for small shadows that moved over `changed`.
+    pub fn keep_light(&mut self, queue: &wgpu::Queue, changed: &[GroundBox]) {
         if self.settles() {
             return;
         }
         self.light_rev -= 1;
         queue.write_buffer(&self.uniform, 60, bytemuck::bytes_of(&self.light_rev));
-        if let (false, Some(win), Some(fine)) = (circles.is_empty(), &self.window, self.octave.map(|k| (k as f32 - 1.0).exp2())) {
-            // A cell covers a block at least, and the 64 of them the window.
-            let cell = (win.n[0].max(win.n[1]) as f32 * fine / 64.0).max(BLOCK as f32 * fine);
-            let mut bytes = [0u8; UNIFORM_BYTES - 140];
+        if let (false, Some(win), Some(fine)) = (changed.is_empty(), &self.window, self.octave.map(|k| (k as f32 - 1.0).exp2())) {
+            let cell = win.cell_m(fine);
+            let mut bytes = [0u8; RELOOK_AT - RELIGHT_AT];
             bytes[..4].copy_from_slice(bytemuck::bytes_of(&cell));
-            bytes[4..].copy_from_slice(bytemuck::cast_slice(&moved_cells(circles, cell)));
-            queue.write_buffer(&self.uniform, 140, &bytes);
+            bytes[4..].copy_from_slice(bytemuck::cast_slice(&moved_cells(changed, cell)));
+            queue.write_buffer(&self.uniform, RELIGHT_AT as u64, &bytes);
         }
     }
 
@@ -1117,6 +1141,7 @@ pub struct LatPointCpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wgpu::naga;
 
     fn holds(w: &Window, p: [i32; 2]) -> bool {
         let (l, c) = if w.along_x { (0, 1) } else { (1, 0) };
@@ -1248,10 +1273,10 @@ mod tests {
         }
     }
 
-    /// Every cell under a circle is marked, and nothing far from it.
+    /// Every cell under a box is marked, and nothing far from it.
     #[test]
     fn moved_shadows_mark_the_ground_they_touch() {
-        let bits = moved_cells(&[[-10.0, 1000.0, 3.0]], 4.0);
+        let bits = moved_cells(&[[[-13.0, 997.0], [-7.0, 1003.0]]], 4.0);
         let marked = |x: f32, z: f32| {
             let c = [x, z].map(|v| ((v / 4.0).floor() as i32).rem_euclid(64));
             let bit = (c[1] * 64 + c[0]) as usize;
@@ -1260,6 +1285,16 @@ mod tests {
         assert!(marked(-10.0, 1000.0) && marked(-12.9, 1000.0) && marked(-10.0, 1002.9));
         assert!(!marked(10.0, 1000.0) && !marked(-10.0, 1020.0));
         assert_eq!(moved_cells(&[], 4.0), [0; 128]);
+        assert_eq!(moved_cells(&[[[-1e6, -1e6], [1e6, 1e6]]], 4.0), [u32::MAX; 128]);
+    }
+
+    #[test]
+    fn the_shader_finds_what_has_changed_where_it_is_written() {
+        let m = naga::front::wgsl::parse_str(super::super::shaders::TERRAIN).unwrap();
+        let lattice = m.types.iter().find(|(_, t)| t.name.as_deref() == Some("Lattice")).unwrap().1;
+        let naga::TypeInner::Struct { members, span } = &lattice.inner else { panic!() };
+        let at = |name: &str| members.iter().find(|m| m.name.as_deref() == Some(name)).unwrap().offset as usize;
+        assert_eq!((at("i") + 12, at("j"), *span as usize), (RELIGHT_AT, RELOOK_AT, UNIFORM_BYTES));
     }
 
     /// Trimming a view to the world loses none of the world.

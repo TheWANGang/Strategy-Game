@@ -13,7 +13,7 @@ from collections import defaultdict
 TIE = 4
 
 
-MOVES = ["still", "pan", "climb", "circle", "zoom", "zoom-in", "turn", "stop", "fling", "dive", "rise", "yoyo", "keys", "whip"]
+MOVES = ["still", "build", "pan", "climb", "circle", "zoom", "zoom-in", "turn", "stop", "fling", "dive", "rise", "yoyo", "keys", "whip"]
 
 
 def load(paths):
