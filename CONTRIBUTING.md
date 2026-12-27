@@ -81,12 +81,15 @@ CI runs the following; run them locally before pushing:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy --workspace --target wasm32-unknown-unknown --exclude native -- -D warnings
+cargo clippy -p crypto --no-default-features -- -D warnings
 cargo test --workspace
 ./scripts/check-architecture.sh
 ```
 
 CI also tests the `transport-rtc` crate in a browser. If your change reaches it, run
 `./scripts/test-transport-rtc-web.sh`, which says what it needs.
+It runs the `crypto` crate's tests as wasm too; the command is in
+[its README](crates/networking/crypto/README.md#testing).
 
 The game is a workspace of its own. CI runs its tests too, so if your change
 reaches it, run them in `apps/game`:
