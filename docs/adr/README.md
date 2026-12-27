@@ -21,7 +21,7 @@ category's `README.md` says what belongs in it and lists its open questions.
 | [protocol](protocol/README.md) | Messages between peers, encoding, versioning | `protocol` |
 | [net](net/README.md) | Superseded by [netv2](netv2/README.md) | `net` |
 | [netv2](netv2/README.md) | Peer mesh, referee authority, turn flow, state synchronization, joiners | `net`, `protocol`, `lobby`, `client`, `proofs` |
-| [netv3](netv3/README.md) | The networking rebuild: transport, signaling, mesh, sessions | `transport-rtc`, `transport-ws`, `crypto`, `identity`, `mesh`, `signaling`, `signaling-server` |
+| [netv3](netv3/README.md) | The networking rebuild: transport, signaling, mesh, sessions | `transport-rtc`, `transport-ws`, `crypto`, `identity`, `mesh`, `network`, `peer`, `signaling`, `signaling-server` |
 | [multiplayer](multiplayer/README.md) | Superseded by [netv2](netv2/README.md) | `lobby`, `host`, `client` |
 | [presentation](presentation/README.md) | How the game is drawn and controlled | `native`, `web` |
 
@@ -82,6 +82,7 @@ or computed goes in sim.
 | [0051](netv3/0051-signaling-server.md) | netv3 | Signaling server: connections share a directory and mailboxes | Proposed | `signaling-server` |
 | [0052](netv3/0052-identity-exchange.md) | netv3 | Identity exchange: a channel of its own, and one call | Proposed | `identity`, `transport-rtc` |
 | [0053](netv3/0053-mesh-topology.md) | netv3 | Mesh: settings for a topology, and signed lists of connections | Proposed | `mesh`, `crypto` |
+| [0054](netv3/0054-network-client.md) | netv3 | Network client: the mesh decides, its caller connects | Proposed | `mesh`, `network`, `peer`, `signaling` |
 | — | netv2 | Protocol schema, checks, and examples (source absent in this checkout) | Proposed | `protocol`, `client`, `lobby` |
 | — | netv2 | Cryptography (source absent in this checkout) | Proposed | `protocol`, `proofs`, `client` |
 | — | netv2 | Lobby (source absent in this checkout) | Proposed | `lobby` |

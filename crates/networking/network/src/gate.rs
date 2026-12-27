@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bytes::Bytes;
-use signaling::PeerAddress;
+use peer::PeerAddress;
 use transport_rtc::{ChannelConfig, MAX_BUFFERED_BYTES};
 
 use crate::ChannelHandler;

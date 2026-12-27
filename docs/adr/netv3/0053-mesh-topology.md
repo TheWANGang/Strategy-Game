@@ -1,6 +1,6 @@
 # ADR 0053: Mesh: settings for a topology, and signed lists of connections
 
-Status: Proposed
+Status: Proposed. [ADR 0054](0054-network-client.md) moves making the connections out of `mesh`.
 
 ## Context
 
@@ -13,8 +13,8 @@ they can reach each other.
 
 ## Decision
 
-- **One crate, `mesh`,** holds the connections of a peer. The other subsystems give it their
-  channels, and get messages only from peers that have proven who they are.
+- **One crate, `mesh`,** decides on the connections of a peer. The other subsystems get
+  messages only from peers that have proven who they are.
 - **The topology is settings, not modes:** a leader, a minimum, a maximum, and whether to
   join separate parts. Each peer has its own, and can change them.
 - **Each peer signs a list of its direct connections,** with a version. Others pass it on
@@ -27,8 +27,8 @@ they can reach each other.
 - **After a failure, peers connect anew.** ICE is not restarted.
 - **The decisions are in a part without IO or clock,** which tests run by the dozen.
 - **Nothing is passed on for others yet.** Only the signaling server introduces peers. The
-  messages with which two peers connect belong to this crate and not to signaling, so that
-  peers can carry them later.
+  messages with which two peers connect do not belong to signaling, so that peers can carry
+  them later.
 
 The exact rules are in the [crate's README](../../../crates/networking/mesh/README.md).
 

@@ -1,17 +1,17 @@
 //! Many controllers in one simulated network, where time jumps from one thing to the next.
 //!
-//! It plays what the driver, the signaling server and the connections do. The same seed
+//! It plays what the driver and the code that uses the mesh do, with a server that lists peers. The same seed
 //! gives the same run.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use signaling::PeerAddress;
+use peer::PeerAddress;
 
 use super::{Action, AttemptId, Controller, Message};
 use crate::random::Random;
-use crate::testing::{address, key, room};
+use crate::testing::{address, key, name};
 use crate::{PeerTable, Topology};
 
 const fn millis(millis: u64) -> Duration {
@@ -84,7 +84,7 @@ impl Simulation {
     /// Start a peer.
     pub fn add(&mut self, id: u8, topology: Topology) {
         let seed = self.random.next();
-        let controller = Controller::new(Arc::new(key(id)), room(), address(id), topology, 3, seed);
+        let controller = Controller::new(Arc::new(key(id)), name(), address(id), topology, 3, seed);
         let node = Node {
             controller,
             links: BTreeMap::new(),
@@ -154,7 +154,7 @@ impl Simulation {
             if up {
                 self.after(millis(50), Event::Join(id));
             } else {
-                self.call(id, |controller, now| controller.on_signaling(false, now));
+                self.call(id, |controller, now| controller.on_online(false, now));
             }
         }
     }
@@ -236,7 +236,7 @@ impl Simulation {
             Event::Join(id) => {
                 if self.server && self.nodes.contains_key(&id) {
                     self.listed.insert(id);
-                    self.call(id, |controller, now| controller.on_signaling(true, now));
+                    self.call(id, |controller, now| controller.on_online(true, now));
                 }
             }
             Event::ListPeers(id) => {

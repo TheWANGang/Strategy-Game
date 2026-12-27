@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crypto::peer_key::{PeerId, PeerKey};
+use peer::{PeerAddress, SessionId};
 use signaling_protocol::{MAX_ROOM_BYTES, v1};
-use web_time::{SystemTime, UNIX_EPOCH};
 
 use crate::{Error, Result};
 
@@ -94,64 +94,24 @@ impl fmt::Display for Room {
     }
 }
 
-/// One run of a peer's program, named by when it started. Later ones are larger.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SessionId(u64);
-
-impl SessionId {
-    /// A session that starts now. Call this once, when the program starts.
-    #[must_use]
-    pub fn now() -> Self {
-        let time = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        Self(u64::try_from(time.as_millis()).unwrap_or(u64::MAX))
-    }
-
-    /// A session that started this many milliseconds after the start of 1970.
-    #[must_use]
-    pub const fn from_millis(millis: u64) -> Self {
-        Self(millis)
-    }
-
-    /// When the session started, in milliseconds since the start of 1970.
-    #[must_use]
-    pub const fn as_millis(self) -> u64 {
-        self.0
+/// An address, as the protocol has it.
+pub(crate) fn to_wire(address: PeerAddress) -> v1::PeerAddress {
+    v1::PeerAddress {
+        peer_id: address.peer.to_bytes().to_vec().into(),
+        session_id: address.session.as_millis(),
     }
 }
 
-/// Where to reach a peer in a room.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PeerAddress {
-    /// The peer.
-    pub peer: PeerId,
-    /// Which run of its program. One peer can have several at once.
-    pub session: SessionId,
-}
-
-impl From<PeerAddress> for v1::PeerAddress {
-    fn from(address: PeerAddress) -> Self {
-        Self {
-            peer_id: address.peer.to_bytes().to_vec().into(),
-            session_id: address.session.0,
-        }
-    }
-}
-
-impl TryFrom<v1::PeerAddress> for PeerAddress {
-    type Error = Error;
-
-    fn try_from(address: v1::PeerAddress) -> Result<Self> {
-        let peer = <[u8; PeerId::BYTES]>::try_from(&address.peer_id[..])
-            .ok()
-            .and_then(|bytes| PeerId::from_bytes(bytes).ok())
-            .ok_or_else(|| Error::Protocol("invalid peer id".into()))?;
-        Ok(Self {
-            peer,
-            session: SessionId(address.session_id),
-        })
-    }
+/// Read an address from the server.
+pub(crate) fn from_wire(address: &v1::PeerAddress) -> Result<PeerAddress> {
+    let peer = <[u8; PeerId::BYTES]>::try_from(&address.peer_id[..])
+        .ok()
+        .and_then(|bytes| PeerId::from_bytes(bytes).ok())
+        .ok_or_else(|| Error::Protocol("invalid peer id".into()))?;
+    Ok(PeerAddress {
+        peer,
+        session: SessionId::from_millis(address.session_id),
+    })
 }
 
 /// Why a link closed.

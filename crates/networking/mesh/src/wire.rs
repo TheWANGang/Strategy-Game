@@ -2,12 +2,11 @@
 
 use bytes::Bytes;
 use crypto::peer_key::{PeerId, StatementSignature};
+use peer::{PeerAddress, SessionId};
 use prost::Message as _;
-use signaling::{PeerAddress, SessionId};
-use transport_rtc::IceCandidate;
 
 use crate::MAX_PEERS;
-use crate::controller::{Message, Refusal};
+use crate::controller::Message;
 use crate::record::UnverifiedRecord;
 
 #[allow(clippy::all, clippy::pedantic)]
@@ -82,73 +81,6 @@ pub(crate) fn decode(
     }
 }
 
-/// What two peers say to each other until they are connected.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Setup {
-    Offer { from: PeerAddress, sdp: String },
-    Answer { sdp: String },
-    Candidate(IceCandidate),
-    Refuse(Option<Refusal>),
-}
-
-impl Setup {
-    pub fn encode(self) -> Bytes {
-        use v1::setup::Body;
-
-        let body = match self {
-            Self::Offer { from, sdp } => Body::Offer(v1::Offer {
-                from: Some(from.into()),
-                sdp,
-            }),
-            Self::Answer { sdp } => Body::Answer(v1::Answer { sdp }),
-            Self::Candidate(candidate) => Body::Candidate(v1::Candidate {
-                candidate: candidate.candidate,
-                sdp_mid: candidate.sdp_mid,
-                sdp_mline_index: candidate.sdp_mline_index.map(Into::into),
-            }),
-            Self::Refuse(reason) => {
-                let reason = match reason {
-                    Some(Refusal::Full) => v1::RefuseReason::Full,
-                    Some(Refusal::NotWelcome) => v1::RefuseReason::NotWelcome,
-                    None => v1::RefuseReason::Unspecified,
-                };
-                Body::Refuse(v1::Refuse {
-                    reason: reason.into(),
-                })
-            }
-        };
-        v1::Setup { body: Some(body) }.encode_to_vec().into()
-    }
-
-    /// `None` if it is of a kind that this version does not know.
-    pub fn decode(bytes: Bytes) -> Result<Option<Self>> {
-        use v1::setup::Body;
-
-        let setup = v1::Setup::decode(bytes).map_err(|_| "it cannot be read")?;
-        Ok(Some(match setup.body {
-            Some(Body::Offer(offer)) => Self::Offer {
-                from: address(offer.from)?,
-                sdp: offer.sdp,
-            },
-            Some(Body::Answer(answer)) => Self::Answer { sdp: answer.sdp },
-            Some(Body::Candidate(candidate)) => {
-                let index = candidate.sdp_mline_index.map(u16::try_from).transpose();
-                Self::Candidate(IceCandidate {
-                    candidate: candidate.candidate,
-                    sdp_mid: candidate.sdp_mid,
-                    sdp_mline_index: index.map_err(|_| "a number is too large")?,
-                })
-            }
-            Some(Body::Refuse(refuse)) => Self::Refuse(match refuse.reason() {
-                v1::RefuseReason::Full => Some(Refusal::Full),
-                v1::RefuseReason::NotWelcome => Some(Refusal::NotWelcome),
-                v1::RefuseReason::Unspecified => None,
-            }),
-            None => return Ok(None),
-        }))
-    }
-}
-
 impl From<PeerAddress> for v1::Address {
     fn from(address: PeerAddress) -> Self {
         Self {
@@ -183,11 +115,11 @@ mod tests {
 
     use super::*;
     use crate::record::Record;
-    use crate::testing::{address, key, room, test};
+    use crate::testing::{address, key, name, test};
 
     #[test]
     fn messages_arrive_as_they_were_sent() {
-        let record = Record::sign(&key(1), &room(), address(1), 3, vec![address(2)]);
+        let record = Record::sign(&key(1), &name(), address(1), 3, vec![address(2)]);
         let bytes = encode(&Message::Record(Arc::new(record.clone())));
         let received = Received::Record(UnverifiedRecord::clone(&record));
         assert_eq!(decode(bytes.clone(), |_, _| true), Ok(Some(received)));
@@ -204,38 +136,12 @@ mod tests {
     }
 
     #[test]
-    fn setup_messages_arrive_as_they_were_sent() {
-        for setup in [
-            Setup::Offer {
-                from: address(1),
-                sdp: "offer".into(),
-            },
-            Setup::Answer {
-                sdp: "answer".into(),
-            },
-            Setup::Candidate(IceCandidate {
-                candidate: "candidate".into(),
-                sdp_mid: Some(String::new()),
-                sdp_mline_index: Some(0),
-            }),
-            Setup::Candidate(IceCandidate::end_of_candidates()),
-            Setup::Refuse(Some(Refusal::Full)),
-            Setup::Refuse(Some(Refusal::NotWelcome)),
-            Setup::Refuse(None),
-        ] {
-            assert_eq!(Setup::decode(setup.clone().encode()), Ok(Some(setup)));
-        }
-    }
-
-    #[test]
     fn unknown_kinds_are_ignored_and_nonsense_is_not() {
         // Field 15, with no content.
         let unknown = Bytes::from_static(&[15 << 3 | 2, 0]);
-        assert_eq!(decode(unknown.clone(), |_, _| true), Ok(None));
-        assert_eq!(Setup::decode(unknown), Ok(None));
+        assert_eq!(decode(unknown, |_, _| true), Ok(None));
         let nonsense = Bytes::from_static(&[0xff]);
-        assert!(decode(nonsense.clone(), |_, _| true).is_err());
-        assert!(Setup::decode(nonsense).is_err());
+        assert!(decode(nonsense, |_, _| true).is_err());
         // A record without an author.
         let empty = Bytes::from_static(&[1 << 3 | 2, 0]);
         assert!(decode(empty, |_, _| true).is_err());
@@ -249,7 +155,7 @@ mod tests {
             ..address(1)
         };
         let peers = vec![longest; MAX_PEERS];
-        let record = Record::sign(&key(1), &room(), longest, u64::MAX, peers);
+        let record = Record::sign(&key(1), &name(), longest, u64::MAX, peers);
         let known = vec![(longest, u64::MAX); MAX_PEERS];
         for message in [
             Message::Record(Arc::new(record)),

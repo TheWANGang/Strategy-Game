@@ -19,8 +19,8 @@ What peers say over a link, checking who is calling, WebRTC
 
 ## Depends on
 
-`signaling-protocol`, [`transport-ws`](../transport-ws/README.md) and
-[`crypto`](../crypto/README.md).
+`signaling-protocol`, [`transport-ws`](../transport-ws/README.md),
+[`crypto`](../crypto/README.md) and [`peer`](../peer/README.md).
 
 ## Interface
 

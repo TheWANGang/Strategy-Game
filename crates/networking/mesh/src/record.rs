@@ -1,7 +1,7 @@
 //! What a peer says about its own connections.
 
 use crypto::peer_key::{PeerKey, StatementSignature};
-use signaling::{PeerAddress, Room};
+use peer::PeerAddress;
 
 use crate::MAX_PEERS;
 
@@ -25,12 +25,12 @@ impl Record {
     /// Make a record of this peer. `peers` are in ascending order.
     pub fn sign(
         key: &PeerKey,
-        room: &Room,
+        name: &str,
         author: PeerAddress,
         version: u64,
         peers: Vec<PeerAddress>,
     ) -> Self {
-        let signature = key.sign_statement(CONTEXT, &statement(room, author, version, &peers));
+        let signature = key.sign_statement(CONTEXT, &statement(name, author, version, &peers));
         Self(UnverifiedRecord {
             author,
             version,
@@ -39,13 +39,13 @@ impl Record {
         })
     }
 
-    /// Check that the author wrote this, for this room.
-    pub fn verify(record: UnverifiedRecord, room: &Room) -> Option<Self> {
+    /// Check that the author wrote this, for this mesh.
+    pub fn verify(record: UnverifiedRecord, name: &str) -> Option<Self> {
         let sorted = record.peers.is_sorted_by(|a, b| a < b);
         if !sorted || record.peers.len() > MAX_PEERS || record.lists(record.author) {
             return None;
         }
-        let statement = statement(room, record.author, record.version, &record.peers);
+        let statement = statement(name, record.author, record.version, &record.peers);
         record
             .author
             .peer
@@ -71,10 +71,10 @@ impl std::ops::Deref for Record {
 }
 
 /// The bytes that are signed. Only the last part has no fixed or given length.
-fn statement(room: &Room, author: PeerAddress, version: u64, peers: &[PeerAddress]) -> Vec<u8> {
-    let room = room.as_str().as_bytes();
-    let mut statement = (room.len() as u64).to_be_bytes().to_vec();
-    statement.extend(room);
+fn statement(name: &str, author: PeerAddress, version: u64, peers: &[PeerAddress]) -> Vec<u8> {
+    let name = name.as_bytes();
+    let mut statement = (name.len() as u64).to_be_bytes().to_vec();
+    statement.extend(name);
     statement.extend(address(author));
     statement.extend(version.to_be_bytes());
     statement.extend(peers.iter().copied().flat_map(address));
@@ -89,19 +89,19 @@ fn address(address: PeerAddress) -> impl Iterator<Item = u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{address, key, room, test};
+    use crate::testing::{address, key, name, test};
 
     fn record() -> Record {
         let mut peers = vec![address(2), address(3)];
         peers.sort_unstable();
-        Record::sign(&key(1), &room(), address(1), 7, peers)
+        Record::sign(&key(1), &name(), address(1), 7, peers)
     }
 
     #[test]
     fn a_signed_record_is_accepted() {
         let record = record();
         let unverified = UnverifiedRecord::clone(&record);
-        assert_eq!(Record::verify(unverified, &room()), Some(record));
+        assert_eq!(Record::verify(unverified, &name()), Some(record));
     }
 
     #[test]
@@ -109,7 +109,7 @@ mod tests {
         let changes: [fn(&mut UnverifiedRecord); 6] = [
             |record| record.version += 1,
             |record| record.author = address(4),
-            |record| record.author.session = signaling::SessionId::from_millis(9),
+            |record| record.author.session = peer::SessionId::from_millis(9),
             |record| record.peers.truncate(1),
             |record| record.peers.reverse(),
             |record| record.peers.push(record.peers[1]),
@@ -117,15 +117,14 @@ mod tests {
         for change in changes {
             let mut unverified = UnverifiedRecord::clone(&record());
             change(&mut unverified);
-            assert_eq!(Record::verify(unverified, &room()), None);
+            assert_eq!(Record::verify(unverified, &name()), None);
         }
     }
 
     #[test]
-    fn a_record_belongs_to_its_room() {
-        let other = Room::new("other").unwrap();
+    fn a_record_belongs_to_its_mesh() {
         assert_eq!(
-            Record::verify(UnverifiedRecord::clone(&record()), &other),
+            Record::verify(UnverifiedRecord::clone(&record()), "other"),
             None
         );
     }
